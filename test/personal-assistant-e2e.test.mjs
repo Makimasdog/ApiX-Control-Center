@@ -103,14 +103,15 @@ test('standalone Gateway links Web skill writes, local recall and isolated exter
     ];
     Object.assign(serverEnv,{
       APIX_MESSAGE_CHANNELS:JSON.stringify(accounts.map(account=>({...account,projectId}))),
-      APIX_CHANNEL_WECHAT_TOKEN:'fixture-wechat-token',APIX_CHANNEL_TELEGRAM_TOKEN:'123:fixture_telegram_token',
+      APIX_CHANNEL_WECHAT_TOKEN:'fixture@im.bot:synthetic-token',APIX_CHANNEL_TELEGRAM_TOKEN:'123:fixture_telegram_token',
       APIX_CHANNEL_DISCORD_TOKEN:'fixture-discord-token',
     });
     await h.restart();
     const channels=()=>request('/api/assistant/channels');
     const delivered=await until(channels,value=>value.accounts.length===3&&value.accounts.every(account=>account.recent[0]?.state==='sent'),'external channel delivery did not complete');
     assert.equal(delivered.configurationError,false);
-    assert(!JSON.stringify(delivered).includes('fixture-'));
+    const statusPayload=JSON.stringify(delivered);
+    for(const {tokenEnv} of accounts)assert(!statusPayload.includes(serverEnv[tokenEnv]));
     assert.equal((await request(project+'/agent-skills'))[0].enabled,true);
     assert.equal((await request(gateway)).unread,0);
     const second=await request(sessions,{projectId});

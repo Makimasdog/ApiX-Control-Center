@@ -4,7 +4,7 @@ import {join} from 'node:path';
 
 const upstream=globalThis.fetch;
 const media='local-channel-attachment';
-const token='fixture-wechat-token';
+const token='fixture@im.bot:synthetic-token';
 const reply='local protocol reply';
 const wechatText={type:1,text_item:{text:'wechat 咖啡'}};
 const discord={id:'301',channel_id:'203',author:{id:'102'},content:'**discord 咖啡**'};

@@ -36,7 +36,7 @@ function channelConfigs(raw: string, env: NodeJS.ProcessEnv) {
     const projectId = required(input, 'projectId'), tokenEnv = required(input, 'tokenEnv');
     const conversationId = channel === 'wechat' ? peerId : required(input, 'conversationId');
     const token = env[tokenEnv] ?? '';
-    if (!/^APIX_CHANNEL_[A-Z0-9_]+_TOKEN$/.test(tokenEnv) || token.length < 10 || token.length > 2048 || !/^[A-Za-z0-9_.:+/=-]+$/.test(token)) {
+    if (!/^APIX_CHANNEL_[A-Z0-9_]+_TOKEN$/.test(tokenEnv) || token.length < 10 || token.length > 2048 || !(channel === 'wechat' ? /^[A-Za-z0-9_.:@+/=-]+$/ : /^[A-Za-z0-9_.:+/=-]+$/).test(token)) {
       throw new Error('渠道令牌应通过 APIX_CHANNEL_…_TOKEN 环境变量提供');
     }
     if (channel === 'telegram' && (!/^\d+:[A-Za-z0-9_-]+$/.test(token) || !/^-?\d{1,16}$/.test(conversationId) || !/^\d{1,16}$/.test(peerId))) {
