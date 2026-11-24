@@ -2096,6 +2096,9 @@ export const listAgentProviders=agentProviders.list;
 export const saveAgentProvider=agentProviders.save;
 export const bindAgentProvider=agentProviders.bind;
 export const adoptAgentProvider=agentProviders.adopt;
+// 从 .env 导入：只回传变量名，不把密钥发到前端
+export const envProviderCandidates=agentProviders.envCandidates;
+export const importEnvProviders=agentProviders.importEnv;
 export const removeAgentProvider=agentProviders.remove;
 export const schedulingView=scheduling.view;
 export function saveSchedulingPolicy(projectId,input){const result=scheduling.savePolicy(projectId,input);pumpTasks();return result;}
