@@ -69,7 +69,7 @@ import { workflowSettings, saveWorkflow, stopCoordinationSession, readiness, ins
 // 自治设置
 import { autonomySettings, saveAutonomySettings, resumeAutonomySession } from '../../control-plane.mjs';
 // 助手会话管理
-import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents } from '../../control-plane.mjs';
+import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents, assistantChanges, assistantUndoChanges } from '../../control-plane.mjs';
 
 /**
  * requiredProject - 从查询参数中提取必需的 projectId
@@ -176,6 +176,8 @@ export const apiRoutes=[
   get(/^\/api\/conversation-models\/(assistant|coordination)\/([^/]+)$/,({m})=>conversationModel(m[1],m[2])),
   // 项目诊断信息
   get(/^\/api\/assistant\/sessions\/([^/]+)\/project-diagnosis$/,({m})=>assistantProjectDiagnosis(m[1])),
+  // 会话级撤销预览（本会话文件工具的改动能否还原）
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/changes$/,({m})=>assistantChanges(m[1])),
   // 助手会话列表与会话详情
   get(/^\/api\/assistant\/sessions$/,({query})=>assistantSessions(query.get('projectId')??'',query.get('view')==='attention')),
   get(/^\/api\/assistant\/worker-notifications$/,()=>desktopWorkerRequests()),
@@ -249,6 +251,8 @@ export const apiRoutes=[
   post(/^\/api\/assistant\/sessions\/([^/]+)\/optimization$/,({m,body})=>assistantOptimization(m[1],body),configLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/compact$/,async({m,body})=>assistantCompact(m[1],body),messageLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/memory$/,({m,body})=>assistantEditMemory(m[1],body)),
+  // 会话级撤销：只还原本会话文件工具改过、且此后没被别人改过的文件
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/changes\/undo$/,({m,body})=>assistantUndoChanges(m[1],body),configLimit),
   post(/^\/api\/projects\/([^/]+)\/memory-settings$/,({m,body})=>saveProjectMemorySettings(m[1],body),configLimit),
   // 协调会话：创建/讨论/切换交互模式/编辑计划
   post(/^\/api\/coordination\/sessions$/,({body})=>createCoordinationSession(body)),

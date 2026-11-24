@@ -77,3 +77,8 @@ body .sidebar{overflow-y:auto}body #assistant-thread-list{display:block!importan
 .agent-skill-dialog select,.agent-skill-dialog textarea{width:100%;min-width:0;margin:0}
 .agent-skill-dialog [data-skill-details]{overflow-wrap:anywhere}
 .agent-skill-dialog [data-skill-status]{color:var(--text-secondary);overflow-wrap:anywhere}
+
+/* 会话级撤销：每个文件一行；冲突的改动只提示，不自动覆盖。 */
+#assistant-changes .assistant-change-row{margin:4px 0;overflow-wrap:anywhere}
+#assistant-changes [data-change=conflict]{color:var(--warning)}
+#assistant-changes button{margin-top:8px}

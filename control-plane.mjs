@@ -1898,7 +1898,7 @@ export const closeMcpConnections=()=>mcp.close();
 const conversationModels=createConversationModels(store,()=>coordinator.getSettings());
 const assistantCommands=createAssistantCommands({...store,root:projectId=>assistantProject(projectId).path,env:()=>workerEnvironment(process.env,'assistant-tool',managerApiKeys()),protectedValues:()=>managerApiKeys().map(key=>process.env[key]).filter(Boolean),policy:projectId=>permissions.get(projectId)});
 const npmValidation=createNpmValidation({...store,directory:join(dataDir,'npm-validation'),root:projectId=>assistantProject(projectId).path,command:(s,args,signal,context)=>assistantCommands.execute(s,'npm_validation',args,signal,context)});
-const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path);
+const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path,join(dataDir,'assistant-undo'));
 export const agentSkills=createAgentSkills(store,dataDir,id=>assistantProject(id).path,id=>permissions.get(id).mode);
 export const knowledgeBase=createKnowledgeBase(store);
 export const toolGovernance=createToolGovernance(store);
@@ -2020,6 +2020,10 @@ export const assistantContext=assistant.contextInfo;
 export const assistantOptimization=assistant.setOptimization;
 export const assistantCompact=assistant.compact;
 export const assistantEvents=assistant.eventPage;
+// 会话级撤销：只统计本会话文件工具产生的改动；执行中或副作用未核对时拒绝，交给用户先检查。
+function undoSession(id){const s=row('SELECT id,project_id,status FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',String(id));if(!s)throw new Error('对话不存在或已归档/删除，请先恢复');return s;}
+export const assistantChanges=id=>assistantCoding.preview(undoSession(id));
+export const assistantUndoChanges=(id,input)=>{const s=undoSession(id);if(assistant.isBusy(s.id)||['running','waiting_agents','waiting_user','planning'].includes(s.status))throw new Error('本轮仍在执行，停止后才能撤销');assistantCoding.assertClear(s);return assistantCoding.undo(s,input??{});};
 export const assistantOutput=assistant.readOutput;
 export const assistantProjectDiagnosis=assistant.projectDiagnosis;
 export const assistantNpmProposal=assistant.npmProposal;
