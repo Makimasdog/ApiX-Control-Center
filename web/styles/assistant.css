@@ -86,3 +86,7 @@ body .sidebar{overflow-y:auto}body #assistant-thread-list{display:block!importan
 /* 授权出处：自动执行这一档必须说明是哪来的，并提供一键降级。 */
 .assistant-mode-source{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 6px;font-size:11px;color:var(--text-secondary)}
 .assistant-mode-source button{font-size:11px}
+
+/* 输入框上方的当前项目：头部展示的是对话标题，不能代替项目归属。 */
+.assistant-compose-project{display:flex;gap:6px;align-items:center;margin:0 0 8px;font-size:11px;color:var(--text-secondary)}
+.assistant-compose-project strong{font-weight:600;color:var(--text-primary)}
