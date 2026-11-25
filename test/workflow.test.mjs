@@ -40,3 +40,13 @@ test('unchanged permissions still require fresh versions, explicit approval and 
   for(const input of [{...request(),managerVersion:0},{...request(),employees:[{id:'worker',version:0}]},{...request(),approved:false},{...request(),employees:[{id:'worker',version:1},{id:'worker',version:1}]},{...request(),employees:[{id:'missing',version:0}]}])assert.throws(()=>workflow.save('p',input));
   assert.equal(workflow.get('p').version,0);assert.equal(permissions.get('p').version,1);assert.equal(permissions.get('p','worker').version,1);
 }));
+test('自动协作的权限提升在审计里标成 workflow，可与用户手动授权区分',()=>fixture(({db,permissions,workflow,request})=>{
+  permissions.save('p','apix','ask_approval',0);permissions.save('p','worker','ask_approval',0);
+  workflow.save('p',request());
+  const events=()=>db.prepare('SELECT body FROM events ORDER BY rowid').all().map(row=>JSON.parse(row.body)).filter(args=>args[2]==='permission.changed');
+  const elevated=events().filter(args=>args[3].subject==='apix').at(-1);
+  assert.equal(elevated[4],'workflow');assert.equal(elevated[3].source,'workflow');assert.equal(elevated[3].mode,'full_access');assert.equal(elevated[3].previous.mode,'ask_approval');
+  permissions.save('p','apix','ask_approval',permissions.get('p').version);
+  const manual=events().at(-1);
+  assert.equal(manual[4],'user');assert.equal(manual[3].source,'user');assert.equal(manual[3].mode,'ask_approval');assert.equal(manual[3].previous.mode,'full_access');
+}));
