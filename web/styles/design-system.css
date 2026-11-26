@@ -493,6 +493,10 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 .assistant-turn-head { position: absolute; top: 0; left: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .assistant-turn-head small { max-width: 37px; text-align: center; color: var(--text-muted); font-size: var(--fs-micro); line-height: 1.2; }
 .assistant-turn .assistant-tool-detail, .assistant-turn .assistant-run-records, .assistant-turn .assistant-system-note { margin-left: 0; }
+/* 本轮收口：只在会话静止、无阻断、末条是本轮助手消息时出现；措辞固定"本轮收口"，不宣称已完成。 */
+.assistant-turn-conclusion::before { border-left-color: color-mix(in srgb, var(--accent) 42%, var(--border)); }
+.assistant-turn-conclusion .chat-bubble small.assistant-conclusion-label { color: var(--accent); font-weight: 700; }
+.assistant-turn-conclusion > .assistant-message:last-of-type .chat-bubble { border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
 .assistant-resume-bar { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:var(--s-2); margin-bottom:var(--s-2); padding:var(--s-1) var(--s-3); border:1px solid var(--border); border-radius:var(--r-sm); color:var(--text-secondary); background:var(--surface-inset); }
 .assistant-resume-bar[hidden] { display:none; }
 .conversation-model-inline { display: contents; }
