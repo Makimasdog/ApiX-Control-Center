@@ -107,6 +107,28 @@ try{
   assert.equal(await page.locator('#delivery-renderer [data-delivery-action=accept]').isDisabled(),true);
   assert.equal(await page.locator('#delivery-renderer [data-delivery-file]').first().getAttribute('data-delivery-file'),payload);
   assert.equal(await page.locator('#delivery-renderer [data-delivery-action=accept]').getAttribute('data-delivery-version'),'0');
+  assert.equal(await page.locator('#delivery-renderer .delivery-diff, #delivery-renderer .delivery-diff-line').count(),0,'unrecognised diff text must not be decorated');
+  // Real line-level diff: add/delete/context rows keep the raw + - and space prefix; text stays selectable and CSS colours follow the theme tokens.
+  const diffText='@@ line 3 @@\n-<img src=x onerror="window.p9Injected=1"> old\n+'+payload+'\n unchanged <b>&';
+  await page.evaluate(async({review,text})=>{const {deliveryView}=await import('/dist/web/delivery-view.js');const change=review.latestDelivery.netChanges[0];document.querySelector('#delivery-renderer').innerHTML=deliveryView({...review,latestDelivery:{...review.latestDelivery,netChanges:[{...change,diff:text,diffComplete:false}]}},false);},{review:renderers.review,text:diffText});
+  const diff=page.locator('#delivery-renderer pre.delivery-diff'),lines=page.locator('#delivery-renderer .delivery-diff-line');
+  assert.equal(await diff.count(),1);
+  assert.equal(await lines.count(),4);
+  assert.deepEqual(await lines.evaluateAll(elements=>elements.map(element=>element.className)),['delivery-diff-line delivery-diff-context','delivery-diff-line delivery-diff-del','delivery-diff-line delivery-diff-add','delivery-diff-line delivery-diff-context']);
+  assert.equal(await diff.textContent(),diffText,'diff keeps its raw characters and line breaks for copying');
+  assert.equal(await page.locator('#delivery-renderer img, #delivery-renderer b').count(),0);
+  assert((await page.locator('#delivery-renderer').textContent()).includes('差异不完整，请读取冻结内容或核对元数据。'));
+  // Only this block needs real CSS; the harness otherwise stays unstyled, so the sheets are added and removed here.
+  await page.evaluate(async()=>{for(const sheet of ['/assistant.css','/design-system.css']){const link=document.createElement('link');link.rel='stylesheet';link.href=sheet;link.dataset.diffStyle='';document.head.append(link);await new Promise(done=>{link.onload=done;link.onerror=done;});}});
+  const colours=async()=>lines.evaluateAll(elements=>elements.map(element=>getComputedStyle(element).color));
+  const light=await colours();
+  assert.notEqual(light[1],light[2],'deleted and added rows use different colours');assert.equal(light[0],light[3]);
+  await page.emulateMedia({colorScheme:'dark'});
+  const dark=await colours();
+  assert.notDeepEqual(light,dark,'diff colours follow the light/dark theme');assert.notEqual(dark[1],dark[2]);
+  await page.emulateMedia({colorScheme:'light'});
+  await page.evaluate(()=>document.querySelectorAll('link[data-diff-style]').forEach(link=>link.remove()));
+  checks.push('delivery diff marks add/delete/context rows, keeps raw copyable text, stays escaped and follows light/dark themes; unrecognised diff text stays plain');
   assert.equal(await page.locator('#recovery-renderer [name=employeeId]').inputValue(),payload);
   assert.equal(await page.locator('#recovery-renderer [name=confirmedStopped]').getAttribute('required'),'');
   assert.equal(await page.locator('#recovery-renderer button').isDisabled(),false);

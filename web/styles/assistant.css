@@ -24,6 +24,11 @@ body .sidebar{overflow-y:auto}body #assistant-thread-list{display:block!importan
 #assistant-delivery code { word-break: break-all; font-size: 11px; }
 #assistant-delivery button { margin: 4px 2px; }
 #assistant-delivery textarea { width: 100%; min-height: 75px; }
+/* 冻结交付差异：按行标出增删；历史只读回看挂在 #delivery-history-view 下，故按类名而非容器限定。 */
+pre.delivery-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; padding: 0; background: transparent; border: 0; }
+.delivery-diff-line { display: block; padding: 0 var(--s-3); white-space: pre-wrap; overflow-wrap: anywhere; border-left: 3px solid transparent; }
+.delivery-diff-line.delivery-diff-add { background: var(--success-subtle); border-left-color: var(--success); color: var(--success); }
+.delivery-diff-line.delivery-diff-del { background: var(--danger-subtle); border-left-color: var(--danger); color: var(--danger); }
 
 /* 详情抽屉在 ≤1200px 的展开形态由 design-system.css 的 show-inspector 规则统一处理；
    旧双层顶栏时代的“固定头部+90px 抽屉”规则已随顶栏合并删除，避免抽屉盖住会话头部的按钮。 */

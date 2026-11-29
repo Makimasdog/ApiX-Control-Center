@@ -72,6 +72,29 @@ test('delivery, recovery and readiness keep controls, guards and escaped detail 
   assert.equal((outputs[2].match(/data-setup-action=/g)??[]).length,1);
 });
 
+test('delivery diff marks add, delete and context lines, keeps raw characters and leaves unrecognised text and truncation notices alone',()=>{
+  const base=rendererFixture('x'),view=(diff,complete=true)=>deliveryView({...base.review,latestDelivery:{...base.review.latestDelivery,netChanges:[{...base.review.latestDelivery.netChanges[0],diff,diffComplete:complete}]}},false);
+  const hostile='@@ line 3 @@\n-<img src=x onerror="p9()"> & \'quote\'\n+<script>p9()</script>\n context <b>&';
+  const output=view(hostile);
+  assert.match(output,/<pre class="delivery-diff">/);
+  assert.match(output,/<span class="delivery-diff-line delivery-diff-context">@@ line 3 @@<\/span>/);
+  assert.match(output,/<span class="delivery-diff-line delivery-diff-del">-&lt;img src=x onerror=&quot;p9\(\)&quot;&gt; &amp; &#39;quote&#39;<\/span>/);
+  assert.match(output,/<span class="delivery-diff-line delivery-diff-add">\+&lt;script&gt;p9\(\)&lt;\/script&gt;<\/span>/);
+  assert.match(output,/<span class="delivery-diff-line delivery-diff-context"> context &lt;b&gt;&amp;<\/span>/);
+  assert(!output.includes('<img'));assert(!output.includes('<script>'));
+  // Truncation only clears diffComplete; the partial text keeps its original prefix characters and stays selectable.
+  const truncated=view('@@ line 1 @@\n+a\n-b'.repeat(200)+'\n+cut of',false);
+  assert(truncated.includes('差异不完整，请读取冻结内容或核对元数据。'));
+  assert.match(truncated,/<span class="delivery-diff-line delivery-diff-add">\+a<\/span>/);assert.match(truncated,/<span class="delivery-diff-line delivery-diff-del">-b<\/span>/);
+  for(const plain of ['仅有元数据：二进制或超出文本预算','跨度超过有界 diff 预算；请读取冻结的修改前后内容','不是差异的说明 <tag>']){
+    const markup=view(plain,false).match(/<pre>[\s\S]*?<\/pre>/)?.[0];
+    assert(markup);
+    assert.equal(markup,html`<pre>${plain}</pre>`);assert(!markup.includes('delivery-diff-line'));
+  }
+  const added=deliveryView({...base.review,latestDelivery:{...base.review.latestDelivery,netChanges:[{...base.review.latestDelivery.netChanges[0],diff:'@@ line 1 @@\n+<x>'}]}},false);
+  assert(added.includes('<span class="delivery-diff-line delivery-diff-add">+&lt;x&gt;</span>'));
+});
+
 test('autonomy and event fragments preserve nested markup while escaping every data field',()=>{
   const payload='"><img src=x onerror="window.pwned=1"> & quote';
   const output=autonomySummary({state:'attention',reason:payload,architecture:{summary:payload,digest:payload,modules:[{name:payload,difficulty:3,risk:'high',paths:[payload],dependsOn:[],acceptance:[payload],checkIds:[],interfaces:{},dataStructures:{},workload:{}}]},checks:[{status:'failed',task_id:payload,fingerprint:payload,body:{text:payload}}],repairs:[{attempt:1,status:'blocked',employee_id:payload,instruction:payload}]});
