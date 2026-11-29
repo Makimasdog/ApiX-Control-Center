@@ -72,6 +72,21 @@ test('delivery, recovery and readiness keep controls, guards and escaped detail 
   assert.equal((outputs[2].match(/data-setup-action=/g)??[]).length,1);
 });
 
+test('delivery file summaries show diff line counts only for parseable line diffs',()=>{
+  const review=diff=>({task:{id:'t',description:'d'},latestDelivery:{id:'d',version:1,status:'awaiting_review',requiresVerification:true,scope:{included:'x',excluded:[]},baselineVersion:1,manifest:'m',netChanges:[{path:'src/a.ts',kind:'modified',source:'agent_file_operations',beforeSha256:'before',afterSha256:'after',diff,diffComplete:true}],verification:{verificationStatus:'passed',checks:[]},feedback:[]}});
+  const summary=diff=>deliveryView(review(diff),false);
+  const multi='@@ line 1 @@\n context\n+added\n-removed\n@@ line 9 @@\n+added again\n-removed again\n context';
+  assert(summary(multi).includes('<summary>src/a.ts · modified · 文件工具已知操作 · +2 −2</summary>'));
+  for(const diff of ['','跨度超过有界 diff 预算；请读取冻结的修改前后内容','not a diff\n+looks added\n-removed'])
+    assert(summary(diff).includes('<summary>src/a.ts · modified · 文件工具已知操作</summary>'));
+  const special='@@ line 1 @@\n+<img src=x onerror="window.diffInjected=1">\n-<b>&</b>';
+  const output=summary(special);
+  assert(output.includes(' · +1 −1</summary>'));
+  assert(output.includes('&lt;img src=x onerror=&quot;window.diffInjected=1&quot;&gt;'));
+  assert(!output.includes('<img'));
+  assert(!output.includes('&amp;lt;img'));
+});
+
 test('autonomy and event fragments preserve nested markup while escaping every data field',()=>{
   const payload='"><img src=x onerror="window.pwned=1"> & quote';
   const output=autonomySummary({state:'attention',reason:payload,architecture:{summary:payload,digest:payload,modules:[{name:payload,difficulty:3,risk:'high',paths:[payload],dependsOn:[],acceptance:[payload],checkIds:[],interfaces:{},dataStructures:{},workload:{}}]},checks:[{status:'failed',task_id:payload,fingerprint:payload,body:{text:payload}}],repairs:[{attempt:1,status:'blocked',employee_id:payload,instruction:payload}]});

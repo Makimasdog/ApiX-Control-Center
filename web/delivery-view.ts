@@ -1,4 +1,13 @@
 import {html} from './html.js';
+export function diffStat(diff:any){
+ if(typeof diff!=='string'||!/^@@ line \d+ @@(?:\r?\n|$)/.test(diff))return null;
+ let added=0,removed=0;
+ for(const line of diff.split('\n').slice(1)){
+  if(line.startsWith('+'))added++;
+  else if(line.startsWith('-'))removed++;
+ }
+ return {added,removed};
+}
 export function deliveryView(review:any,busy:boolean){
  if(!review?.task)return '<p>旧会话缺少任务基线。在对话中发送「下一任务：」和新目标即可开始记录交付。</p>';
  const d=review.latestDelivery;let output=html`<p><strong>${review.task.description}</strong></p><small>任务 ${review.task.id}</small>`;
@@ -6,7 +15,7 @@ export function deliveryView(review:any,busy:boolean){
  if(!d)return output+'<p>尚未生成冻结交付；代码与检查就绪后会显示审阅版本。</p>';
  const status=({awaiting_review:'待审阅',changes_requested:'已请求修改',accepted:'已验收',stale:'版本过期'} as Record<string,string>)[d.status]??d.status;
  output+=html`<article data-reviewed-delivery="${d.id}"><h4>交付 v${d.version} · ${status}</h4><code>${d.id}</code><p>${d.staleReason??(d.requiresVerification?'代码交付 · '+d.verification.verificationStatus:'只读说明 · 无需代码检查')}</p><p>范围：${d.scope?.included}；排除 ${d.scope?.excluded?.join('、')??'未冻结代码'}</p><p>基线 ${d.baselineVersion??'不适用'} → ${d.manifest??'只读说明'}</p>`;
- for(const f of d.netChanges)output+=html`<details><summary>${f.path} · ${f.kind} · ${f.source==='agent_file_operations'?'文件工具已知操作':'未归属 / 外部变化'}</summary><p>${f.beforeSha256??'不存在'} → ${f.afterSha256??'不存在'}</p><pre>${f.diff}</pre>` + (f.diffComplete?'':'<p>差异不完整，请读取冻结内容或核对元数据。</p>') + (['before','after'].filter(side=>side==='before'?f.beforeSha256:f.afterSha256).map(side=>html`<button class="text-action" data-delivery-file="${f.path}" data-delivery-id="${d.id}" data-delivery-version="${d.version}" data-side="${side}">${side==='before'?'读取冻结修改前':'读取冻结修改后'}</button>`).join('')) + html`</details>`;
+ for(const f of d.netChanges){const stat=diffStat(f.diff);output+=html`<details><summary>${f.path} · ${f.kind} · ${f.source==='agent_file_operations'?'文件工具已知操作':'未归属 / 外部变化'}${stat?` · +${stat.added} −${stat.removed}`:''}</summary><p>${f.beforeSha256??'不存在'} → ${f.afterSha256??'不存在'}</p><pre>${f.diff}</pre>` + (f.diffComplete?'':'<p>差异不完整，请读取冻结内容或核对元数据。</p>') + (['before','after'].filter(side=>side==='before'?f.beforeSha256:f.afterSha256).map(side=>html`<button class="text-action" data-delivery-file="${f.path}" data-delivery-id="${d.id}" data-delivery-version="${d.version}" data-side="${side}">${side==='before'?'读取冻结修改前':'读取冻结修改后'}</button>`).join('')) + html`</details>`;}
  if(!d.netChanges.length)output+='<p>没有任务净文件变更；操作历史仍可在 get_diff 中核对。</p>';
  for(const c of d.verification.checks??[])if(c)output+=html`<details><summary>可信检查 ${c.checkId} · ${c.passed?'通过':'未通过'}</summary><p>代码 ${c.projectFingerprint} · 契约 ${c.checkContractVersion}</p><p>执行完整 ${c.executionComplete} · 证据保存 ${c.evidencePersisted} · 日志${c.log?.complete?'完整':'不完整'}</p>` + (c.operationId?html`<button class="text-action" data-command-log="${c.operationId}" data-log-channel="stderr" data-log-mode="tail">检查 stderr 尾部</button><button class="text-action" data-command-log="${c.operationId}" data-log-channel="stdout" data-log-mode="tail">检查 stdout 尾部</button>`:'') + html`</details>`;
  for(const c of d.verification.checks??[])if(c?.npmValidation)output+=html`<details><summary>源码快照、依赖准备与本次产物</summary><pre>${JSON.stringify(c.npmValidation,null,2)}</pre></details>`;
