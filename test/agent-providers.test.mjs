@@ -93,3 +93,20 @@ test('credential rotation updates existing private session files without leaving
   assert.notEqual(prepared.consultSettings,original.consultSettings);assert.equal(JSON.parse(readFileSync(original.consultSettings,'utf8')).env.ANTHROPIC_API_KEY,'fixture-secret-only');
   assert(readdirSync(join(dir,'provider-runtimes',p.id,String(prepared.provider.version),'claude')).every(name=>!name.endsWith('.tmp')));assert(!JSON.stringify(prepared.args).includes('rotated-fixture-key'));
 }));
+test('从 .env 导入供应商：只认预设声明的密钥变量，重复导入跳过，密钥不出服务端',()=>fixture(({service,env})=>{
+  assert.deepEqual(service.envCandidates(),[]);
+  env.DEEPSEEK_API_KEY='fixture-deepseek-key';env.ali_api_key='fixture-ali-key';env.UNRELATED_KEY='fixture-unrelated';
+  const candidates=service.envCandidates();
+  assert.deepEqual(candidates.map(item=>item.presetId).sort(),['dashscope','deepseek']);
+  assert.equal(candidates.find(item=>item.presetId==='dashscope').envName,'ali_api_key');
+  assert(!JSON.stringify(candidates).includes('fixture-deepseek-key'));
+  const first=service.importEnv({presets:['deepseek','dashscope']});
+  assert.equal(first.imported.length,2);assert.deepEqual(first.skipped,[]);
+  const providers=service.list().providers;
+  assert.equal(providers.length,2);assert(providers.every(provider=>provider.hasKey));
+  assert(!JSON.stringify(service.list()).includes('fixture-deepseek-key'));
+  const second=service.importEnv({presets:['deepseek']});
+  assert.deepEqual(second.imported,[]);assert.match(second.skipped[0].reason,/已有/);
+  assert.throws(()=>service.importEnv({presets:['openai']}),/没有密钥/);
+  assert.throws(()=>service.importEnv({presets:[]}),/请选择/);
+}));

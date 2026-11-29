@@ -47,9 +47,10 @@ export function createPermissions(store: Store, memory: Memory) {
    * @param subject - 主体（'apix' 或员工 ID）
    * @param mode - 新权限模式
    * @param expectedVersion - 客户端持有的版本号（防并发覆盖）
+   * @param source - 变更来源：user=用户直接授权 / workflow=开启自动协作时的自动提升
    * @returns 更新后的策略
    */
-  function save(projectId: string, subject: string, mode: PermissionMode, expectedVersion: number): Policy {
+  function save(projectId: string, subject: string, mode: PermissionMode, expectedVersion: number, source: 'user' | 'workflow' = 'user'): Policy {
     if (!['full_access', 'ask_approval', 'read_only'].includes(mode)) throw new Error('权限模式无效');
     if (!row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('项目不存在');
     if (subject !== 'apix' && !row('SELECT id FROM employees WHERE id=? AND deleted_at IS NULL', subject)) throw new Error('员工不存在');
@@ -57,7 +58,7 @@ export function createPermissions(store: Store, memory: Memory) {
     if (old.version !== expectedVersion) throw new Error('权限已更新，请刷新后重试'); // 乐观锁冲突
     db.prepare('INSERT INTO apix_policies(project_id,subject,mode,version,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(project_id,subject) DO UPDATE SET mode=excluded.mode,version=excluded.version,updated_at=excluded.updated_at').run(projectId, subject, mode, old.version + 1, now());
     // 记录权限变更事件（审计追溯）
-    memory.append(projectId, projectId, 'permission.changed', { subject, previous: old, mode, version: old.version + 1 }, 'user');
+    memory.append(projectId, projectId, 'permission.changed', { subject, previous: old, mode, version: old.version + 1, source }, source);
     return get(projectId, subject);
   }
 

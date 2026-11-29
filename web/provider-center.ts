@@ -81,7 +81,7 @@ export function providerCenter(container:HTMLElement,options:Options){
     const employees=data.agents.filter(a=>a.id!=='apix');
     const current=manager.baseUrl?`${bound?.name??new URL(manager.baseUrl).hostname} · ${manager.model}`:'尚未配置 ApiX 模型通道';
     content.innerHTML=html`
-      <div class="provider-toolbar"><input type="search" data-provider-search aria-label="查找供应商" placeholder="查找供应商" value="${filter}" ${showCatalog?'hidden':''}><button type="button" class="primary-button" data-provider-add aria-expanded="${showCatalog}">${showCatalog?'关闭目录':'添加供应商'}</button></div>
+      <div class="provider-toolbar"><input type="search" data-provider-search aria-label="查找供应商" placeholder="查找供应商" value="${filter}" ${showCatalog?'hidden':''}><button type="button" class="text-action" data-provider-import-env title="读取 .env 中已有的供应商密钥，导入为供应商配置">从 .env 导入</button><button type="button" class="primary-button" data-provider-add aria-expanded="${showCatalog}">${showCatalog?'关闭目录':'添加供应商'}</button></div>
       <div class="provider-cards" ${showCatalog?'hidden':''}>` + (data.providers.map(p=>{const users=data!.agents.filter(a=>a.providerId===p.id);const tested=apix.providerId===p.id&&lastConnection?.version===apix.version?lastConnection:undefined;return html`<article class="provider-card"><span class="provider-icon" aria-hidden="true">${p.name.slice(0,1).toUpperCase()}</span><div class="provider-identity"><strong>${p.name}</strong><small>${p.baseUrl?new URL(p.baseUrl).hostname:'本机 Codex 登录'} · ${p.model}</small></div><div class="provider-usage"><span>${users.map(a=>a.id==='apix'?'ApiX 默认':a.name).join('、')||'未绑定'}</span><small>${p.hasKey?'密钥已保存':p.apiType==='codex-login'?'本机登录':'无需密钥'}</small><small data-provider-connection="${p.id}" data-connection-state="${p.lastSuccessAt?'ok':tested?.ok?'ok':tested?'failed':'unknown'}">${connectionText(p,tested)}</small></div><button type="button" class="text-action" data-provider-edit="${p.id}" aria-label="编辑 ${p.name}">编辑</button></article>`;}).join('')) + html`</div>
       <p class="coord-muted" data-provider-empty hidden></p>
       <section class="provider-catalog" ${showCatalog?'':'hidden'} aria-label="添加供应商">
@@ -140,6 +140,22 @@ export function providerCenter(container:HTMLElement,options:Options){
     };
     search.addEventListener('input',searchProviders);searchProviders();
     content.querySelector('[data-provider-add]')!.addEventListener('click',()=>{showCatalog=!showCatalog;render();content.querySelector<HTMLButtonElement>(showCatalog?'[data-provider-template="custom"]':'[data-provider-add]')?.focus();});
+    // .env 已经由后端 loadEnvFile 读进 process.env，这里只把“有哪些密钥”变成供应商配置。
+    const envButton=content.querySelector<HTMLButtonElement>('[data-provider-import-env]');
+    envButton?.addEventListener('click',async()=>{
+      if(busy)return;
+      envButton.disabled=true;announce('正在读取环境变量…');
+      try{
+        const detected=await request('/api/agent-providers/env') as {providers:{presetId:string;name:string;model:string;envName:string}[]};
+        if(!detected.providers.length){announce('环境变量里没有可导入的供应商密钥（支持 DEEPSEEK_API_KEY、DASHSCOPE_API_KEY、OPENAI_API_KEY 等）。');return;}
+        const names=detected.providers.map(item=>`${item.name}（${item.envName} · ${item.model}）`).join('、');
+        if(!window.confirm(`检测到 ${names}。导入为供应商？导入后仍要选择模型并绑定 Agent。`)){announce('已取消导入。');return;}
+        const result=await request('/api/agent-providers/env',{presets:detected.providers.map(item=>item.presetId)}) as {imported:string[];skipped:{name:string;reason:string}[]};
+        await load();render();
+        announce(`已导入 ${result.imported.length} 个供应商${result.imported.length?'（'+result.imported.join('、')+'）':''}${result.skipped.length?'；跳过：'+result.skipped.map(item=>item.name+'（'+item.reason+'）').join('、'):''}。请选择模型并绑定 Agent。`);
+      }catch(error){announce(error instanceof Error?error.message:String(error));}
+      finally{envButton.disabled=false;}
+    });
     for(const button of content.querySelectorAll<HTMLButtonElement>('[data-provider-template]'))button.addEventListener('click',()=>{
       editorTrigger='';editingId='';applyTarget='';showCatalog=false;showEditor=true;
       // 选择具体模板视为重新开始；仅“自定义供应商”沿用上次未保存的新建草稿。

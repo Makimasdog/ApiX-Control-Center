@@ -39,7 +39,7 @@ import {assistantProjectDiagnosis,assistantNpmProposal,assistantApproveNpm} from
 // 对话模型配置
 import {conversationModel,saveConversationModel} from '../../control-plane.mjs';
 // Agent 供应商管理
-import {listAgentProviders,saveAgentProvider,bindAgentProvider,removeAgentProvider,adoptAgentProvider} from '../../control-plane.mjs';
+import {listAgentProviders,saveAgentProvider,bindAgentProvider,removeAgentProvider,adoptAgentProvider,envProviderCandidates,importEnvProviders} from '../../control-plane.mjs';
 // 员工运行时检测
 import {runRuntime,runRuntimeEvents,saveEmployeeRuntime,sendRunMessage,runInteractions,answerRunInteraction,inspectEmployeeRuntime} from '../../control-plane.mjs';
 // MCP 服务器管理
@@ -69,7 +69,7 @@ import { workflowSettings, saveWorkflow, stopCoordinationSession, readiness, ins
 // 自治设置
 import { autonomySettings, saveAutonomySettings, resumeAutonomySession } from '../../control-plane.mjs';
 // 助手会话管理
-import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents } from '../../control-plane.mjs';
+import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents, assistantChanges, assistantUndoChanges } from '../../control-plane.mjs';
 
 /**
  * requiredProject - 从查询参数中提取必需的 projectId
@@ -157,6 +157,8 @@ export const apiRoutes=[
   // 管理者设置与 Agent 供应商
   get(/^\/api\/manager\/settings$/,()=>managerSettings()),
   get(/^\/api\/agent-providers$/,()=>listAgentProviders()),
+  // 环境变量里能导入的供应商（只含变量名，密钥不出服务端）
+  get(/^\/api\/agent-providers\/env$/,()=>({providers:envProviderCandidates()})),
   // 聊天历史（支持 view 参数切换活跃/归档视图）
   get(/^\/api\/chat-history$/,({query})=>chatHistory(requiredProject(query),query.get('view')??'active')),
   // 项目目录浏览
@@ -176,6 +178,8 @@ export const apiRoutes=[
   get(/^\/api\/conversation-models\/(assistant|coordination)\/([^/]+)$/,({m})=>conversationModel(m[1],m[2])),
   // 项目诊断信息
   get(/^\/api\/assistant\/sessions\/([^/]+)\/project-diagnosis$/,({m})=>assistantProjectDiagnosis(m[1])),
+  // 会话级撤销预览（本会话文件工具的改动能否还原）
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/changes$/,({m})=>assistantChanges(m[1])),
   // 助手会话列表与会话详情
   get(/^\/api\/assistant\/sessions$/,({query})=>assistantSessions(query.get('projectId')??'',query.get('view')==='attention')),
   get(/^\/api\/assistant\/worker-notifications$/,()=>desktopWorkerRequests()),
@@ -249,6 +253,8 @@ export const apiRoutes=[
   post(/^\/api\/assistant\/sessions\/([^/]+)\/optimization$/,({m,body})=>assistantOptimization(m[1],body),configLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/compact$/,async({m,body})=>assistantCompact(m[1],body),messageLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/memory$/,({m,body})=>assistantEditMemory(m[1],body)),
+  // 会话级撤销：只还原本会话文件工具改过、且此后没被别人改过的文件
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/changes\/undo$/,({m,body})=>assistantUndoChanges(m[1],body),configLimit),
   post(/^\/api\/projects\/([^/]+)\/memory-settings$/,({m,body})=>saveProjectMemorySettings(m[1],body),configLimit),
   // 协调会话：创建/讨论/切换交互模式/编辑计划
   post(/^\/api\/coordination\/sessions$/,({body})=>createCoordinationSession(body)),
@@ -287,6 +293,8 @@ export const apiRoutes=[
   post(/^\/api\/agent-providers\/bind$/,({body})=>bindAgentProvider(body),configLimit),
   post(/^\/api\/agent-providers\/adopt$/,({body})=>adoptAgentProvider(body),configLimit),
   post(/^\/api\/agent-providers\/remove$/,({body})=>removeAgentProvider(body),configLimit),
+  // 从 .env 导入：只接受预设 ID，密钥由服务端读取后直接保存
+  post(/^\/api\/agent-providers\/env$/,({body})=>importEnvProviders(body),configLimit),
   // 管理者连接测试与本地模型扫描
   post(/^\/api\/manager\/test$/,async({body})=>testManagerConnection(body),configLimit),
   post(/^\/api\/manager\/models$/,async({body})=>readLocalModels(body),configLimit),

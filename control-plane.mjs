@@ -1898,7 +1898,7 @@ export const closeMcpConnections=()=>mcp.close();
 const conversationModels=createConversationModels(store,()=>coordinator.getSettings());
 const assistantCommands=createAssistantCommands({...store,root:projectId=>assistantProject(projectId).path,env:()=>workerEnvironment(process.env,'assistant-tool',managerApiKeys()),protectedValues:()=>managerApiKeys().map(key=>process.env[key]).filter(Boolean),policy:projectId=>permissions.get(projectId)});
 const npmValidation=createNpmValidation({...store,directory:join(dataDir,'npm-validation'),root:projectId=>assistantProject(projectId).path,command:(s,args,signal,context)=>assistantCommands.execute(s,'npm_validation',args,signal,context)});
-const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path);
+const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path,join(dataDir,'assistant-undo'));
 export const agentSkills=createAgentSkills(store,dataDir,id=>assistantProject(id).path,id=>permissions.get(id).mode);
 export const knowledgeBase=createKnowledgeBase(store);
 export const toolGovernance=createToolGovernance(store);
@@ -1914,6 +1914,7 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
   toolDefinitions:projectId=>mcp.catalog(projectId),discoverTools:(projectId,signal)=>mcp.ensure(projectId,signal),callExternal:(s,name,args,version,signal)=>mcp.call(s.project_id,name,args,version,signal),contextTokens:id=>{const config=conversationModels.get('assistant',id).settings;return Number(config.contextWindow??getProviderConfig(config.provider)?.models.find(m=>m.id===config.model)?.contextWindow??process.env.APIX_ASSISTANT_CONTEXT_TOKENS??32768);},
   defaultProject:()=>{const path=join(dataDir,'assistant-workspace');mkdirSync(path,{recursive:true});return projectAtDirectory(path)?.id??createProject({name:'通用工作区',path});},
   policy:projectId=>permissions.get(projectId),
+  policyProvenance:projectId=>policyProvenance(projectId,'apix'),
   reuseAgentSetup:(projectId,args)=>{
     const delivery=autonomy.settings(projectId),workflow=coordinator.workflowSettings(projectId);
     if(!delivery.enabled||!workflow.enabled||checklist(delivery.checks)!==checklist(args.checks))return null;
@@ -2020,6 +2021,10 @@ export const assistantContext=assistant.contextInfo;
 export const assistantOptimization=assistant.setOptimization;
 export const assistantCompact=assistant.compact;
 export const assistantEvents=assistant.eventPage;
+// 会话级撤销：只统计本会话文件工具产生的改动；执行中或副作用未核对时拒绝，交给用户先检查。
+function undoSession(id){const s=row('SELECT id,project_id,status FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',String(id));if(!s)throw new Error('对话不存在或已归档/删除，请先恢复');return s;}
+export const assistantChanges=id=>assistantCoding.preview(undoSession(id));
+export const assistantUndoChanges=(id,input)=>{const s=undoSession(id);if(assistant.isBusy(s.id)||['running','waiting_agents','waiting_user','planning'].includes(s.status))throw new Error('本轮仍在执行，停止后才能撤销');assistantCoding.assertClear(s);return assistantCoding.undo(s,input??{});};
 export const assistantOutput=assistant.readOutput;
 export const assistantProjectDiagnosis=assistant.projectDiagnosis;
 export const assistantNpmProposal=assistant.npmProposal;
@@ -2068,7 +2073,22 @@ function managerModelAvailable(){try{directModelSettings(coordinator.getSettings
 export function readiness(projectId){return projectReadiness({project:row('SELECT * FROM projects WHERE id=?',projectId),employees:rows('SELECT * FROM employees'),runtimes:runtimes(),settings:managerSettings(),managerAvailable:managerModelAvailable(),policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null});}
 export const testManagerConnection = coordinator.testModelConnection;
 export const searchCoordinationMemory = memory.search;
-export function permissionPolicy(projectId, subject = "apix") { return permissions.get(projectId, subject); }
+/**
+ * policyProvenance - 授权出处
+ *
+ * 界面只显示“自动执行”时，用户看不出这档是什么时候、谁授的、原来是什么。
+ * 这里从审计账本里取最近一次该主体的权限变更事件（带 source=user/workflow）。
+ * 没有记录时如实说“没有变更记录”，不用默认值假装是用户授权的。
+ */
+function policyProvenance(projectId,subject='apix'){
+  const policy=permissions.get(projectId,subject);
+  const saved=row("SELECT actor,payload,created_at FROM apix_ledger WHERE project_id=? AND kind='permission.changed' AND json_extract(payload,'$.subject')=? ORDER BY sequence DESC LIMIT 1",projectId,subject);
+  if(!saved)return {source:'default',mode:policy.mode,at:null,actor:null,previousMode:null,note:policy.mode==='ask_approval'?'没有授权记录，按默认的逐次确认执行':'没有找到变更记录，当前档位来自更早的初始化'};
+  const payload=JSON.parse(saved.payload);
+  return {source:String(payload.source??'user'),mode:policy.mode,at:saved.created_at,actor:saved.actor,previousMode:String(payload.previous?.mode??''),version:Number(payload.version??policy.version)};
+}
+export function permissionPolicy(projectId, subject = "apix") { return {...permissions.get(projectId, subject),provenance:policyProvenance(projectId,subject)}; }
+export { policyProvenance };
 export const registerRuntimeAdapter = runtimeAdapters.register;
 export const instructCoordinationEmployee = coordinator.instructEmployee;
 export const superviseWorkerMessage = coordinator.superviseWorkerMessage;
@@ -2096,6 +2116,9 @@ export const listAgentProviders=agentProviders.list;
 export const saveAgentProvider=agentProviders.save;
 export const bindAgentProvider=agentProviders.bind;
 export const adoptAgentProvider=agentProviders.adopt;
+// 从 .env 导入：只回传变量名，不把密钥发到前端
+export const envProviderCandidates=agentProviders.envCandidates;
+export const importEnvProviders=agentProviders.importEnv;
 export const removeAgentProvider=agentProviders.remove;
 export const schedulingView=scheduling.view;
 export function saveSchedulingPolicy(projectId,input){const result=scheduling.savePolicy(projectId,input);pumpTasks();return result;}

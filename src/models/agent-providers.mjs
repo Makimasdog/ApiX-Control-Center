@@ -16,8 +16,12 @@ import {randomUUID,createHash} from 'node:crypto';
 import {mkdirSync,writeFileSync,readFileSync,renameSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {workerEnvironment} from '../infrastructure/environment.mjs';
+import {BUILTIN_PROVIDERS} from '../../dist/src/models/model-providers.js';
 
 import {ensureModuleSchema} from '../../dist/src/infrastructure/schema.js';
+
+/** 旧版 .env 别名：dashscope 历史上用过 APIX_ALI_API_KEY / ali_api_key */
+const envAliases={dashscope:['APIX_ALI_API_KEY','ali_api_key']};
 
 /**
  * loopback - 判断 URL 是否指向本机回环地址
@@ -178,5 +182,35 @@ export function createAgentProviders({db,row,rows,now,dataDir,credentials,profil
     if(runtime==='pi'){const dir=join(dataDir,'provider-runtimes',p.id,String(p.version));mkdirSync(dir,{recursive:true});runtimeConfig(join(dir,'models.json'),{providers:{apix:{baseUrl:p.baseUrl,api:p.apiType,apiKey:'$APIX_PROVIDER_KEY',models:[{id:p.model}]}}});env.PI_CODING_AGENT_DIR=dir;env.APIX_PROVIDER_KEY=key;args.push('--provider','apix','--model',p.model);}
     return {env,args,provider:publicProfile(p),consultSettings};
   }
-  return {list,save,bind,remove,adopt,prepare,supports:id=>!!(id&&binding(id).provider_id),keyNames:()=>rows('SELECT id FROM agent_providers').map(r=>get(r.id).keyRef).filter(Boolean),assertModel:(id,model)=>{const b=binding(id);if(b.provider_id&&model!==get(b.provider_id).model)throw Error('模型由供应商中心管理，请在那里切换');}};
+  /**
+   * envCandidates - 扫描环境变量里已有的供应商密钥
+   *
+   * 只按内置预设声明的变量名（含旧版别名）读取，返回可以导入的供应商清单。
+   * 返回体只含变量名，不含变量值——密钥不经过 HTTP。
+   */
+  function envCandidates(){
+    return BUILTIN_PROVIDERS.filter(p=>p.requiresApiKey&&p.defaultApiKeyEnv).flatMap(p=>{
+      const names=[p.defaultApiKeyEnv,...(envAliases[p.id]??[])],envName=names.find(name=>String(environment[name]??'').trim());
+      return envName?[{presetId:p.id,name:p.name,model:p.models[0]?.id??'',baseUrl:p.baseUrl,apiType:p.apiType,envName}]:[];
+    });
+  }
+  /**
+   * importEnv - 把选中的环境变量供应商保存为供应商配置
+   * @param input - {presets:[预设 ID]}，只接受预设 ID，其余字段一律由服务端从预设取
+   * @returns {imported,skipped}；同一地址+模型已存在时跳过
+   */
+  function importEnv(input){
+    const ids=new Set(Array.isArray(input?.presets)?input.presets.map(String):[]);
+    if(!ids.size)throw Error('请选择要导入的供应商');
+    const candidates=envCandidates().filter(item=>ids.has(item.presetId));
+    if(!candidates.length)throw Error('所选供应商在当前环境变量里没有密钥');
+    const imported=[],skipped=[];
+    for(const candidate of candidates){
+      if(list().providers.some(provider=>provider.baseUrl===candidate.baseUrl&&provider.model===candidate.model)){skipped.push({name:candidate.name,reason:'已有同一地址与模型的配置'});continue;}
+      try{save({version:0,name:candidate.name,model:candidate.model,baseUrl:candidate.baseUrl,apiType:candidate.apiType,apiKey:String(environment[candidate.envName])});imported.push(candidate.name);}
+      catch(error){skipped.push({name:candidate.name,reason:String(error instanceof Error?error.message:String(error))});}
+    }
+    return {imported,skipped};
+  }
+  return {list,save,bind,remove,adopt,prepare,envCandidates,importEnv,supports:id=>!!(id&&binding(id).provider_id),keyNames:()=>rows('SELECT id FROM agent_providers').map(r=>get(r.id).keyRef).filter(Boolean),assertModel:(id,model)=>{const b=binding(id);if(b.provider_id&&model!==get(b.provider_id).model)throw Error('模型由供应商中心管理，请在那里切换');}};
 }

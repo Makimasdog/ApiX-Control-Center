@@ -76,7 +76,7 @@ export function createWorkflow(store:Store,permissions:Permissions,employees:()=
           const active=row<{id:string;status:string}>("SELECT id,status FROM tasks WHERE project_id=? AND status IN ('running','starting','stopping','queued','unknown') LIMIT 1",projectId);
           if(active)throw new Error(`本项目任务 ${active.id}（${active.status}）尚未处理，不能提升执行权限；请在原对话的工作详情中检查并停止或恢复任务后重试。已有完全访问权限时可直接开启自动协作。`);
           // 逐一将权限提升为 full_access
-          for(const subject of changes)permissions.save(projectId,subject.id,'full_access',subject.version);
+          for(const subject of changes)permissions.save(projectId,subject.id,'full_access',subject.version,'workflow');
         }
       }
       // 版本号递增并持久化到数据库
