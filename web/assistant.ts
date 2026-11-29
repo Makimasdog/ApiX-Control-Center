@@ -110,13 +110,16 @@ const renderedEventIds=new Set<number>();let renderedSession='';
 function renderTranscript(s:Session){
   const events=[...new Map([...olderEvents,...s.events].map(event=>[event.id,event])).values()].sort((first,second)=>first.id-second.id);
   const cursor=olderCursor===undefined?s.previousEventId:olderCursor;
-  const signature=JSON.stringify([events,collaborationSpeech,cursor]);
+  // 收口块只在会话已静止时出现，所以静止与否要进入渲染签名，否则停止后不会重绘。
+  const settled=!Boolean(s.busy||['running','waiting_agents','waiting_user'].includes(s.status));
+  const blocked=['attention','stopped'].includes(s.status);
+  const signature=JSON.stringify([events,collaborationSpeech,cursor,settled,blocked]);
   const box=$('#assistant-transcript'),selection=window.getSelection();
   if(signature===lastRender||selection&&!selection.isCollapsed&&box.contains(selection.anchorNode))return;
   const nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<100;
   const openRecords=new Set(renderedSession===s.id?[...box.querySelectorAll<HTMLDetailsElement>('details[data-execution-record][open]')].map(node=>node.dataset.executionRecord):[]);
   if(renderedSession!==s.id){renderedSession=s.id;renderedEventIds.clear();}
-  box.innerHTML=(cursor?'<button class="text-action" id="assistant-load-older">加载更早记录</button>':'')+assistantTimeline(events,collaborationSpeech,s.id);
+  box.innerHTML=(cursor?'<button class="text-action" id="assistant-load-older">加载更早记录</button>':'')+assistantTimeline(events,collaborationSpeech,s.id,{settled,blocked});
   for(const node of box.querySelectorAll<HTMLDetailsElement>('details[data-execution-record]'))node.open=openRecords.has(node.dataset.executionRecord);
   // 只给本轮新到达的消息加入场动画；整段 innerHTML 每次刷新都是新节点，因此必须按事件 id 判定。
   for(const node of box.querySelectorAll<HTMLElement>('[data-event-id]')){

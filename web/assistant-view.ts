@@ -97,10 +97,14 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='request_answer')return html`<p class="assistant-system-note">已收到你的${'approved'in e.body?(e.body.approved?'批准':'拒绝'):'选择'}，ApiX 将继续处理。</p>`;
   return html`<p class="assistant-system-note">${({context_budget:'已记录本次上下文占用与指令版本',compacted:'已整理上下文，原始记录仍可回看',stopped:'已请求停止',resumed:'已确认继续',memory_edited:'项目记忆已更新',review_snapshot:'已保存工作区核对快照',delivery_record:'已保存本轮结果',task_started:'任务已开始'} as Record<string,string>)[e.kind]??e.kind}</p>`;
 }
-export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpeech[]=[],sessionId=''){
+export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpeech[]=[],sessionId='',state:{settled?:boolean;blocked?:boolean}={}){
  let result='',records:TimelineEvent[]=[];
+ // 一段对话的最后一轮只有在"已静止、无门禁阻断、末尾是本轮助手消息"时才升格为收口块。
+ // 其余情况保持普通气泡，避免把中途汇报或反问误标成结论。
+ // 用容器持有待定的一轮，避免闭包赋值被 TS 收窄成 never。
+ const pendingTurn:{current:{markup:string;eligible:boolean}|null}={current:null};
  // 一轮 = 用户消息之后的所有 ApiX 事件；同一轮共享一个 ApiX 头像与时间线，失败/审批/引用不入折叠。
- let turn:string[]|null=null,turnTime='';
+ let turn:string[]|null=null,turnTime='',turnTail='',turnInterrupted=false;
  const foldable=new Set(['activity','protocol_repair','tool_started','tool_result','context_budget']);
  function toolLabel(event:TimelineEvent){
    const tool=String(event.body.tool??'');
@@ -125,31 +129,51 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
    records=[];
    if(markup)append(markup);
  }
- function append(markup:string){if(turn)turn.push(markup);else result+=markup;}
+ function commitPending(){const value=pendingTurn.current;if(value){result+=value.markup;pendingTurn.current=null;}}
+ function append(markup:string){if(turn){turn.push(markup);turnTail='record';}else{commitPending();result+=markup;}}
  function beginTurn(event:TimelineEvent){if(!turn){turn=[];turnTime=formatClock(event.created_at);}}
  function closeTurn(){
    flush();
    if(turn?.length){
-     result+=html`<article class="assistant-turn"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX${turnTime?' · '+turnTime:''}</small></header>`+turn.join('')+'</article>';
+     commitPending();
+     pendingTurn.current={markup:html`<article class="assistant-turn"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX${turnTime?' · '+turnTime:''}</small></header>`+turn.join('')+'</article>',eligible:turnTail==='message'&&!turnInterrupted};
    }
-   turn=null;turnTime='';
+   turn=null;turnTime='';turnTail='';turnInterrupted=false;
+ }
+ // 只有本轮末尾是助手消息、没有失败工具或待答问题，且会话已静止时，才把它标成收口块。
+ // 措辞固定为"本轮收口"，不写"已完成"——前端无法证明任务真的完成。
+ function conclusionTurn(markup:string){
+   // 只改本轮最后一条消息的元信息行，不动左侧头像栏：那里只有 37px 宽，放不下四个字。
+   const at=markup.lastIndexOf('<small>ApiX'),head='<small>ApiX';
+   const labelled=at<0?markup:markup.slice(0,at)+'<small class="assistant-conclusion-label">本轮收口 · ApiX'+markup.slice(at+head.length);
+   return labelled.replace('class="assistant-turn"','class="assistant-turn assistant-turn-conclusion"');
  }
  let next=0;
  for(const event of events){
    while(speech[next]&&event.created_at&&speech[next]!.time<event.created_at){flush();append(speech[next++]!.markup);}
    const failedTool=event.kind==='tool_result'&&!toolResultSucceeded(event.body);
+   // 失败工具、待回答的问题和需要确认的委派都算阻断：这一轮不能当作正常收口。
+   if(failedTool||event.kind==='request'||event.kind==='request_answer'||event.kind==='delegation_blocked'||Boolean(event.body.question))turnInterrupted=true;
    if(!failedTool&&foldable.has(event.kind)){beginTurn(event);records.push(event);continue;}
    if(event.kind==='model_retry'||failedTool||event.body.content||event.body.error||event.body.question){
      const markup=timelineEvent(event,event.role!=='user',sessionId);
      flush();
      if(!markup)continue;
-     if(event.role==='user'){closeTurn();result+=markup;}
+     if(event.role==='user'){closeTurn();commitPending();result+=markup;}
      else{
        beginTurn(event);
        turn!.push(markup);
+       turnTail=event.kind==='model_retry'?'note':'message';
      }
    }else {beginTurn(event);records.push(event);}
  }
  closeTurn();
- return result+speech.slice(next).map(item=>item.markup).join('');
+ const tail=speech.slice(next).map(item=>item.markup).join('');
+ const last=pendingTurn.current;
+ if(last){
+   // 尾部还有协作发言时，本轮不算收口。
+   result+=last.eligible&&state.settled===true&&state.blocked!==true&&!tail?conclusionTurn(last.markup):last.markup;
+   pendingTurn.current=null;
+ }
+ return result+tail;
 }

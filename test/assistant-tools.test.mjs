@@ -55,3 +55,28 @@ test('timeline folds routine progress and protocol repair while keeping failures
   for(const text of ['2 次工具调用','read_file(app.py)','用时 2.1 秒','1 次格式纠正','定位入口','正在纠正格式','data-output-reference="source"','文件不存在','是否继续','完成检查'])assert(markup.includes(text),text);
   assert(markup.indexOf('文件不存在')>markup.indexOf('data-output-reference="source"'));
 });
+
+test('timeline only marks a settled, uninterrupted last turn as the conclusion block',()=>{
+  let id=0;
+  const event=(kind,role,body)=>({id:++id,kind,role,body,created_at:'2026-11-26T12:00:00.000Z'});
+  const base=[
+    event('message','user',{content:'改一下入口'}),
+    event('tool_started','assistant',{tool:'read_file',args:{path:'a.ts'}}),
+    event('tool_result','tool',{tool:'read_file',ok:true,result:{path:'a.ts'}}),
+    event('message','assistant',{content:'入口已经改完，检查通过。'})
+  ];
+  const settled=assistantTimeline(base,[],'',{settled:true});
+  assert.equal((settled.match(/assistant-turn-conclusion/g)??[]).length,1);
+  assert(settled.includes('本轮收口'));
+  assert(settled.includes('入口已经改完，检查通过。'));
+  // 仍在执行、门禁阻断、末条不是助手消息时都不升格，避免把中途汇报误标成结论。
+  assert(!assistantTimeline(base,[],'',{settled:false}).includes('本轮收口'));
+  assert(!assistantTimeline(base,[],'',{settled:true,blocked:true}).includes('本轮收口'));
+  const failed=[...base.slice(0,3),event('tool_result','tool',{tool:'read_file',ok:false,error:'读取失败'})];
+  assert(!assistantTimeline(failed,[],'',{settled:true}).includes('本轮收口'));
+  const asked=[event('message','user',{content:'选哪个'}),event('request','assistant',{question:'请选择方案'})];
+  assert(!assistantTimeline(asked,[],'',{settled:true}).includes('本轮收口'));
+  // 后面还有新一轮时，前一轮保持普通样式。
+  const continued=assistantTimeline([...base,event('message','user',{content:'继续'}),(event('message','assistant',{content:'继续处理中'}),{id:99,kind:'message',role:'assistant',body:{content:'继续处理中'},created_at:'2026-11-26T12:01:00.000Z'})],[] ,'',{settled:true});
+  assert.equal((continued.match(/assistant-turn-conclusion/g)??[]).length,1);
+});
