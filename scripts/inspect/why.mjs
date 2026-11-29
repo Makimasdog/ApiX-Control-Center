@@ -60,6 +60,34 @@ export function summarize(kind, payload) {
       return `自治检查点（运行 ${p.runId ?? '?'}，风险 ${p.risk ?? '?'}）`;
     case 'autonomy.timeout':
       return `自治超时（运行 ${p.runId ?? '?'}）`;
+    case 'task.status_changed': {
+      const detail = p.reason ? `：${short(p.reason, 60)}` : p.approvalId ? `（审批 ${p.approvalId}）` : p.runId ? `（运行 ${p.runId}）` : p.source ? `（${p.source}）` : '';
+      return `任务状态 → ${p.status ?? '?'}${detail}`;
+    }
+    case 'artifact.collected':
+      return `产出归档 ${p.status ?? '?'}，${p.contentBytes ?? '?'} 字节 → ${p.artifactId ?? '?'}`;
+    case 'agent.failure':
+      return `员工失败（运行 ${p.runId ?? '?'}）：${p.fault?.category ?? '?'} → ${p.fault?.strategy ?? '?'}`;
+    case 'execution.authorized':
+      return `执行授权 → 员工 ${p.employeeId ?? '?'}（来源 ${p.source ?? '?'}，策略 ${p.manager?.mode ?? '?'}/${p.employee?.mode ?? '?'}）`;
+    case 'autonomy.pending_replanned':
+      return `排队任务改派 ${p.previousEmployeeId ?? '?'} → ${p.employeeId ?? '?'}${p.scope ? `：${short(p.scope, 60)}` : ''}`;
+    case 'runtime.recovery':
+      return `运行恢复：状态 ${p.status ?? '?'}${p.reason ? `，${short(p.reason, 60)}` : ''}`;
+    case 'budget.manually_settled':
+      return `预算人工结算 ${p.id ?? '?'}：${p.actualMinor ?? '?'} 分（来源 ${p.source ?? '?'}）`;
+    case 'manager.tool':
+      return `主管工具 ${p.toolName ?? '?'} ${p.phase ?? '?'}${p.isError ? '（失败）' : ''}`;
+    case 'manager.connection_test':
+      return `模型连接测试 ${p.provider ?? '?'}/${p.model ?? '?'}：${p.durationMs ?? '?'} 毫秒`;
+    case 'model.retry':
+      return `模型重试第 ${p.attempt ?? '?'} 次，等待 ${p.delayMs ?? '?'} 毫秒（${p.fault?.category ?? '?'}）`;
+    case 'task.parallel_scope_unverified':
+      return `并行写入范围未声明 → 任务 ${p.taskId ?? '?'}，与 ${Array.isArray(p.parallelWith) ? p.parallelWith.length : '?'} 个任务并行`;
+    case 'interaction.terminal_answer':
+      return `终端问答（运行 ${p.runId ?? '?'}）：${short(p.question ?? '?', 60)} → ${short(p.answer ?? '?', 60)}`;
+    case 'interaction.terminal_takeover_failed':
+      return `终端接管失败（运行 ${p.runId ?? '?'}）：${short(p.error ?? '?', 80)}`;
     default: {
       const keys = Object.keys(p);
       if (!keys.length) return '';
