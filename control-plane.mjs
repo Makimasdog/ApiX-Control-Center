@@ -408,6 +408,20 @@ if(!db.prepare('SELECT version FROM schema_migrations WHERE version=14').get()) 
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
 }
+// Schema 迁移版本 15：为 agent_messages 添加消息链字段 root_task_id、parent_message_id、hop
+// 用途：Agent 消息链跳数熔断——沿父消息继承链路计数，hop 超上限时拦截投递（防环形派活失控）
+// 说明：原分支占用 13，合并时改号为 15，避免已升级到 14 的库跳过建列。
+if(!db.prepare('SELECT version FROM schema_migrations WHERE version=15').get()) {
+  db.exec('BEGIN');
+  try {
+    db.exec(`ALTER TABLE agent_messages ADD COLUMN root_task_id TEXT;
+      ALTER TABLE agent_messages ADD COLUMN parent_message_id TEXT REFERENCES agent_messages(id);
+      ALTER TABLE agent_messages ADD COLUMN hop INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX agent_messages_chain ON agent_messages(root_task_id,hop);
+      INSERT INTO schema_migrations VALUES (15);`);
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+}
 // 模块表统一预热：所有 CREATE TABLE 文本集中在 src/infrastructure/schema.ts。
 // 在迁移块之后执行一次，保证新装与升级走同一套模块建表逻辑，
 // 也让启动顺序不再取决于各模块工厂被实例化的先后。
@@ -420,14 +434,6 @@ const running = new Map();
 const answeringTerminalQuestions = new Set();
 // preparingRuns: 正在启动中的 Agent 进程 Map（runId → 准备状态）
 const preparingRuns = new Map();
-
-// A process cannot be safely reattached after a control-plane restart.
-// 启动恢复：服务重启后，将上次未完成的运行和任务标记为 'unknown' 状态
-// 原因：进程无法在重启后重新接管，必须人工确认或自动恢复
-const recoveredTasks = db.prepare("SELECT id FROM tasks WHERE status IN ('running','stopping')").all();
-db.prepare("UPDATE runs SET status='unknown', status_source='recovery', ended_at=? WHERE status IN ('starting','running','stopping')").run(now());
-db.prepare("UPDATE tasks SET status='unknown', updated_at=? WHERE status IN ('running','stopping')").run(now());
-db.prepare("UPDATE director_messages SET status='failed',content='主 Agent 推理被服务重启中断，请重新发送消息。' WHERE status='processing'").run();
 
 // ===== CLI 路径缓存 =====
 // 缓存可执行文件路径（pi/codex/claude 等），每 10 秒刷新一次
@@ -491,6 +497,18 @@ const tokenUsage=createTokenUsage(store);
 const projectMemory=createProjectMemory(store);
 const employeeInsights = createEmployeeInsights(store);
 const memory = createEventMemory(store);
+// A process cannot be safely reattached after a control-plane restart.
+// 启动恢复：将上次未完成的运行和任务标记为 'unknown'，状态写与 task.status_changed 账本证据同事务。
+// 放在账本初始化之后才能落证据；此处仍在同步初始化段，先于任何定时器与 HTTP 服务。
+const recoveredTasks = db.prepare("SELECT id,project_id FROM tasks WHERE status IN ('running','stopping')").all();
+db.exec("BEGIN");
+try {
+  db.prepare("UPDATE runs SET status='unknown', status_source='recovery', ended_at=? WHERE status IN ('starting','running','stopping')").run(now());
+  db.prepare("UPDATE tasks SET status='unknown', updated_at=? WHERE status IN ('running','stopping')").run(now());
+  db.prepare("UPDATE director_messages SET status='failed',content='主 Agent 推理被服务重启中断，请重新发送消息。' WHERE status='processing'").run();
+  for (const task of recoveredTasks) memory.append(task.project_id, task.id, 'task.status_changed', { status: 'unknown', reason: 'service-restart' });
+  db.exec("COMMIT");
+} catch (error) { db.exec("ROLLBACK"); throw error; }
 const permissions = createPermissions(store, memory);
 const runtimeAdapters = createRuntimeAdapters(store, findExecutable);
 const runtimeController=createRuntimeController(store);
@@ -785,6 +803,8 @@ async function launch(task) {
     db.prepare("INSERT INTO runs(id,task_id,runtime,status,status_source,started_at) VALUES (?,?,?,?,?,?)").run(runId, task.id, task.runtime, "starting", "apix", now());
     if(task.employee_id)scheduling.attempt(runId,task.id,task.employee_id);
     db.prepare("UPDATE tasks SET status='running',queue_reason=NULL,recovery_fingerprint=NULL,updated_at=? WHERE id=?").run(now(), task.id);
+    // 直接审批路径不经调度器 recordStatus，running 状态须在此留同事务证据
+    coordinator.recordTask(task.id,'task.status_changed',{status:'running',reason:null});
     db.exec('RELEASE start_run');
   }catch(error){db.exec('ROLLBACK TO start_run');db.exec('RELEASE start_run');throw error;}
   let handle;
@@ -809,7 +829,17 @@ async function launch(task) {
     assertStarting();cwd=await workspaceFor(task,project,assertStarting);
     skipGitRepoCheck=task.runtime==='codex'&&!(await gitRoot(cwd));assertStarting();
     const waiting=executionControl.admission(row('SELECT * FROM tasks WHERE id=?',task.id));
-    if(waiting){scheduling.settle(runId,null,true);db.prepare("UPDATE runs SET status='cancelled',status_source='preparation-deferred',ended_at=?,finalized_at=? WHERE id=?").run(now(),now(),runId);db.prepare("UPDATE tasks SET status='queued',queue_reason=?,recovery_fingerprint=?,updated_at=? WHERE id=?").run(waiting,task.recovery_fingerprint??null,now(),task.id);return null;}
+    if(waiting){
+      db.exec('SAVEPOINT preparation_deferred');
+      try{
+        scheduling.settle(runId,null,true);
+        db.prepare("UPDATE runs SET status='cancelled',status_source='preparation-deferred',ended_at=?,finalized_at=? WHERE id=?").run(now(),now(),runId);
+        db.prepare("UPDATE tasks SET status='queued',queue_reason=?,recovery_fingerprint=?,updated_at=? WHERE id=?").run(waiting,task.recovery_fingerprint??null,now(),task.id);
+        coordinator.recordTask(task.id,'task.status_changed',{status:'queued',reason:waiting});
+        db.exec('RELEASE preparation_deferred');
+      }catch(error){db.exec('ROLLBACK TO preparation_deferred');db.exec('RELEASE preparation_deferred');throw error;}
+      return null;
+    }
   } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
   finally{preparingRuns.delete(runId);}
   const fullAccess = permissions.decision(task.project_id, task.employee_id) === "allow";
@@ -1269,36 +1299,67 @@ export async function resolveApproval(id, approved) {
   const project = row("SELECT * FROM projects WHERE id=?", task.project_id);
   const repository = task.repository_id ? row("SELECT path FROM project_repositories WHERE id=? AND project_id=?", task.repository_id, task.project_id) : null;
   if (approved && (approval.target_path !== (repository?.path ?? project?.path) || approval.prompt_hash !== createHash("sha256").update(task.prompt).digest("hex"))) throw new Error("任务内容或项目目录已变化，请重新创建任务并审批");
-  db.prepare("UPDATE approvals SET status=?,resolved_at=? WHERE id=?").run(approved ? "approved" : "rejected", now(), id);
-  if (!approved) { db.prepare("UPDATE tasks SET status='rejected',updated_at=? WHERE id=?").run(now(), task.id); scheduleDependents(task.id); return null; }
-  const dependencies = rows("SELECT t.status FROM tasks t JOIN task_dependencies d ON d.depends_on_id=t.id WHERE d.task_id=?", task.id);
-  if (dependencies.some((dependency) => ["failed", "cancelled", "blocked", "unknown", "rejected", "needs_revision"].includes(dependency.status))) {
-    db.prepare("UPDATE tasks SET status='blocked',updated_at=? WHERE id=?").run(now(), task.id);
-    return null;
-  }
-  const requiresAcceptance = ['collaboration','coordinator'].includes(row("SELECT mode FROM plans WHERE id=?", task.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", task.id);
-  if (!dependencies.every((dependency) => requiresAcceptance ? dependency.status === "accepted" : ["completed", "accepted"].includes(dependency.status))) {
-    db.prepare("UPDATE tasks SET status='queued',queue_reason='等待前置任务验收',updated_at=? WHERE id=?").run(now(), task.id);
-    return null;
-  }
-  const queueReason=admission(task);
-  if(queueReason){db.prepare("UPDATE tasks SET status='queued',queue_reason=?,updated_at=? WHERE id=?").run(queueReason,now(),task.id);return null;}
+  // 审批结果与任务状态、账本证据同事务；launch（spawn）在提交后执行
+  let deferred = false;
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE approvals SET status=?,resolved_at=? WHERE id=?").run(approved ? "approved" : "rejected", now(), id);
+    if (!approved) { db.prepare("UPDATE tasks SET status='rejected',updated_at=? WHERE id=?").run(now(), task.id); coordinator.recordTask(task.id, "task.status_changed", { status: "rejected", approvalId: id }); deferred = true; }
+    else {
+      const dependencies = rows("SELECT t.status FROM tasks t JOIN task_dependencies d ON d.depends_on_id=t.id WHERE d.task_id=?", task.id);
+      if (dependencies.some((dependency) => ["failed", "cancelled", "blocked", "unknown", "rejected", "needs_revision"].includes(dependency.status))) {
+        db.prepare("UPDATE tasks SET status='blocked',updated_at=? WHERE id=?").run(now(), task.id);
+        coordinator.recordTask(task.id, "task.status_changed", { status: "blocked", reason: "前置任务失败" });
+        deferred = true;
+      } else {
+        const requiresAcceptance = ['collaboration','coordinator'].includes(row("SELECT mode FROM plans WHERE id=?", task.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", task.id);
+        if (!dependencies.every((dependency) => requiresAcceptance ? dependency.status === "accepted" : ["completed", "accepted"].includes(dependency.status))) {
+          db.prepare("UPDATE tasks SET status='queued',queue_reason='等待前置任务验收',updated_at=? WHERE id=?").run(now(), task.id);
+          coordinator.recordTask(task.id, "task.status_changed", { status: "queued", reason: "等待前置任务验收" });
+          deferred = true;
+        } else {
+          const queueReason = admission(task);
+          if (queueReason) { db.prepare("UPDATE tasks SET status='queued',queue_reason=?,updated_at=? WHERE id=?").run(queueReason, now(), task.id); coordinator.recordTask(task.id, "task.status_changed", { status: "queued", reason: queueReason }); deferred = true; }
+        }
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
+  if (deferred) { if (!approved) scheduleDependents(task.id); return null; }
   try { return (await launch(task)); }
   catch (error) {
     if(['cancelled','stopping'].includes(row('SELECT status FROM tasks WHERE id=?',task.id)?.status))throw error;
-    db.prepare("UPDATE tasks SET status=?,result=?,updated_at=? WHERE id=?").run(['HANDOFF_CONFLICT','WORKER_CREDENTIAL_CONFLICT'].includes(error.code)?'blocked':'failed',error.message, now(), task.id);
-    coordinator.recordTask(task.id, "task.launch_failed", { error: error.message });
+    const failedStatus = ['HANDOFF_CONFLICT','WORKER_CREDENTIAL_CONFLICT'].includes(error.code) ? 'blocked' : 'failed';
+    db.exec("BEGIN");
+    try {
+      db.prepare("UPDATE tasks SET status=?,result=?,updated_at=? WHERE id=?").run(failedStatus, error.message, now(), task.id);
+      coordinator.recordTask(task.id, "task.launch_failed", { error: error.message, status: failedStatus, result: error.message });
+      db.exec("COMMIT");
+    } catch (rollbackError) { db.exec("ROLLBACK"); throw rollbackError; }
     scheduleDependents(task.id);
     throw error;
   }
 }
 export function stopRun(id,source='user') {
   const preparing=preparingRuns.get(id);
-  if(preparing){preparing.cancelled=true;db.prepare("UPDATE runs SET status='stopping',status_source='preparation-cancelled',stop_requested_at=? WHERE id=?").run(now(),id);db.prepare("UPDATE tasks SET status='stopping',updated_at=? WHERE id=(SELECT task_id FROM runs WHERE id=?)").run(now(),id);event(id,'apix','preparation_cancelled',{agentStarted:false});return;}
+  // 停止状态与账本证据同事务；进程终止（外部副作用）在提交后执行
+  const recordStopping=(runSource,kind,payload)=>{
+    db.exec('SAVEPOINT stop_run');
+    try{
+      db.prepare("UPDATE runs SET status='stopping',status_source=?,stop_requested_at=? WHERE id=?").run(runSource,now(),id);
+      db.prepare("UPDATE tasks SET status='stopping',updated_at=? WHERE id=(SELECT task_id FROM runs WHERE id=?)").run(now(),id);
+      event(id,'apix',kind,payload);
+      const run=row("SELECT task_id FROM runs WHERE id=?",id);
+      if(run)coordinator.recordTask(run.task_id,'task.status_changed',{status:'stopping',runId:id,source:runSource});
+      db.exec('RELEASE stop_run');
+    }catch(error){db.exec('ROLLBACK TO stop_run');db.exec('RELEASE stop_run');throw error;}
+  };
+  if(preparing){recordStopping('preparation-cancelled','preparation_cancelled',{agentStarted:false});preparing.cancelled=true;return;}
   const active = running.get(id);
   if(source==='user'&&active)active.healthStop=false;
   if (!active) throw new Error("此 Run 已不受当前服务管理，无法确认停止");
   if (active.stopped) return;
+  recordStopping('apix-request','stop_requested');
   active.stopped = true;
   db.prepare("UPDATE runs SET status='stopping',status_source='apix-request',stop_requested_at=? WHERE id=?").run(now(), id);
   db.prepare("UPDATE tasks SET status='stopping',updated_at=? WHERE id=(SELECT task_id FROM runs WHERE id=?)").run(now(), id);
@@ -1310,9 +1371,15 @@ export async function acceptTask(id, accepted, fingerprint, source='user') {
   if (!task || task.status !== "completed") throw new Error("只有已完成的任务可以验收");
   const assertAllowed=()=>{if(permissions.get(task.project_id).mode==='read_only')throw new Error('只读模式不能冻结交付');if(source==='apix')coordinator.assertExecution(task);};
   if(accepted && task.plan_id){assertAllowed();await codeHandoffs.freeze(task,fingerprint,assertAllowed);}
-  db.prepare("UPDATE tasks SET status=?,updated_at=? WHERE id=?").run(accepted ? "accepted" : "needs_revision", now(), id);
+  // 验收状态与账本证据同事务；依赖推进在提交后执行
   const run = row("SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", id);
-  if (run) event(run.id, source, "task_reviewed", { accepted, ...(source==='apix'?{type:'autonomous_quality',reviewMode:'apix_self_review'}:{}) });
+  db.exec('SAVEPOINT accept_task');
+  try{
+    db.prepare("UPDATE tasks SET status=?,updated_at=? WHERE id=?").run(accepted ? "accepted" : "needs_revision", now(), id);
+    if (run) event(run.id, source, "task_reviewed", { accepted, ...(source==='apix'?{type:'autonomous_quality',reviewMode:'apix_self_review'}:{}) });
+    coordinator.recordTask(id,'task.status_changed',{status:accepted?'accepted':'needs_revision',source});
+    db.exec('RELEASE accept_task');
+  }catch(error){db.exec('ROLLBACK TO accept_task');db.exec('RELEASE accept_task');throw error;}
   await scheduleDependents(id);
 }
 

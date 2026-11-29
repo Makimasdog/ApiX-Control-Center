@@ -54,7 +54,7 @@ interface Dependencies extends Store {
   lastActivityAt?(runId:string):string|undefined;
   answeringTerminalQuestion?(taskId:string):boolean;
   stop(runId:string):void; // 停止运行
-  sendMessage(input:Record<string,unknown>):{id:string;status:string}; // 发送邮箱消息
+  sendMessage(input:Record<string,unknown>):{id:string;status:string;chainCapped?:boolean;hop?:number}; // 发送邮箱消息（含消息链熔断结果）
   record(taskId:string,kind:string,payload:unknown):void; // 记录事件
 }
 
@@ -215,7 +215,17 @@ export function createAutonomy(deps:Dependencies) {
     if(prompt.length>10000){halt(plan,'修复说明超过任务上下文上限，请精简后重新安排');return;}
     const repairId=pending?.id??randomUUID();
     if(!pending)db.prepare('INSERT INTO autonomy_repairs(id,task_id,attempt,employee_id,instruction,status,created_at,run_id) VALUES (?,?,?,?,?,?,?,?)').run(repairId,task.id,binding.repairs+1,chosen?.employeeId??pool[0]!.employeeId,prompt,chosen?'prepared':'waiting',now(),row<{id:string}>('SELECT id FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1',task.id)?.id??null);
-    if(!chosen){db.prepare("UPDATE tasks SET status='needs_revision',updated_at=? WHERE id=?").run(now(),task.id);if(!pending)deps.record(task.id,'autonomy.repair_waiting',{repairId,reasons:pool.map(c=>({employeeId:c.employeeId,waiting:c.waiting}))});return;}
+    if(!chosen){
+      // 状态写与可重放账本证据同事务；无可用员工时也要留下 needs_revision 证据
+      db.exec('SAVEPOINT autonomy_repair_waiting');
+      try{
+        db.prepare("UPDATE tasks SET status='needs_revision',updated_at=? WHERE id=?").run(now(),task.id);
+        deps.record(task.id,'task.status_changed',{status:'needs_revision',reason:'等待可用员工接手修复'});
+        if(!pending)deps.record(task.id,'autonomy.repair_waiting',{repairId,reasons:pool.map(c=>({employeeId:c.employeeId,waiting:c.waiting}))});
+        db.exec('RELEASE autonomy_repair_waiting');
+      }catch(error){db.exec('ROLLBACK TO autonomy_repair_waiting');db.exec('RELEASE autonomy_repair_waiting');throw error;}
+      return;
+    }
     db.prepare("UPDATE autonomy_repairs SET status='prepared',employee_id=? WHERE id=?").run(chosen.employeeId,repairId);
     try{await deps.retry(task,chosen.employeeId,prompt);db.prepare("UPDATE autonomy_repairs SET status='dispatched' WHERE id=?").run(repairId);db.prepare('UPDATE autonomy_tasks SET repairs=repairs+1,last_checkpoint=NULL WHERE task_id=?').run(task.id);deps.record(task.id,'autonomy.repair_dispatched',{repairId,employeeId:chosen.employeeId,findings});}
     catch(error){db.prepare("UPDATE autonomy_repairs SET status='blocked' WHERE id=?").run(repairId);halt(plan,String(error instanceof Error?error.message:error));}
@@ -250,7 +260,13 @@ export function createAutonomy(deps:Dependencies) {
       db.prepare('UPDATE autonomy_checks SET status=?,body=? WHERE id=?').run(passed?'passed':'failed',JSON.stringify({tests,review,findings}),checkId);completed=true;
       deps.record(task.id,'autonomy.quality_checked',{checkId,passed,tests,review});
       if(passed){(await deps.accept(task.id,inspection.fingerprint));return;} // 验收通过
-      db.prepare("UPDATE tasks SET status='needs_revision',updated_at=? WHERE id=? AND status='completed'").run(now(),task.id);
+      // 条件更新可能未命中（任务已不是 completed）；只有真实变更才记可重放证据
+      db.exec('SAVEPOINT autonomy_needs_revision');
+      try{
+        const changed=db.prepare("UPDATE tasks SET status='needs_revision',updated_at=? WHERE id=? AND status='completed'").run(now(),task.id).changes;
+        if(changed)deps.record(task.id,'task.status_changed',{status:'needs_revision',reason:'自主验收未通过'});
+        db.exec('RELEASE autonomy_needs_revision');
+      }catch(error){db.exec('ROLLBACK TO autonomy_needs_revision');db.exec('RELEASE autonomy_needs_revision');throw error;}
       await repair(plan,row<ManagedTask>('SELECT * FROM tasks WHERE id=?',task.id)!,findings,policy); // 验收失败，触发自动修复
     }catch(error){if(!completed){const uncertain=(error as {code?:string}).code==='VERIFICATION_UNKNOWN';const previous=row<{body:string}>('SELECT body FROM autonomy_checks WHERE id=?',checkId)!;db.prepare('UPDATE autonomy_checks SET status=?,body=? WHERE id=?').run(uncertain?'interrupted':'error',JSON.stringify({...JSON.parse(previous.body),tests,error:redact(String(error instanceof Error?error.message:error))}),checkId);}throw error;}
   }
@@ -297,14 +313,16 @@ export function createAutonomy(deps:Dependencies) {
             // 根据模块风险等级调整检查点间隔（高风险更频繁）
             const architecture=JSON.parse(plan.body) as Architecture;const risk=architecture.modules.find(m=>m.id===binding.module_id)?.risk??'high';const interval=policy.checkpointMinutes*60000*(risk==='high'?0.5:risk==='low'?2:1);
             if(Date.now()-Date.parse(binding.last_checkpoint??run.started_at)>=interval){
-              const latest=row<{payload:string}>('SELECT payload FROM agent_messages WHERE task_id=? AND from_agent=? AND created_at>=? AND type=\'event\' ORDER BY rowid DESC LIMIT 1',task.id,task.employee_id,run.started_at);let blocked=false;if(latest){try{blocked=object(JSON.parse(latest.payload)).blocked===true;}catch{}}
+              const latest=row<{id:string;payload:string}>('SELECT id,payload FROM agent_messages WHERE task_id=? AND from_agent=? AND created_at>=? AND type=\'event\' ORDER BY rowid DESC LIMIT 1',task.id,task.employee_id,run.started_at);let blocked=false;if(latest){try{blocked=object(JSON.parse(latest.payload)).blocked===true;}catch{}}
               if(blocked){if(!stopping.has(run.id)){stopping.add(run.id);deps.record(task.id,'autonomy.blocked_stop',{runId:run.id});deps.stop(run.id);}continue;} // 员工报告阻塞 → 停止
               // 漏回执期间仍有输出或信箱活动时，不能据此判定员工失联。
               const recent=rows<{status:string;created_at:string;payload:string}>('SELECT status,created_at,payload FROM agent_messages WHERE target_task_id=? AND target_run_id=? AND from_agent=\'apix-director\' AND type=\'event\' ORDER BY rowid DESC LIMIT 3',task.id,run.id).filter(m=>{try{return object(JSON.parse(m.payload)).risk!==undefined;}catch{return false;}});
               const lastActivity=deps.lastActivityAt?.(run.id)??run.started_at;
               if(recent.length>=2 && recent.slice(0,2).every(m=>m.status!=='completed' && lastActivity<=m.created_at && Date.now()-Date.parse(m.created_at)>=interval)) {if(!stopping.has(run.id)){stopping.add(run.id);deps.record(task.id,'autonomy.unresponsive_stop',{runId:run.id});deps.stop(run.id);}continue;}
               // 发送检查点消息请求进度报告
-              const sent=deps.sendMessage({projectId,taskId:task.id,from:'apix-director',to:task.employee_id,type:'event',idempotencyKey:`autonomy-checkpoint:${run.id}:${Math.floor(Date.now()/interval)}`,timeoutMs:Math.ceil(interval),payload:{kind:'progress_request',source:'apix',risk,contractDigest:architecture.digest,content:'请按冻结模块契约汇报真实进度、已有检查结果和阻塞，并确认本轮检查点。相关文件未变化时无需重跑检查，未阻塞就继续执行，无需等待回复。'}});
+              // 检查点沿员工最近一条事件消息续链，不重置链路跳数；被熔断则经 halt 转为 attention 待人工处理
+              const sent=deps.sendMessage({projectId,taskId:task.id,from:'apix-director',to:task.employee_id,type:'event',idempotencyKey:`autonomy-checkpoint:${run.id}:${Math.floor(Date.now()/interval)}`,timeoutMs:Math.ceil(interval),parentMessageId:latest?.id,payload:{kind:'progress_request',source:'apix',risk,contractDigest:architecture.digest,content:'请按冻结模块契约汇报真实进度、已有检查结果和阻塞，并确认本轮检查点。相关文件未变化时无需重跑检查，未阻塞就继续执行，无需等待回复。'}});
+              if(sent.chainCapped)throw new Error(`消息链跳数已达上限（hop=${sent.hop}），检查点消息未投递`);
               if(sent.status==='rejected')throw new Error('监督检查点消息被拒绝');db.prepare('UPDATE autonomy_tasks SET last_checkpoint=? WHERE task_id=?').run(now(),task.id);deps.record(task.id,'autonomy.checkpoint',{runId:run.id,messageId:sent.id,risk});
             }
           }

@@ -14,7 +14,8 @@
     11,
     12,
     13,
-    14
+    14,
+    15
   ],
   "tables": {
     "agent_health": {
@@ -414,6 +415,13 @@
           "pk": 0
         },
         {
+          "name": "hop",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
           "name": "id",
           "type": "text",
           "notnull": false,
@@ -436,6 +444,13 @@
         },
         {
           "name": "next_retry_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_message_id",
           "type": "text",
           "notnull": false,
           "default": null,
@@ -481,6 +496,13 @@
           "type": "integer",
           "notnull": true,
           "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "root_task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
           "pk": 0
         },
         {
@@ -5870,6 +5892,10 @@
     "agent_message_events_project": {
       "table": "agent_message_events",
       "sql": "CREATE INDEX agent_message_events_project ON agent_message_events(project_id,id)"
+    },
+    "agent_messages_chain": {
+      "table": "agent_messages",
+      "sql": "CREATE INDEX agent_messages_chain ON agent_messages(root_task_id,hop)"
     },
     "agent_messages_correlation": {
       "table": "agent_messages",
