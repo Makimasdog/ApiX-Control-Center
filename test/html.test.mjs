@@ -95,6 +95,48 @@ test('delivery diff marks add, delete and context lines, keeps raw characters an
   assert(added.includes('<span class="delivery-diff-line delivery-diff-add">+&lt;x&gt;</span>'));
 });
 
+test('delivery diff (F1): only a @@ line N @@ head enables row wrapping; every other text and empty diffs render untouched and escaped',()=>{
+  const base=rendererFixture('x'),change=base.review.latestDelivery.netChanges[0];
+  const blockOf=diff=>{const output=deliveryView({...base.review,latestDelivery:{...base.review.latestDelivery,netChanges:[{...change,diff,diffComplete:true}]}},false);return {output,block:output.match(/<pre[\s\S]*?<\/pre>/)?.[0]};};
+  // 1) Only the head decides. Anything else is one untouched <pre>, with no row wrappers anywhere.
+  for(const unrecognised of ['','\n','\r\n',' \n ','a\n+b','说明\n@@ line 1 @@\n+a','@@ 1 @@\n+a','@@ line one @@\n+a',' @@@ line 1 @@\n+a','@@ line -1 @@\n+a']){
+    const {output,block}=blockOf(unrecognised);
+    assert(block);assert.equal(block,html`<pre>${unrecognised}</pre>`,JSON.stringify(unrecognised));
+    assert(!output.includes('delivery-diff'));
+  }
+  // 5) Empty diffs match the pre-change behaviour exactly (<pre>${diff}</pre>): no decorated shell, nothing added or dropped.
+  for(const empty of ['','\n','\r\n']){
+    const {output,block}=blockOf(empty);assert(block);
+    assert.equal(block,html`<pre>${empty}</pre>`);
+    assert(!output.includes('delivery-diff'));
+  }
+  // 2) Rows without + - or a space keep their whole text, byte for byte, and only ever count as context.
+  const lines=['@@ line 12 @@',' keep <em>&amp;</em>','-\t- x <b>y</b>','+\t+ z "q" \'a\'','@@ line 9 @@','\tTab first','No marker at all','   ','','last'];
+  const {block}=blockOf(lines.join('\n'));
+  // Expectations are driven line by line from the input, so the check does not depend on a regex that could span rows.
+  assert.equal(block,'<pre class="delivery-diff">'+lines.map(line=>html`<span class="delivery-diff-line delivery-diff-${line.startsWith('+')?'add':line.startsWith('-')?'del':'context'}">${line}</span>`).join('\n')+'</pre>');
+  assert.equal((block.match(/<span /g)??[]).length,lines.length,'one wrapper per input line, none swallowed or merged');
+  // 3) All text is escaped through the template: each special character shows up only as its entity, so no tag can form.
+  // The row text is read back out of the product markup, so this checks what the view really emitted.
+  const rowText=block.slice('<pre class="delivery-diff">'.length,-'</pre>'.length).split('\n').map(row=>row.replace(/^<span class="delivery-diff-line delivery-diff-(context|add|del)">/,'').replace(/<\/span>$/,'')).join('');
+  assert.equal(rowText,lines.map(line=>html`${line}`).join(''));
+  for(const special of ['<','>','"',"'",'<em>','</em>','<b>y</b>']){
+    assert(rowText.includes(html`${special}`),special);assert(!rowText.includes(special),special);
+  }
+  assert(rowText.includes('&amp;amp;'),'a literal entity in the source is escaped once more');assert(!rowText.includes('&amp;lt;'));
+  assert(!/<[a-z/!]/i.test(rowText));assert(!/[<>"]/.test(rowText));
+  // 4) Each special character and tag fragment on its own, in every row kind and in an unrecognised block.
+  for(const piece of ['<div onclick="x()">','a & b','it\'s "q"','<script>p9()</script>','</pre><img src=x onerror=p9()>']){
+    for(const prefix of ['+','-',' ','']){
+      // The marked block must contain exactly the escaped prefix+piece as one row; the unrecognised block exactly the escaped piece.
+      const marked=blockOf('@@ line 1 @@\n'+prefix+piece).block,plain=blockOf(piece).block;
+      assert(marked.includes(html`>${prefix+piece}</span>`),JSON.stringify([prefix,piece]));
+      assert.equal(plain,html`<pre>${piece}</pre>`);
+      for(const markup of [marked,plain]){assert(!markup.includes(piece),JSON.stringify([prefix,piece]));assert(!/<(div|script|img)\b/.test(markup));}
+    }
+  }
+});
+
 test('autonomy and event fragments preserve nested markup while escaping every data field',()=>{
   const payload='"><img src=x onerror="window.pwned=1"> & quote';
   const output=autonomySummary({state:'attention',reason:payload,architecture:{summary:payload,digest:payload,modules:[{name:payload,difficulty:3,risk:'high',paths:[payload],dependsOn:[],acceptance:[payload],checkIds:[],interfaces:{},dataStructures:{},workload:{}}]},checks:[{status:'failed',task_id:payload,fingerprint:payload,body:{text:payload}}],repairs:[{attempt:1,status:'blocked',employee_id:payload,instruction:payload}]});
