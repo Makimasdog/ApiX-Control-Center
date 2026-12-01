@@ -38,6 +38,7 @@ import {createToolGovernance} from './dist/src/assistant/tool-governance.js';
 import {createToolProgress} from './dist/src/assistant/tool-progress.js';
 import {classifyFault} from './dist/src/recovery/fault-policy.js';
 import {createRuntimeController} from './dist/src/agents/runtime-controller.js';
+import {createAcpProviders} from './dist/src/agents/acp-providers.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
 import {createProjectMemory,sensitiveMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
@@ -512,6 +513,7 @@ try {
 const permissions = createPermissions(store, memory);
 const runtimeAdapters = createRuntimeAdapters(store, findExecutable);
 const runtimeController=createRuntimeController(store);
+const acpProviders=createAcpProviders(store);
 const agentMailbox = createAgentMailbox(store);
 const codeHandoffs = createCodeHandoffs({...store,dataDir,recordTask:(...args)=>coordinator.recordTask(...args)});
 const executionControl=createExecutionControl({...store,recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
@@ -764,7 +766,11 @@ function eventForTask(taskId, source, kind, payload = {}) {
 async function launch(task) {
   coordinator.assertExecution(task);
   const project = row("SELECT * FROM projects WHERE id=?", task.project_id);
-  const command = commandFor(task.runtime);
+  // ACP 的员工运行不依赖本机安装的 legacy CLI；只有 CLI 路径才需要先解析命令。
+  const backend=task.employee_id?runtimeController.settings(task.employee_id).backend:'cli';
+  const acp=backend==='acp'?(task.employee_id?acpProviders.get(task.employee_id):null):null;
+  if(backend==='acp'&&!acp)throw new Error('此员工尚未配置 ACP 代理，未启动运行');
+  const command = backend==='acp'?{executable:acp.command,prefix:acp.args}:commandFor(task.runtime);
   if (!project || !command) throw new Error("Agent 不可用或项目不存在");
   const providerConfig=agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys());
   const approvedProfile=task.employee_id?JSON.stringify({profile:scheduling.profile(task.employee_id),runtime:runtimeController.settings(task.employee_id)}):null;
@@ -843,11 +849,12 @@ async function launch(task) {
   } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
   finally{preparingRuns.delete(runId);}
   const fullAccess = permissions.decision(task.project_id, task.employee_id) === "allow";
-  const args = runtimeAdapters.args(task.runtime, fullAccess, skipGitRepoCheck);
-  try { if(task.employee_id)args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); }
+  if(backend==='acp'&&!fullAccess){setRun(runId,'failed','configuration');throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，仅允许在完全授权（full_access）下运行','inspect_result',{},409);}
+  const args = backend==='acp'?[]:runtimeAdapters.args(task.runtime, fullAccess, skipGitRepoCheck);
+  try { if(task.employee_id&&backend!=='acp')args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); }
   catch(error){setRun(runId,'failed','configuration');throw error;}
   const token = task.employee_id ? agentMailbox.issue(runId, task.project_id, task.employee_id) : '';
-  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: `http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent` } },task.employee_id??null); }
+  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: `http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent` } },task.employee_id??null); }
   catch (error) { setRun(runId, "failed", "spawn"); event(runId, "apix", "spawn_error", { message: error.message }); throw error; }
   running.set(runId, { handle, runtime: task.runtime, output: "", stderr: "", stopped: false, settled: false });
   if (task.employee_id) {
@@ -1847,8 +1854,19 @@ setInterval(() => {
 setInterval(() => {void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
 setInterval(() => {void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
 function runtimeExecutor(runtime){const command=commandFor(runtime);if(!command)throw new Error('运行时不可用');return [command.executable,...command.prefix].filter(path=>existsSync(path)).map(path=>{const stat=statSync(path);return {path,size:stat.size,mtime:stat.mtimeMs};});}
+/**
+ * acpExecutor - ACP 运行的受信执行面指纹：命令、参数与非密钥环境。
+ * 这份指纹进入既有 run 绑定快照，运行中改动 provider 会让 guard 判定配置漂移并停止，
+ * 不允许热替换 ACP 代理。
+ */
+function acpExecutor(employeeId){
+  const p=employeeId?acpProviders.get(employeeId):null;
+  if(!p)throw new Error('此员工尚未配置 ACP 代理');
+  const files=[p.command,...p.args].filter(v=>existsSync(v)).map(v=>{const stat=statSync(v);return {path:v,size:stat.size,mtime:stat.mtimeMs};});
+  return {command:p.command,args:p.args,env:Object.keys(p.env).sort().map(k=>k+'='+p.env[k]),files,version:p.version??0};
+}
 runtimeController.setHooks({
-  snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id);return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeController.settings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,task.employee_id),decision:permissions.decision(task.project_id,task.employee_id),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
+  snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id),backend=task.employee_id?runtimeController.settings(task.employee_id).backend:'cli';return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeController.settings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,task.employee_id),decision:permissions.decision(task.project_id,task.employee_id),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:backend==='acp'?acpExecutor(task.employee_id):runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
   assert:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=run?row('SELECT * FROM tasks WHERE id=?',run.task_id):null;if(!task||run.status!=='running'||task.status!=='running')throw new ToolError('RUN_NOT_ACTIVE','运行不再接收输入','inspect_result',{},409);coordinator.assertExecution(task);},
   reviewQuestion:reviewNativeWorkerQuestion,
   queueCliReply:(runId,questionId,content,source)=>{
@@ -1862,7 +1880,8 @@ runtimeController.setHooks({
   claimed:(id,runId)=>{const task=row('SELECT t.employee_id FROM tasks t JOIN runs r ON r.task_id=t.id WHERE r.id=?',runId);ackMessage(id,{agentId:task.employee_id});},
   stop:id=>stopRun(id,'interaction'),
   settingsChanged:id=>{const profile=scheduling.profile(id);scheduling.saveProfile(id,{...profile,version:profile.version});},
-  record:(id,name,payload)=>event(id,'agent-runtime-v1',name,payload)
+  record:(id,name,payload)=>event(id,'agent-runtime-v1',name,payload),
+  acpProvider:id=>acpProviders.get(id)
 });
 for (const task of recoveredTasks) coordinator.recordTask(task.id, 'runtime.recovery', {status:'unknown',reason:'服务重启，无法重新接管原进程'});
 export const listCoordinationSessions = coordinator.listSessions;
@@ -2157,6 +2176,9 @@ function policyProvenance(projectId,subject='apix'){
 export function permissionPolicy(projectId, subject = "apix") { return {...permissions.get(projectId, subject),provenance:policyProvenance(projectId,subject)}; }
 export { policyProvenance };
 export const registerRuntimeAdapter = runtimeAdapters.register;
+export const saveAcpProvider = (id, input) => acpProviders.save(id, input);
+export const deleteAcpProvider = id => acpProviders.remove(id);
+export const acpProvider = id => acpProviders.get(id);
 export const instructCoordinationEmployee = coordinator.instructEmployee;
 export const superviseWorkerMessage = coordinator.superviseWorkerMessage;
 export const authenticateAgent = agentMailbox.authenticate;
@@ -2316,6 +2338,8 @@ export function employeeDetails(id){
   const details=employeeInsights.details(id);const capability=scheduling.profile(id);
   details.runs=details.runs.map(run=>({...run,runtimeInfo:runtimeController.details(run.id)}));
   details.runtimeSettings=runtimeController.settings(id);details.runtimeOptions=runtimeController.options(id);
+  const provider=acpProviders.get(id);
+  if(provider)details.acpProvider={id:provider.id,name:provider.name,command:provider.command,args:provider.args,capabilities:provider.capabilities};
   const accounts=scheduling.accounts().map(a=>{
     const usage=row("SELECT COALESCE(SUM(CASE WHEN state='settled' THEN actual WHEN state IN ('reserved','unmeasured') THEN amount ELSE 0 END),0) AS committed, COUNT(CASE WHEN state='settled' AND actual IS NULL OR state IN ('reserved','unmeasured') AND amount IS NULL THEN 1 END) AS unknownCount FROM scheduling_reservations WHERE account_id=?",a.id);
     return {...a,source:'manual',committedMinor:usage.committed,unknownCount:usage.unknownCount,budgetRemainingMinor:a.limitMinor==null||usage.unknownCount?null:Math.max(0,a.limitMinor-usage.committed)};

@@ -18,6 +18,67 @@
     15
   ],
   "tables": {
+    "agent_acp_providers": {
+      "columns": [
+        {
+          "name": "args_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "capabilities_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "command",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "employee_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "env_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "agent_health": {
       "columns": [
         {
@@ -664,6 +725,13 @@
           "name": "phase",
           "type": "text",
           "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "provider_command",
+          "type": "text",
+          "notnull": false,
           "default": null,
           "pk": 0
         },
