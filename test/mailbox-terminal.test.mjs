@@ -25,6 +25,7 @@ function fixture() {
       retry_count INTEGER NOT NULL DEFAULT 0,max_retries INTEGER NOT NULL DEFAULT 3,next_retry_at TEXT,error TEXT,
       created_at TEXT NOT NULL,delivered_at TEXT,acknowledged_at TEXT,completed_at TEXT,
       target_task_id TEXT,target_run_id TEXT,source_run_id TEXT,
+      root_task_id TEXT,parent_message_id TEXT,hop INTEGER NOT NULL DEFAULT 0,
       UNIQUE(project_id,idempotency_key));
     CREATE TABLE agent_message_attempts(id TEXT PRIMARY KEY,message_id TEXT NOT NULL,attempt_no INTEGER NOT NULL,status TEXT NOT NULL,error TEXT,created_at TEXT NOT NULL,UNIQUE(message_id,attempt_no));
     CREATE TABLE agent_message_events(id INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT,project_id TEXT NOT NULL,event_type TEXT NOT NULL,actor_agent TEXT,payload TEXT NOT NULL,created_at TEXT NOT NULL);
