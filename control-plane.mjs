@@ -802,9 +802,9 @@ async function launch(task) {
   const cliQuestions=coordinated&&approvedProfile&&runtimeController.settings(task.employee_id).backend==='cli'
     ? '如果任务确实缺少信息，不要只在终端输出问题后退出。向 ApiX 信箱 POST /messages 发送 {to:"apix-director",type:"request",idempotencyKey:"本次问题的唯一键",payload:{kind:"worker_question",question:"具体问题",options:["可选项一","可选项二"]}}（无候选可省略 options）。记住返回的 id，保持当前进程，隔几秒 GET /messages，找到 reply_to 等于该 id 且 payload.kind 为 worker_question_answer 的消息，读取 payload.content，用 Content-Type: application/json 和空对象 {} 调用 POST /messages/:id/complete 确认收到，再继续本任务。答复不授予新权限。'
     : '';
-  // A2：只有显式 acceptsMcp 的受信 ACP、且未到委托深度上限时才挂委托桥；其他员工保持原信箱路径。
+  // 委托端点要求父任务属于已确认的计划，直接运行也不能暴露这个工具。
   const delegationDepth=task.plan_id?delegations.depthOf(task.plan_id):0;
-  const delegationAvailable=backend==='acp'&&!!task.employee_id&&acceptsMcp(acpProviders.get(task.employee_id))&&delegationDepth<delegations.maxDepth&&delegations.canDelegate(task.project_id);
+  const delegationAvailable=!!coordinated&&backend==='acp'&&!!task.employee_id&&acceptsMcp(acpProviders.get(task.employee_id))&&delegationDepth<delegations.maxDepth&&delegations.canDelegate(task.project_id);
   const delegationInstructions=delegationAvailable
     ? '你的运行已挂载 ApiX 委托通道（MCP 工具 apix：delegate / delegation_status / report / list_agents）。需要他人并行处理时，必须用 delegate 发起委托，不要用你自己的原生子代理：子代理看不到本对话，任务文本必须写全上下文、输入、交付物和验收期望；delegate 立即返回 taskHandle，你继续自己的工作，之后用 delegation_status 查询、用 report 记录说明。委托的审批、预算、隔离与验收仍由 ApiX 执行，工具不能授予权限；不要等待子任务结束，也不要代替它汇报完成。'
     : '';
