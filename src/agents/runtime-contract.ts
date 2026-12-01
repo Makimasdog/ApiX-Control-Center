@@ -17,6 +17,8 @@ export interface RuntimeInput {
   command:Command;args:string[];cwd:string;env:NodeJS.ProcessEnv;
   runtime:string;format:'plain'|'jsonl';prompt:string;runId:string;
   fullAccess?:boolean;model?:string;resumeSessionId?:string;configArgs?:string[];
+  /** 会话来自显式导入时，在 session/load 前用 session/list 复核该会话仍属于当前工作目录。 */
+  verifyResumedSession?:boolean;
   acpProbe?:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>void;
 }
 export type RuntimeTransportEvent=

@@ -20,13 +20,13 @@ type CapabilityKey=typeof CAPABILITY_KEYS[number];
 export function createAcpProviders({db,row,now}:Store){
   ensureModuleSchema(db,'agents-acp-providers');
   function get(employeeId:string):AcpProvider|null{
-    const saved=row<{name:string;command:string;args_json:string;env_json:string;capabilities_json:string}>('SELECT * FROM agent_acp_providers WHERE employee_id=?',employeeId);
+    const saved=row<{name:string;command:string;args_json:string;env_json:string;capabilities_json:string;version:number}>('SELECT * FROM agent_acp_providers WHERE employee_id=?',employeeId);
     if(!saved)return null;
     let args:string[]=[],env:Record<string,string>={},capabilities:Record<string,boolean>={};
     try{args=JSON.parse(saved.args_json);}catch{/* 损坏的记录按空参数处理，宁可拒绝启动也不猜。 */}
     try{env=JSON.parse(saved.env_json);}catch{/* 同上。 */}
     try{capabilities=JSON.parse(saved.capabilities_json);}catch{/* 同上。 */}
-    return {id:employeeId,name:saved.name,command:saved.command,args:Array.isArray(args)?args.filter((a):a is string=>typeof a==='string'):[],env:env&&typeof env==='object'?Object.fromEntries(Object.entries(env).filter(([,v])=>typeof v==='string')):{},capabilities};
+    return {id:employeeId,name:saved.name,command:saved.command,args:Array.isArray(args)?args.filter((a):a is string=>typeof a==='string'):[],env:env&&typeof env==='object'?Object.fromEntries(Object.entries(env).filter(([,v])=>typeof v==='string')):{},capabilities,version:Number(saved.version??0)};
   }
   function save(employeeId:string,input:unknown){
     const value=object(input);

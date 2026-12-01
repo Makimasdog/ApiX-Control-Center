@@ -17,7 +17,12 @@ interface Settings {backend:RuntimeBackend;version:number}
  * command/args 是可执行文件与参数数组；env_json 只放非凭据的环境变量，
  * 凭据仍由宿主的 worker 环境注入，不落库。
  */
-export interface AcpProvider {id:string;name:string;command:string;args:string[];env:Record<string,string>;capabilities:Record<string,boolean>}
+export interface AcpProvider {id:string;name:string;command:string;args:string[];env:Record<string,string>;capabilities:Record<string,boolean>;version:number}
+/**
+ * ACP 会话导入记录：来自 agent_acp_session_imports。
+ * 只保存宿主核对过的原生会话 ID 与当时的目录/代理，不保存历史内容。
+ */
+export interface AcpSessionImport {sessionId:string;cwd:string;providerCommand:string;providerArgs:string[];providerVersion:number;sourceTaskId:string|null}
 interface Hooks {
   snapshot(id:string):unknown;
   assert(id:string):void;
@@ -74,14 +79,18 @@ export function createRuntimeController(store:Store){
     if(backend==='acp'&&!input.fullAccess)throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，仅允许在完全授权（full_access）下运行；请先明确批准工具权限',409);
     const continuation=row<{resume_run_id:string}>('SELECT resume_run_id FROM agent_runtime_continuations WHERE task_id=(SELECT task_id FROM runs WHERE id=?)',input.runId);
     const previous=continuation?row<any>('SELECT * FROM agent_run_bindings WHERE run_id=?',continuation.resume_run_id):null;
+    const taskId=row<{task_id:string}>('SELECT task_id FROM runs WHERE id=?',input.runId)?.task_id??'';
+    const imported=taskId?sessionImport(taskId,employeeId,input.cwd,input.fullAccess):null;
+    // 导入会话与既有 native 延续互斥：同一任务只能有一个历史来源，避免把两段历史混进一次运行。
+    if(imported&&previous)throw runtimeError('RUNTIME_INCOMPATIBLE','同一任务不能同时延续原运行与导入的 ACP 会话，请只选一种');
     if(previous&&(previous.backend!==backend||previous.config_fingerprint!==fingerprint||previous.cwd!==input.cwd||previous.stop_evidence!=='quiescent'||(provider?previous.provider_command!==provider.command:false)))throw runtimeError('RUNTIME_INCOMPATIBLE','原生延续配置、ACP 代理命令或工作区已变化，未启动新运行');
     if(backend==='claude-agent-sdk'&&!input.env.ANTHROPIC_API_KEY&&!input.env.ANTHROPIC_AUTH_TOKEN)throw runtimeError('RUNTIME_INCOMPATIBLE','Claude SDK 仅接入显式配置的 API Key/Bearer 供应商，未接管本机订阅登录');
-    const nativeInput={...input,resumeSessionId:previous?.native_session_id??undefined};
+    const nativeInput={...input,resumeSessionId:imported?.sessionId??previous?.native_session_id??undefined,verifyResumedSession:!!imported};
     const acpInput=provider?{...nativeInput,command:{executable:provider.command,prefix:provider.args},env:{...nativeInput.env,...provider.env},acpProbe:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>hooks.record(input.runId,'runtime.probe',{...summary,providerId:provider.id})}:nativeInput;
-    db.prepare("INSERT INTO agent_run_bindings(run_id,backend,config_fingerprint,phase,stop_evidence,native_session_id,resume_from_run_id,cwd,created_at,updated_at,provider_command) VALUES (?,?,?,'starting','unknown',?,?,?, ?,?,?)").run(input.runId,backend,fingerprint,previous?.native_session_id??null,continuation?.resume_run_id??null,input.cwd,now(),now(),provider?.command??null);
+    db.prepare("INSERT INTO agent_run_bindings(run_id,backend,config_fingerprint,phase,stop_evidence,native_session_id,resume_from_run_id,cwd,created_at,updated_at,provider_command) VALUES (?,?,?,'starting','unknown',?,?,?, ?,?,?)").run(input.runId,backend,fingerprint,imported?.sessionId??previous?.native_session_id??null,continuation?.resume_run_id??null,input.cwd,now(),now(),provider?.command??null);
     db.prepare("UPDATE agent_run_bindings SET phase='executing',updated_at=? WHERE run_id=?").run(now(),input.runId);
     db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=(SELECT task_id FROM runs WHERE id=?)').run(input.runId);
-    hooks.record(input.runId,'runtime.bound',{backend,capabilities:capabilities(backend),nativeHistory:!!previous});
+    hooks.record(input.runId,'runtime.bound',{backend,capabilities:capabilities(backend),nativeHistory:!!(previous||imported)});
     secrets.set(input.runId,Object.entries(acpInput.env).filter(([key,value])=>/key|token|secret|password/i.test(key)&&value&&value.length>=6).map(([,value])=>value!));
     try{const handle=backend==='cli'?openCliRuntime(input):backend==='codex-app-server'?openCodexAppServer(nativeInput):backend==='acp'?openAcpRuntime(acpInput,acpInput.acpProbe):openClaudeAgentSdk(nativeInput);handles.set(input.runId,handle);return handle;}catch(error){secrets.delete(input.runId);db.prepare("UPDATE agent_run_bindings SET phase='failed',updated_at=? WHERE run_id=?").run(now(),input.runId);throw error;}
   }
@@ -174,7 +183,33 @@ export function createRuntimeController(store:Store){
     try{const result=await active.send({messageId,content,mode});db.prepare('UPDATE agent_runtime_deliveries SET state=?,updated_at=? WHERE run_id=? AND message_id=?').run(result.state,now(),id,messageId);}catch{hooks.record(id,'message.delivery',{messageId,state:'unknown'});}
   }
   function continuation(taskId:string,runId:string,employeeId:string){const bound=row<any>('SELECT b.*,t.employee_id,t.id task_id FROM agent_run_bindings b JOIN runs r ON r.id=b.run_id JOIN tasks t ON t.id=r.task_id WHERE b.run_id=?',runId);if(!bound||bound.task_id!==taskId||bound.employee_id!==employeeId||bound.backend==='cli'||bound.backend!==settings(employeeId).backend||!bound.native_session_id||bound.stop_evidence!=='quiescent'||!existsSync(bound.cwd)||bound.config_fingerprint!==digest(hooks.snapshot(runId)))throw runtimeError('RUNTIME_INCOMPATIBLE','原生历史、配置或停止证据不满足延续条件；请明确选择全新运行');db.prepare('INSERT INTO agent_runtime_continuations VALUES (?,?) ON CONFLICT(task_id) DO UPDATE SET resume_run_id=excluded.resume_run_id').run(taskId,runId);}
+  /**
+   * 读取并校验一条导入记录。校验只发生在入口这一层：
+   * 员工、项目、目录、当前运行方式、代理命令与参数都必须与导入时一致，
+   * 否则拒绝启动，绝不带着客户端传来的会话 ID 去 load 别人的历史。
+   */
+  function sessionImport(taskId:string,employeeId:string|null,cwd:string,fullAccess?:boolean):AcpSessionImport|null{
+    const saved=row<{employee_id:string;source_task_id:string|null;native_session_id:string;cwd:string;provider_command:string;provider_args_json:string;provider_version:number}>('SELECT employee_id,source_task_id,native_session_id,cwd,provider_command,provider_args_json,provider_version FROM agent_acp_session_imports WHERE task_id=?',taskId);
+    if(!saved)return null;
+    if(!employeeId)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话必须由同一员工继续，未启动运行');
+    if(saved.employee_id!==employeeId)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话只能由导入时的员工继续，未启动运行');
+    const task=row<{project_id:string}>('SELECT project_id FROM tasks WHERE id=?',taskId);
+    if(!task)throw runtimeError('RUNTIME_INCOMPATIBLE','任务不存在，无法延续导入会话');
+    if(saved.source_task_id){
+      const source=row<{project_id:string;employee_id:string|null}>('SELECT project_id,employee_id FROM tasks WHERE id=?',saved.source_task_id);
+      if(!source||source.project_id!==task.project_id||source.employee_id!==employeeId)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话不属于本项目或本员工，未启动运行');
+    }
+    if(saved.cwd!==cwd)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话工作目录与本次运行不一致，未启动运行');
+    const provider=acpProvider(employeeId);
+    if(settings(employeeId).backend!=='acp'||!provider)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话只能由已选 ACP 的同一员工继续，未启动运行');
+    if(!fullAccess)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话没有文件沙箱，只能在完全授权下继续',409);
+    let args:string[]=[];try{args=JSON.parse(saved.provider_args_json);}catch{/* 损坏记录按空参数处理，下面比对必然失败。 */}
+    if(saved.provider_command!==provider.command||JSON.stringify(Array.isArray(args)?args:[])!==JSON.stringify(provider.args))throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理命令或参数已变化，导入的会话不能延续');
+    // 代理版本在保存命令/参数/环境/能力时递增：版本不一致说明账号或绑定环境可能已换，禁止误续。
+    if(Number(saved.provider_version)!==provider.version)throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理配置已变更，导入的会话不能延续');
+    return {sessionId:saved.native_session_id,cwd:saved.cwd,providerCommand:saved.provider_command,providerArgs:Array.isArray(args)?args:[],providerVersion:Number(saved.provider_version),sourceTaskId:saved.source_task_id};
+  }
   function tick(){interactions.tick();for(const id of handles.keys()){if(details(id).backend==='cli')continue;try{guard(id);}catch{if(hooks.stop)hooks.stop(id);else stopped(id);}}}
   async function shutdown(){await Promise.allSettled([...handles.entries()].filter(([id])=>details(id).backend!=='cli').map(async([id,handle])=>{if(hooks.stop)hooks.stop(id);else stopped(id);await handle.close();}));}
-  return {open,observe,tick,shutdown,stopped,finish,details,events,settings,options,saveSettings,sanitize,send,deliverExisting,interactions,cliReplyReceived,continuation,setHooks:(value:Hooks)=>hooks=value,isActive:(id:string)=>handles.get(id)?.isActive()??false,waiting:(id:string)=>interactions.pending(id)||interactions.unfinishedCliQuestion(id)};
+  return {open,observe,tick,shutdown,stopped,finish,details,events,settings,options,saveSettings,sanitize,send,deliverExisting,interactions,cliReplyReceived,continuation,sessionImport,setHooks:(value:Hooks)=>hooks=value,isActive:(id:string)=>handles.get(id)?.isActive()??false,waiting:(id:string)=>interactions.pending(id)||interactions.unfinishedCliQuestion(id)};
 }

@@ -62,6 +62,13 @@ interface Dependencies extends Store {
   reviewTask(id:string,accepted:boolean,fingerprint:string):void|Promise<void>; // 验收任务
   onCreated?(id:string):void; // 会话创建回调
   onTaskEvent?(sessionId:string,kind:string):void; // 任务事件回调
+  /**
+   * assertDirectExecution - 无计划任务的专用启动校验（ACP 历史续跑）
+   *
+   * 只有 control-plane 能提供这份校验，且只对「原子创建并绑定了导入会话」的任务返回 true；
+   * 其余无计划任务仍走默认拒绝，不放开 legacy。
+   */
+  assertDirectExecution?(task:Task):boolean;
 }
 /**
  * createCoordinator - 创建编排大脑实例
@@ -638,7 +645,12 @@ export function createCoordinator(deps: Dependencies) {
    */
   function assertExecution(task: Task,allowUnavailableEmployee=false) {
     const bound = row<{session_id: string; revision: number}>('SELECT session_id,revision FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id);
-    if (!bound) { if (process.env.APIX_LEGACY_API === '1') return; throw new Error('此任务没有 ApiX 已确认的需求，请在目标工作台重新安排'); }
+    if (!bound) {
+      // 无计划任务只允许专门校验放行（当前仅 ACP 历史续跑）；不适用时仍按默认拒绝，不放开 legacy。
+      if (process.env.APIX_LEGACY_API === '1') return;
+      if(deps.assertDirectExecution&&deps.assertDirectExecution(task))return;
+      throw new Error('此任务没有 ApiX 已确认的需求，请在目标工作台重新安排');
+    }
     const s = session(bound.session_id);
     if (s.status !== 'running' || s.plan_id !== task.plan_id || s.revision !== bound.revision || s.confirmed_revision !== bound.revision) throw new Error('需求或计划已失效');
     permissions.assertGranted(task.id,task.project_id,task.employee_id);

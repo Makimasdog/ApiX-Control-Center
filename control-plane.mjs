@@ -39,6 +39,7 @@ import {createToolProgress} from './dist/src/assistant/tool-progress.js';
 import {classifyFault} from './dist/src/recovery/fault-policy.js';
 import {createRuntimeController} from './dist/src/agents/runtime-controller.js';
 import {createAcpProviders} from './dist/src/agents/acp-providers.js';
+import {listAcpSessions} from './dist/src/agents/acp-session-list.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
 import {createProjectMemory,sensitiveMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
@@ -514,11 +515,21 @@ const permissions = createPermissions(store, memory);
 const runtimeAdapters = createRuntimeAdapters(store, findExecutable);
 const runtimeController=createRuntimeController(store);
 const acpProviders=createAcpProviders(store);
+/**
+ * runBackendAvailable - 员工当前后端是否可执行
+ *
+ * 已选 ACP 且登记了代理的员工，运行完全不依赖本机旧 CLI；
+ * 其它后端仍按原有探测结果判定，不因这次改动放宽。
+ */
+function runBackendAvailable(runtime,employeeId){
+  if(employeeId&&runtimeController.settings(employeeId).backend==='acp')return !!acpProviders.get(employeeId);
+  return runtimes().some(r=>r.id===runtime && r.available && r.managed);
+}
 const agentMailbox = createAgentMailbox(store);
 const codeHandoffs = createCodeHandoffs({...store,dataDir,recordTask:(...args)=>coordinator.recordTask(...args)});
 const executionControl=createExecutionControl({...store,recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
 const scheduling=createScheduling(store,{
-  employees:()=>rows('SELECT * FROM employees WHERE deleted_at IS NULL'),available:id=>runtimes().some(r=>r.id===id && r.available && r.managed),
+  employees:()=>rows('SELECT * FROM employees WHERE deleted_at IS NULL'),available:(id,employeeId)=>runBackendAvailable(id,employeeId),
   denied:(projectId,employeeId,drafting=false)=>drafting ? permissions.get(projectId,employeeId).mode==='read_only' : permissions.decision(projectId,employeeId)==='deny',waiting:task=>executionControl.admission(task),supportsModel:(runtime,id)=>runtimeAdapters.supportsModel(runtime)||agentProviders.supports(id)
 });
 const agentProviders=createAgentProviders({...store,dataDir,credentials,profile:scheduling.profile,saveProfile:scheduling.saveProfile,managerSettings:()=>coordinator.getSettings(),saveManager:input=>coordinator.saveSettings(input),lastInference:tokenUsage.lastSuccess});
@@ -1050,6 +1061,8 @@ export function snapshot(ifNoneMatch) {
     directorMessages: rows("SELECT * FROM (SELECT * FROM director_messages ORDER BY created_at DESC,id DESC LIMIT 500) ORDER BY created_at,id"),
     directorProposals: rows("SELECT * FROM director_proposals ORDER BY created_at DESC").map((item) => ({ ...item, steps: JSON.parse(item.steps_json) })),
     tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC"),
+    // 导入会话只带出短标识供列表展示；完整会话 ID 仍由 taskDetails 按 id 读取。
+    taskImports: rows("SELECT task_id,substr(native_session_id,1,8) AS session_hint,source_task_id FROM agent_acp_session_imports"),
     approvals: rows("SELECT * FROM approvals ORDER BY created_at DESC"),
     runs: rows("SELECT r.*,b.phase AS runtime_phase,(SELECT COUNT(*) FROM agent_runtime_interactions i WHERE i.run_id=r.id AND i.state='pending') AS pending_interactions FROM runs r LEFT JOIN agent_run_bindings b ON b.run_id=r.id ORDER BY r.started_at DESC").map((item) => ({ ...item, status_confidence: ["process-exit","native-runtime"].includes(item.status_source) ? "confirmed" : item.status_source === "recovery" ? "unavailable" : "observed" })),
     events: rows("SELECT * FROM events ORDER BY id DESC LIMIT 300").map((item) => ({ ...item, payload: JSON.parse(item.payload) })),
@@ -1083,6 +1096,8 @@ export function taskDetails(id) {
   const task = row("SELECT t.*,p.name AS project_name,e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id WHERE t.id=?", id);
   if (!task) throw new Error("任务不存在");
   const runs = rows("SELECT * FROM runs WHERE task_id=? ORDER BY started_at DESC", id);
+  // 已导入的 ACP 历史会话：只回显标识和目录，不回传历史内容。
+  const imported = row("SELECT source_task_id,native_session_id,cwd,created_at FROM agent_acp_session_imports WHERE task_id=?", id);
   return {
     task,
     coordinationSessionId:task.plan_id?row('SELECT session_id FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id)?.session_id??null:null,
@@ -1091,6 +1106,7 @@ export function taskDetails(id) {
     approvals: rows("SELECT * FROM approvals WHERE task_id=? ORDER BY created_at", id),
     events: rows("SELECT ev.* FROM events ev JOIN runs r ON r.id=ev.run_id WHERE r.task_id=? ORDER BY ev.id", id).map((item) => ({ ...item, payload: JSON.parse(item.payload) })),
     artifacts: rows("SELECT a.* FROM artifacts a JOIN runs r ON r.id=a.run_id WHERE r.task_id=? ORDER BY a.created_at", id),
+    acpSessionImport: imported?{sessionId:imported.native_session_id,cwd:imported.cwd,sourceTaskId:imported.source_task_id,importedAt:imported.created_at}:null,
   };
 }
 
@@ -1199,11 +1215,15 @@ export function updateProject(id, input) {
  *
  * 任务创建后进入 'awaiting_approval' 状态，需要人工审批后才能执行
  * 审批记录包含目标路径和提示词哈希，防止篡改后再批准
+ *
+ * withinTransaction 仅供内部调用者（如 ACP 续跑）在同一个事务里追加绑定；
+ * HTTP 路由只传请求体，不会从这个位置拿到第二个参数。
  */
-export function createTask(input) {
+function createTask(input, withinTransaction) {
   const project = row("SELECT id,path FROM projects WHERE id=?", input.projectId);
   const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
-  const runtime = employee && runtimes().find((item) => item.id === employee.runtime && item.available);
+  // ACP 员工不依赖本机旧 CLI；其它运行时仍要求本机命令可用。
+  const runtime = employee && runBackendAvailable(employee.runtime, employee.id) ? {id: employee.runtime} : null;
   const prompt = String(input.prompt ?? "").trim();
   if (!project || !runtime || !prompt || prompt.length > 20000) throw new Error("请选择可用员工和项目，并填写任务内容");
   const conversation = input.conversationId ? row("SELECT * FROM conversations WHERE id=? AND project_id=?", input.conversationId, project.id) : null;
@@ -1213,16 +1233,25 @@ export function createTask(input) {
   if (input.resumesTaskId && (!resumed || !["failed", "cancelled", "unknown", "needs_revision"].includes(resumed.status))) throw new Error("只能从当前对话中已中断或失败的普通任务继续");
   const id = randomUUID(); const approvalId = randomUUID();
   const conversationId = conversation?.id ?? randomUUID();
-  db.exec("BEGIN");
-  try {
-    if (!conversation) db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(conversationId, project.id, prompt.slice(0, 80), now(), now());
-    else db.prepare("UPDATE conversations SET title=CASE WHEN title='新对话' THEN ? ELSE title END,updated_at=? WHERE id=?").run(prompt.slice(0, 80), now(), conversationId);
-    db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, "awaiting_approval", now(), now(), employee.id, conversationId, resumed?.id ?? null);
-    db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)").run(approvalId, id, "start-agent-in-project", "pending", now(), project.path, createHash("sha256").update(prompt).digest("hex"));
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
+  {
+    // 任务行、审批行与（可选）同事务的后续写入一起提交；任何一步失败都整体回滚。
+    const commit = () => {
+      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)").run(approvalId, id, "start-agent-in-project", "pending", now(), project.path, createHash("sha256").update(prompt).digest("hex"));
+      withinTransaction?.(id);
+    };
+    db.exec("BEGIN");
+    try {
+      if (!conversation) db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(conversationId, project.id, prompt.slice(0, 80), now(), now());
+      else db.prepare("UPDATE conversations SET title=CASE WHEN title='新对话' THEN ? ELSE title END,updated_at=? WHERE id=?").run(prompt.slice(0, 80), now(), conversationId);
+      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, "awaiting_approval", now(), now(), employee.id, conversationId, resumed?.id ?? null);
+      commit();
+      db.exec("COMMIT");
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
   return { taskId: id, approvalId, conversationId };
 }
+/** 对外暴露的入口只接受请求体；同事务回调仅限内部调用者（如 ACP 续跑），不读 HTTP body。 */
+export function createTaskFromRequest(input) { return createTask(input); }
 
 function matchEmployee(employees, hint) {
   const text = hint.toLowerCase();
@@ -1842,7 +1871,8 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
 } }), resolveApproval, stopRun, sendMessage, capabilities:runtimes,reviewTask:(id,accepted,fingerprint)=>acceptTask(id,accepted,fingerprint),
   reportManagerFailure:(projectId,sourceId,error)=>{if(quotaFailure(error))scheduling.pauseAccountId(scheduling.policy(projectId).managerAccountId,sourceId);},
   consult:async(employeeId,prompt)=>{const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');const command=commandFor(e.runtime);if(!command)throw new Error('规划员工运行时不可用');const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});const model=scheduling.profile(employeeId).model;try{return await (e.runtime==='claude'?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys())):askPiEmployee(prompt,{cwd,model,employeeId}));}catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}},
-  employees: () => rows("SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL").filter(e => runtimes().some(r => r.id === e.runtime && r.available && r.managed)) });
+  employees: () => rows("SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL").filter(e => runBackendAvailable(e.runtime,e.id)),
+  assertDirectExecution: task => assertAcpDirectExecution(task) });
 const supervisionTickMs = Number.isFinite(Number(process.env.APIX_SUPERVISION_TICK_MS ?? 15000)) ? Math.max(100, Number(process.env.APIX_SUPERVISION_TICK_MS ?? 15000)) : 15000;
 const supervisionAfterMs = Number.isFinite(Number(process.env.APIX_SUPERVISION_AFTER_MS ?? 60000)) ? Math.max(100, Number(process.env.APIX_SUPERVISION_AFTER_MS ?? 60000)) : 60000;
 // 三类监督各自隔离故障：一次探测或交互失败不能连带跳过其他监督器。
@@ -2146,7 +2176,7 @@ export const setCoordinationInteractionMode = coordinator.setInteractionMode;
 export const editCoordinationPlan = coordinator.editPlan;
 export const runPlanningMeeting=coordinator.runPlanningMeeting;
 export const applyPlanningMeeting=coordinator.applyPlanningMeeting;
-export const workflowSettings=projectId=>({...coordinator.workflowSettings(projectId),manager:permissions.get(projectId),employees:rows('SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL').filter(e=>runtimes().some(r=>r.id===e.runtime && r.available && r.managed)).map(e=>({id:e.id,name:e.name,runtime:e.runtime,...permissions.get(projectId,e.id)}))});
+export const workflowSettings=projectId=>({...coordinator.workflowSettings(projectId),manager:permissions.get(projectId),employees:rows('SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL').filter(e=>runBackendAvailable(e.runtime,e.id)).map(e=>({id:e.id,name:e.name,runtime:e.runtime,...permissions.get(projectId,e.id)}))});
 export const saveWorkflow=coordinator.saveWorkflow;
 export const autonomySettings=autonomy.settings;
 export const saveAutonomySettings=autonomy.save;
@@ -2179,6 +2209,113 @@ export const registerRuntimeAdapter = runtimeAdapters.register;
 export const saveAcpProvider = (id, input) => acpProviders.save(id, input);
 export const deleteAcpProvider = id => acpProviders.remove(id);
 export const acpProvider = id => acpProviders.get(id);
+/**
+ * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
+ *
+ * 只允许「已选 ACP、已登记代理、项目完全授权」的员工；目录取项目自身的路径。
+ * 不带 plan 的直属任务就运行在项目路径，历史会话列表也用同一路径查询。
+ */
+function acpResumeScope(projectId,employeeId){
+  const project=row("SELECT id,path FROM projects WHERE id=?",projectId);
+  if(!project)throw new Error('项目不存在');
+  const employee=row("SELECT id,name,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL",employeeId);
+  if(!employee)throw new ToolError('RUNTIME_INCOMPATIBLE','请选择启用的员工','inspect_result',{},400);
+  if(runtimeController.settings(employee.id).backend!=='acp')throw new ToolError('RUNTIME_INCOMPATIBLE','该员工未选择 ACP 运行方式','inspect_result',{},409);
+  const provider=acpProviders.get(employee.id);
+  if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
+  if(permissions.decision(projectId,employee.id)!=='allow')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 续跑要求项目对该员工完全授权','inspect_result',{},409);
+  if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
+  return {project,employee,provider};
+}
+/**
+ * acpEmployeeOptions - 项目下可用于 ACP 续跑的员工
+ *
+ * 默认模式的独立入口：前端据此渲染可点入口，不依赖本机旧 CLI。
+ */
+export function acpEmployeeOptions(projectId){
+  const project=row("SELECT id,path FROM projects WHERE id=?",projectId);
+  if(!project)throw new Error('项目不存在');
+  const employees=rows("SELECT id,name,runtime FROM employees WHERE enabled=1 AND deleted_at IS NULL").flatMap(employee=>{
+    if(runtimeController.settings(employee.id).backend!=='acp'||!acpProviders.get(employee.id))return [];
+    if(permissions.decision(projectId,employee.id)!=='allow')return [];
+    return [{id:employee.id,name:employee.name,runtime:employee.runtime}];
+  });
+  return {projectId,cwd:project.path,employees};
+}
+/**
+ * acpSessionCandidates - 由宿主亲自查询可导入的 ACP 会话
+ *
+ * 宿主启动代理跑一次 session/list，只返回 cwd 与项目路径完全一致的会话；
+ * 同时带回查询时生效的绑定，调用方在 await 之后必须回头核对，防止等待期间配置漂移。
+ */
+export async function acpSessionCandidates(projectId,employeeId){
+  const {listed}=await listAcpSessionsFor(projectId,employeeId);
+  return listed;
+}
+/** 内部版本：查询结果连同查询时生效的绑定一起返回，供创建任务时二次核对。 */
+async function listAcpSessionsFor(projectId,employeeId){
+  const {project,employee,provider}=acpResumeScope(projectId,employeeId);
+  const prepared=agentProviders.prepare(employee.id,employee.runtime,process.env,managerApiKeys());
+  const bound={employeeId:employee.id,cwd:project.path,providerCommand:provider.command,providerArgs:provider.args,providerVersion:provider.version};
+  const listed=await listAcpSessions({command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});
+  return {listed:{cwd:project.path,loadSession:listed.loadSession,sessions:listed.sessions},bound};
+}
+/** 查询后核对：员工、项目目录、代理命令/参数/版本、授权都不能在等待期间变化。 */
+function assertAcpBinding(projectId,bound,listed,sessionId){
+  const fresh=acpResumeScope(projectId,bound.employeeId);
+  if(fresh.project.path!==bound.cwd)throw new Error('查询期间项目目录已变化，请重新查询');
+  if(fresh.provider.command!==bound.providerCommand||JSON.stringify(fresh.provider.args)!==JSON.stringify(bound.providerArgs)||fresh.provider.version!==bound.providerVersion)throw new ToolError('RUNTIME_INCOMPATIBLE','查询期间 ACP 代理已变更，请重新查询','inspect_result',{},409);
+  if(!listed.loadSession)throw new ToolError('RUNTIME_INCOMPATIBLE','该 ACP 代理未声明会话加载能力，不能续跑历史','inspect_result',{},409);
+  if(!listed.sessions.some(item=>item.sessionId===sessionId))throw new ToolError('RUNTIME_INCOMPATIBLE','该会话不在宿主查询到的当前工作目录列表中，拒绝续跑','inspect_result',{},409);
+}
+/**
+ * assertAcpDirectExecution - 无计划任务的专用启动校验
+ *
+ * 只对「原子创建并绑定导入会话」的 ACP 任务返回 true；其余情况返回 false，
+ * 由 coordinator 按原规则拒绝。这里集中核对：导入绑定、项目/员工、ACP 运行方式、
+ * 冻结的代理配置版本、完全授权，以及与当前目标路径和 prompt 哈希绑定的启动审批。
+ */
+function assertAcpDirectExecution(task){
+  if(!task||task.plan_id)return false;
+  const saved=row("SELECT employee_id,cwd,provider_command,provider_args_json,provider_version FROM agent_acp_session_imports WHERE task_id=?",task.id);
+  if(!saved)return false;
+  if(saved.employee_id!==task.employee_id)throw new ToolError('RUNTIME_INCOMPATIBLE','任务执行员工与导入会话不一致，请重新创建任务','inspect_result',{},409);
+  const project=row("SELECT path FROM projects WHERE id=?",task.project_id);
+  if(!project||saved.cwd!==project.path)throw new ToolError('RUNTIME_INCOMPATIBLE','任务项目目录与导入会话不一致，请重新创建任务','inspect_result',{},409);
+  if(runtimeController.settings(saved.employee_id).backend!=='acp')throw new ToolError('RUNTIME_INCOMPATIBLE','该员工不再使用 ACP 运行方式，停止启动','inspect_result',{},409);
+  const provider=acpProviders.get(saved.employee_id);
+  if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','员工尚未配置 ACP 代理，停止启动','inspect_result',{},409);
+  let savedArgs=[];try{savedArgs=JSON.parse(saved.provider_args_json);}catch{throw new ToolError('RUNTIME_INCOMPATIBLE','导入的 ACP 代理配置已损坏，请重新创建任务','inspect_result',{},409);}
+  if(!Array.isArray(savedArgs))savedArgs=[];
+  if(provider.command!==saved.provider_command||JSON.stringify(provider.args)!==JSON.stringify(savedArgs)||provider.version!==saved.provider_version)throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理配置已变更，导入的会话不能继续，请重新创建任务','inspect_result',{},409);
+  if(permissions.decision(task.project_id,task.employee_id)!=='allow')throw new ToolError('RUNTIME_INCOMPATIBLE','项目对该员工不再完全授权，停止启动','inspect_result',{},409);
+  const approval=row("SELECT target_path,prompt_hash FROM approvals WHERE task_id=? AND action='start-agent-in-project' AND status IN ('pending','approved') ORDER BY rowid DESC LIMIT 1",task.id);
+  if(!approval||approval.target_path!==project.path||approval.prompt_hash!==createHash('sha256').update(task.prompt).digest('hex'))throw new Error('启动审批与当前任务内容或目录不一致，请重新创建任务并审批');
+  return true;
+}
+/**
+ * createAcpSessionTask - 默认模式下创建「续跑已导入 ACP 会话」的直属任务
+ *
+ * 客户端只能给项目、员工、任务内容和会话 ID；会话必须由宿主当场 session/list 查到，
+ * 再复制一份到任务绑定里。创建走既有 createTask（审批、预算、全授权与普通任务一致），
+ * 绑定在同一个请求内完成，之后任何状态都不能再改这条任务的历史来源。
+ */
+export async function createAcpSessionTask(input){
+  const projectId=String(input.projectId??'').trim();
+  const employeeId=String(input.employeeId??'').trim();
+  const prompt=String(input.prompt??'').trim();
+  const sessionId=String(input.sessionId??'').trim();
+  if(!projectId||!employeeId||!prompt||!sessionId)throw new ToolError('INVALID_ARGUMENTS','需要项目、ACP 员工、任务内容和已选会话','correct_input',{},400);
+  if(prompt.length>20000)throw new Error('任务内容过长');
+  const {listed,bound}=await listAcpSessionsFor(projectId,employeeId);
+  assertAcpBinding(projectId,bound,listed,sessionId);
+  const draft=createTask({projectId,employeeId,prompt},(taskId)=>{
+    // 用查询时的目录（bound.cwd）落库：与 session/list 和 launch 的 sourcePath 同一来源。
+    db.prepare('INSERT INTO agent_acp_session_imports(task_id,employee_id,source_task_id,native_session_id,cwd,provider_command,provider_args_json,provider_version,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(taskId,bound.employeeId,taskId,sessionId,bound.cwd,bound.providerCommand,JSON.stringify(bound.providerArgs),bound.providerVersion,now());
+  });
+  return {...draft,sessionId,cwd:bound.cwd,title:listed.sessions.find(item=>item.sessionId===sessionId)?.title??''};
+}
 export const instructCoordinationEmployee = coordinator.instructEmployee;
 export const superviseWorkerMessage = coordinator.superviseWorkerMessage;
 export const authenticateAgent = agentMailbox.authenticate;

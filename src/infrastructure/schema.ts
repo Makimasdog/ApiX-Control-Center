@@ -39,6 +39,10 @@ export const moduleSchemas: Record<string, string> = {
     CREATE TABLE IF NOT EXISTS agent_runtime_continuations(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,resume_run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE);`,
   // 来源：src/agents/acp-providers.ts
   "agents-acp-providers": `CREATE TABLE IF NOT EXISTS agent_acp_providers(employee_id TEXT PRIMARY KEY REFERENCES employees(id) ON DELETE CASCADE,name TEXT NOT NULL,command TEXT NOT NULL,args_json TEXT NOT NULL,env_json TEXT NOT NULL,capabilities_json TEXT NOT NULL,version INTEGER NOT NULL,updated_at TEXT NOT NULL)`,
+  // 来源：src/agents/runtime-controller.ts
+  // ACP 会话导入：把「宿主已查询并核对过的一条原生会话」绑定到新任务，只用于同员工、同目录、同代理。
+  // provider_version 记录导入时的代理配置版本；命令、参数、环境或能力任一处变更都会让导入失效。
+  "agents-acp-session-imports": `CREATE TABLE IF NOT EXISTS agent_acp_session_imports(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,employee_id TEXT NOT NULL,source_task_id TEXT,native_session_id TEXT NOT NULL,cwd TEXT NOT NULL,provider_command TEXT NOT NULL,provider_args_json TEXT NOT NULL,provider_version INTEGER NOT NULL,created_at TEXT NOT NULL)`,
   // 来源：src/agents/runtime-interactions.ts
   "agents-runtime-interactions": `CREATE TABLE IF NOT EXISTS agent_runtime_interactions(id TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload_json TEXT NOT NULL,permission_version TEXT NOT NULL,state TEXT NOT NULL,answer_request_id TEXT,answer_hash TEXT,answer_delivery TEXT NOT NULL DEFAULT 'not_sent',expires_at TEXT NOT NULL,answered_at TEXT);`,
   // 来源：src/assistant/assistant-context.ts

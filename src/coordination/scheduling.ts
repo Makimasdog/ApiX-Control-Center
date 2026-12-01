@@ -137,7 +137,7 @@ export function overlaps(a: string[], b: string[]) { if(process.platform==='win3
  */
 export function createScheduling(store: Store, dependencies: {
   employees(): Employee[];           // 获取所有员工
-  available(runtime: string): boolean; // 运行时是否可用
+  available(runtime: string, employeeId?: string): boolean; // 运行时是否可用；ACP 员工不依赖本机旧 CLI
   denied(projectId: string, employeeId: string, drafting?:boolean): boolean; // 是否被拒绝
   waiting(task: {id:string;project_id:string;employee_id:string;runtime:string}): string | null; // 是否有等待原因
   supportsModel?(runtime:string,employeeId?:string):boolean; // 是否支持指定模型
@@ -237,7 +237,7 @@ export function createScheduling(store: Store, dependencies: {
     const p=policy(projectId);const e=dependencies.employees().find(e=>e.id===employeeId);const profileValue=profile(employeeId);const account=accounts().find(a=>a.id===profileValue.accountId);
     const reasons:string[]=[];const warnings:string[]=[];
     if(account && row('SELECT account_id FROM scheduling_account_pauses WHERE account_id=?',account.id))reasons.push('共享账户因额度或速率错误暂停，需明确恢复');
-    if(!e || !e.enabled || !dependencies.available(e.runtime))reasons.push('员工停用或运行时不可用');
+    if(!e || !e.enabled || !dependencies.available(e.runtime,e.id))reasons.push('员工停用或运行时不可用');
     if(dependencies.denied(projectId,employeeId,drafting))reasons.push('员工或管理者为只读权限');
     if(spec.fixedEmployeeId && spec.fixedEmployeeId!==employeeId)reasons.push('用户指定了另一员工');
     if(spec.tags.some(t=>!profileValue.tags.includes(t)))reasons.push('缺少用户声明的必要能力标签');
@@ -424,7 +424,7 @@ export function createScheduling(store: Store, dependencies: {
    * @param employeeIds - 相关员工 ID 列表（可选）
    * @returns SHA-256 哈希值
    */
-  function fingerprint(projectId:string,employeeIds?:string[]) {const p=policy(projectId);const employees=dependencies.employees().filter(e=>!employeeIds || employeeIds.includes(e.id)).map(e=>({id:e.id,enabled:e.enabled,runtime:e.runtime,denied:dependencies.denied(projectId,e.id),available:dependencies.available(e.runtime),profile:profile(e.id)}));const accountIds=employees.map(e=>e.profile.accountId).concat(p.managerAccountId);return createHash('sha256').update(JSON.stringify({policy:p,accounts:accounts().filter(a=>accountIds.includes(a.id)),employees})).digest('hex');}
+  function fingerprint(projectId:string,employeeIds?:string[]) {const p=policy(projectId);const employees=dependencies.employees().filter(e=>!employeeIds || employeeIds.includes(e.id)).map(e=>({id:e.id,enabled:e.enabled,runtime:e.runtime,denied:dependencies.denied(projectId,e.id),available:dependencies.available(e.runtime,e.id),profile:profile(e.id)}));const accountIds=employees.map(e=>e.profile.accountId).concat(p.managerAccountId);return createHash('sha256').update(JSON.stringify({policy:p,accounts:accounts().filter(a=>accountIds.includes(a.id)),employees})).digest('hex');}
   return {profile,saveProfile,accounts,saveAccount,pauseAccount,pauseAccountId,resumeAccount,policy,savePolicy,candidates,assign,bind,approveBinding,taskSpec,assertBinding,admission,reserve,reserveManager,settle,settleReported,attempt,observeModel,view,reports,fingerprint};
 }
 export type Scheduling = ReturnType<typeof createScheduling>;
