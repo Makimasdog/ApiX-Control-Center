@@ -15,9 +15,9 @@ async function until(check) {
 // 默认模式（APIX_LEGACY_API 不开启）：只用非 legacy 的 /api/projects/:id/acp-session-tasks 入口。
 // 入口复用 createTask/审批/预算/全授权，会话来自宿主真实 session/list，启动前再二次核对。
 // 全程不读 legacy CLI：APIX_CODEX_ENTRY 指向夹具，但 ACP 员工压根不走那条命令。
-async function prepareAcpEmployee(h, name) {
+async function prepareAcpEmployee(h, name, {acceptsMcp = false} = {}) {
   const employee = (await h.request('/api/employees', {name, runtime: 'codex', role: '只读核查'})).id;
-  await h.request('/api/employees/' + employee + '/acp-provider', {name: '本地 ACP 夹具', command: process.execPath, args: [resolve('test/fake-acp-agent.mjs'), '--echo-load'], env: {FAKE_ACP_FLAG: '1'}});
+  await h.request('/api/employees/' + employee + '/acp-provider', {name: '本地 ACP 夹具', command: process.execPath, args: [resolve('test/fake-acp-agent.mjs'), '--echo-load'], env: {FAKE_ACP_FLAG: '1'}, capabilities: {acceptsMcp}});
   await h.request('/api/employees/' + employee + '/runtime-settings', {expectedVersion: 0, backend: 'acp', acknowledgeExperimental: true});
   await h.request('/api/permissions', {projectId: h.projectId, subject: employee, mode: 'full_access', version: 0});
   return employee;
@@ -62,6 +62,38 @@ test('ACP session resume runs through the non-legacy project entry and loads his
     const info = await h.request(base + '/runtime');
     assert.equal(info.backend, 'acp');
     assert.equal(info.stopEvidence, 'quiescent');
+  } finally {
+    await h.close();
+  }
+});
+
+test('ACP history imported outside a confirmed plan does not receive the delegation bridge', {timeout: 120000}, async () => {
+  const h = await startDeliveryFixture({startupMs: 30000, serverEnv: {FAKE_ACP_DELEGATE: '1'}});
+  try {
+    const {projectId, request} = h;
+    const employeeId = await prepareAcpEmployee(h, 'ACP 委托续跑员工', {acceptsMcp: true});
+    const manager = await request(`/api/permissions?projectId=${projectId}&subject=apix`);
+    const employee = await request(`/api/permissions?projectId=${projectId}&subject=${employeeId}`);
+    await request(`/api/projects/${projectId}/workflow`, {
+      version: 0, enabled: true, approved: true, managerVersion: manager.version,
+      employees: [{id: employeeId, version: employee.version}],
+    });
+    await request(`/api/projects/${projectId}/autonomy`, {
+      version: 0, enabled: true, approved: true, maxRepairs: 0, maxMinutes: 10, maxRunMinutes: 5,
+      checkpointMinutes: 4, autoReassign: false, taskCapMinor: null,
+      checks: [{id: 'unit', args: ['check.cjs'], timeoutMs: 5000}],
+    });
+
+    const {sessions} = await request(`/api/projects/${projectId}/acp-sessions?employeeId=${employeeId}`);
+    const {taskId, approvalId} = await request(`/api/projects/${projectId}/acp-session-tasks`, {
+      employeeId, sessionId: sessions[0].sessionId, prompt: '续跑并检查是否提供委托桥',
+    });
+    await request(`/api/approvals/${approvalId}`, {approved: true});
+    const finished = await until(async () => {
+      const details = await request(`/api/tasks/${taskId}/details`);
+      return details.task.status === 'completed' && details;
+    });
+    assert.match(finished.task.result, /"delegation":"not-injected"/);
   } finally {
     await h.close();
   }
