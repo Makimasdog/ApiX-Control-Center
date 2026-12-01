@@ -1,5 +1,6 @@
 import type {Command} from './runtime-adapters.js';
 import {ToolError} from '../assistant/tool-governance.js';
+import type {AcpMcpServer} from './acp-backend.js';
 
 export type RuntimeBackend='cli'|'codex-app-server'|'claude-agent-sdk'|'acp';
 export interface RuntimeCapabilities {
@@ -18,6 +19,8 @@ export interface RuntimeInput {
   runtime:string;format:'plain'|'jsonl';prompt:string;runId:string;
   fullAccess?:boolean;model?:string;resumeSessionId?:string;configArgs?:string[];
   acpProbe?:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>void;
+  /** 仅 ACP：注入到 session/new 与 session/load 的 MCP 服务；默认空数组，不影响其他后端 */
+  mcpServers?:AcpMcpServer[];
 }
 export type RuntimeTransportEvent=
   |{kind:'native';item:Record<string,any>}

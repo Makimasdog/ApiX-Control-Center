@@ -39,6 +39,8 @@ import {createToolProgress} from './dist/src/assistant/tool-progress.js';
 import {classifyFault} from './dist/src/recovery/fault-policy.js';
 import {createRuntimeController} from './dist/src/agents/runtime-controller.js';
 import {createAcpProviders} from './dist/src/agents/acp-providers.js';
+import {createDelegations,DelegationError} from './dist/src/coordination/delegation.js';
+import {apixMcpServers,acceptsMcp} from './dist/src/agents/mcp-delegation.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
 import {createProjectMemory,sensitiveMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
@@ -800,7 +802,13 @@ async function launch(task) {
   const cliQuestions=coordinated&&approvedProfile&&runtimeController.settings(task.employee_id).backend==='cli'
     ? '如果任务确实缺少信息，不要只在终端输出问题后退出。向 ApiX 信箱 POST /messages 发送 {to:"apix-director",type:"request",idempotencyKey:"本次问题的唯一键",payload:{kind:"worker_question",question:"具体问题",options:["可选项一","可选项二"]}}（无候选可省略 options）。记住返回的 id，保持当前进程，隔几秒 GET /messages，找到 reply_to 等于该 id 且 payload.kind 为 worker_question_answer 的消息，读取 payload.content，用 Content-Type: application/json 和空对象 {} 调用 POST /messages/:id/complete 确认收到，再继续本任务。答复不授予新权限。'
     : '';
-  const approvedContext=[requirementContext,architectureContext,peerInstructions,cliQuestions].filter(Boolean).join('\n\n');
+  // A2：只有显式 acceptsMcp 的受信 ACP、且未到委托深度上限时才挂委托桥；其他员工保持原信箱路径。
+  const delegationDepth=task.plan_id?delegations.depthOf(task.plan_id):0;
+  const delegationAvailable=backend==='acp'&&!!task.employee_id&&acceptsMcp(acpProviders.get(task.employee_id))&&delegationDepth<delegations.maxDepth&&delegations.canDelegate(task.project_id);
+  const delegationInstructions=delegationAvailable
+    ? '你的运行已挂载 ApiX 委托通道（MCP 工具 apix：delegate / delegation_status / report / list_agents）。需要他人并行处理时，必须用 delegate 发起委托，不要用你自己的原生子代理：子代理看不到本对话，任务文本必须写全上下文、输入、交付物和验收期望；delegate 立即返回 taskHandle，你继续自己的工作，之后用 delegation_status 查询、用 report 记录说明。委托的审批、预算、隔离与验收仍由 ApiX 执行，工具不能授予权限；不要等待子任务结束，也不要代替它汇报完成。'
+    : '';
+  const approvedContext=[requirementContext,architectureContext,peerInstructions,cliQuestions,delegationInstructions].filter(Boolean).join('\n\n');
   let prompt,truncated,requiredTruncated,promptPressure=0;
   const runId = randomUUID();
   db.exec('SAVEPOINT start_run');
@@ -854,8 +862,12 @@ async function launch(task) {
   try { if(task.employee_id&&backend!=='acp')args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); }
   catch(error){setRun(runId,'failed','configuration');throw error;}
   const token = task.employee_id ? agentMailbox.issue(runId, task.project_id, task.employee_id) : '';
-  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: `http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent` } },task.employee_id??null); }
+  const mailboxUrl=`http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent`;
+  // 委托桥的令牌只在 ACP 的 mcpServers env 里传给 MCP 子进程，不进 argv、日志或模型上下文。
+  const mcpServers=delegationAvailable?apixMcpServers(acpProviders.get(task.employee_id),{url:mailboxUrl,token,employeeId:task.employee_id,taskId:task.id}):[];
+  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,mcpServers,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },task.employee_id??null); }
   catch (error) { setRun(runId, "failed", "spawn"); event(runId, "apix", "spawn_error", { message: error.message }); throw error; }
+  if(mcpServers.length)event(runId,'apix','delegation.injected',{serverNames:mcpServers.map(server=>server.name),depth:delegationDepth,employeeId:task.employee_id});
   running.set(runId, { handle, runtime: task.runtime, output: "", stderr: "", stopped: false, settled: false });
   if (task.employee_id) {
     try {
@@ -1843,6 +1855,30 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   reportManagerFailure:(projectId,sourceId,error)=>{if(quotaFailure(error))scheduling.pauseAccountId(scheduling.policy(projectId).managerAccountId,sourceId);},
   consult:async(employeeId,prompt)=>{const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');const command=commandFor(e.runtime);if(!command)throw new Error('规划员工运行时不可用');const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});const model=scheduling.profile(employeeId).model;try{return await (e.runtime==='claude'?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys())):askPiEmployee(prompt,{cwd,model,employeeId}));}catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}},
   employees: () => rows("SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL").filter(e => runtimes().some(r => r.id === e.runtime && r.available && r.managed)) });
+// 受控委托（A2）：子任务只复用已确认执行合同；onCreated 把子会话同步到员工对话模型。
+const delegations=createDelegations({
+  store,
+  assertExecution:task=>coordinator.assertExecution(task),
+  sessionDetails:id=>coordinator.sessionDetails(id),
+  createSession:input=>coordinator.createSession(input),
+  answerSession:(id,input)=>coordinator.answerSession(id,input),
+  confirmSession:(id,input)=>coordinator.confirmSession(id,input),
+  discardSession:id=>{
+    const s=row('SELECT * FROM coordination_sessions WHERE id=?',id);
+    if(!s||s.plan_id||s.archived_at||s.deleted_at)return;
+    if(row("SELECT id FROM tasks WHERE project_id=? AND status IN ('running','stopping','unknown') LIMIT 1",s.project_id))return;
+    db.prepare("UPDATE coordination_sessions SET deleted_at=?,updated_at=? WHERE id=? AND plan_id IS NULL").run(now(),now(),id);
+    memory.append(s.project_id,id,'session.discarded',{reason:'delegation-planning-failed'});
+  },
+  permissions,
+  workflow:projectId=>coordinator.workflowSettings(projectId),
+  autonomy:projectId=>autonomy.settings(projectId),
+  employees:()=>rows('SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL'),
+  record:(projectId,kind,actor,payload)=>memory.append(projectId,projectId,kind,{...payload,actor},actor),
+  maxDepth:1
+});
+const delegationRecovered=delegations.recover();
+if(delegationRecovered)process.stderr.write(`ApiX delegations: ${delegationRecovered} 个中断的委托已标记为失败\n`);
 const supervisionTickMs = Number.isFinite(Number(process.env.APIX_SUPERVISION_TICK_MS ?? 15000)) ? Math.max(100, Number(process.env.APIX_SUPERVISION_TICK_MS ?? 15000)) : 15000;
 const supervisionAfterMs = Number.isFinite(Number(process.env.APIX_SUPERVISION_AFTER_MS ?? 60000)) ? Math.max(100, Number(process.env.APIX_SUPERVISION_AFTER_MS ?? 60000)) : 60000;
 // 三类监督各自隔离故障：一次探测或交互失败不能连带跳过其他监督器。
@@ -2389,18 +2425,36 @@ export function saveConversationModel(kind,id,input){
  * @param {Object} args - 工具参数
  * @returns {Promise<unknown>} 工具执行结果
  *
- * 员工通道仅开放已声明的只读宿主工具：
+ * 员工通道仅开放已声明的宿主工具：
  * - search_knowledge / read_knowledge：知识库检索
  * - read_file / list_files / search_files：文件读取
  * - diagnose_project：项目诊断
+ * - delegate / delegation_status / report / list_agents：A2 受控委托，仅对显式 acceptsMcp 的 ACP 运行开放
  *
  * 安全机制：
  * - 工具白名单（防止越权操作）
  * - 执行前后 TOCTOU 检查（运行状态和授权未变化）
  * - 工具治理（版本控制、审计日志）
  */
+const DELEGATION_TOOLS=new Set(['delegate','delegation_status','report','list_agents']);
+function delegationTool(actor,name,args){
+  const run=row('SELECT * FROM runs WHERE id=?',actor.run_id),task=row('SELECT * FROM tasks WHERE id=?',actor.task_id);
+  if(!run||run.status!=='running'||!task||task.status!=='running')throw new ToolError('RUN_NOT_ACTIVE','委托只能从正在运行的员工发起','inspect_result',{},409);
+  if(runtimeController.details(actor.run_id).backend!=='acp')throw new ToolError('DELEGATION_UNSUPPORTED','当前员工未使用 ACP 运行方式，委托通道不可用；请通过信箱协作','request_owner',{},403);
+  if(!acceptsMcp(acpProviders.get(actor.agent_id))||task.plan_id&&delegations.depthOf(task.plan_id)>=delegations.maxDepth)throw new ToolError('DELEGATION_UNSUPPORTED','当前运行未获委托能力（未显式接受 MCP 或已达委托深度上限）','request_owner',{},403);
+  try{
+    if(name==='delegate')return delegations.delegate(actor,args??{});
+    if(name==='delegation_status')return delegations.status(actor,args??{});
+    if(name==='report')return delegations.report(actor,args??{});
+    return {agents:delegations.targets(actor),maxDepth:delegations.maxDepth};
+  }catch(error){
+    if(error instanceof DelegationError)throw new ToolError(error.code,error.message,'correct_input',error.details,error.status);
+    throw error;
+  }
+}
 export async function invokeAgentTool(actor,name,args){
   const subject=actor.agent_id,projectId=actor.project_id,sessionId='agent:'+actor.run_id,registry=createToolRegistry(),definition=registry.get(name);
+  if(DELEGATION_TOOLS.has(name))return delegationTool(actor,name,args);
   const version=toolGovernance.get(projectId,subject).version+permissions.get(projectId,subject).version*1000000;
   const signature=toolProgress.signature(name,args,version);
   try{

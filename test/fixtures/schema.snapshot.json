@@ -79,6 +79,151 @@
       ],
       "migrations": []
     },
+    "agent_delegations": {
+      "columns": [
+        {
+          "name": "child_plan_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "child_session_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "depth",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "employee_version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "idempotency_key",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "manager_version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "note",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_plan_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_run_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_task_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "request_digest",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target_employee_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "task",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "write_paths_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "agent_health": {
       "columns": [
         {
@@ -5949,6 +6094,10 @@
     }
   },
   "indexes": {
+    "agent_delegations_parent": {
+      "table": "agent_delegations",
+      "sql": "CREATE INDEX agent_delegations_parent ON agent_delegations(project_id,parent_run_id,status)"
+    },
     "agent_locks_active_resource": {
       "table": "agent_locks",
       "sql": "CREATE UNIQUE INDEX agent_locks_active_resource ON agent_locks(project_id,resource_type,resource_key)WHERE released_at IS NULL"

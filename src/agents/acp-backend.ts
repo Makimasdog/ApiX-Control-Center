@@ -13,12 +13,15 @@ import {createAcpTransport} from './acp-client.js';
  *   - 宿主不提供 fs/* 与 terminal/*；任何未声明的宿主请求都回 -32601。
  *   - 补充消息只在回合之间排队；没有并发 steering 语义，故 capabilities.steer=false。
  *   - 原生延续走 session/load，加载期间的回放通知丢弃，避免历史被当成新输出。
+ *   - mcpServers 只用于注入 ApiX 自己的委托桥（A2）；注入与否由受信 ACP 配置的 acceptsMcp 决定。
  */
 export interface AcpProbeSummary{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean}
+export interface AcpMcpServer{name:string;command:string;args:string[];env:{name:string;value:string}[]}
 const TOOL_STATUS:Record<string,string>={pending:'pending',in_progress:'执行中',completed:'completed',failed:'failed'};
 
 export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSummary)=>void):RunHandle{
   const channel=runtimeChannel(),questions=nativeQuestions(channel);
+  const mcpServers=input.mcpServers??[];
   let sessionId='',turnId='',output='',stopping=false,done=false,loading=false,busy=false;
   const startedTools=new Set<string>(),queued:{messageId:string;content:string}[]=[];
   let closing:Promise<{evidence:'quiescent'|'unknown'}>|undefined;
@@ -108,12 +111,12 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
     if(input.resumeSessionId){
       if(caps.loadSession!==true)throw runtimeError('RUNTIME_INCOMPATIBLE','此 ACP 代理未声明会话加载能力，不能原生延续');
       loading=true;
-      try{await transport.request('session/load',{sessionId:input.resumeSessionId,cwd:input.cwd,mcpServers:[]},60000);}
+      try{await transport.request('session/load',{sessionId:input.resumeSessionId,cwd:input.cwd,mcpServers},60000);}
       finally{loading=false;}
       sessionId=input.resumeSessionId;
       channel.runtime('runtime.bound',{nativeSessionId:sessionId});
     }else{
-      const created=await transport.request('session/new',{cwd:input.cwd,mcpServers:[]},60000);
+      const created=await transport.request('session/new',{cwd:input.cwd,mcpServers},60000);
       sessionId=String(created?.sessionId??'');
       if(!sessionId)throw new Error('ACP 会话未返回 sessionId');
       channel.runtime('runtime.bound',{nativeSessionId:sessionId});
