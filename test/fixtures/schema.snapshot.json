@@ -79,6 +79,74 @@
       ],
       "migrations": []
     },
+    "agent_acp_session_imports": {
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "cwd",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "employee_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "native_session_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "provider_args_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "provider_command",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "provider_version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "source_task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        }
+      ],
+      "migrations": []
+    },
     "agent_delegations": {
       "columns": [
         {

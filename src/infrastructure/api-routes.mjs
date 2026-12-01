@@ -41,7 +41,7 @@ import {conversationModel,saveConversationModel} from '../../control-plane.mjs';
 // Agent 供应商管理
 import {listAgentProviders,saveAgentProvider,bindAgentProvider,removeAgentProvider,adoptAgentProvider,envProviderCandidates,importEnvProviders} from '../../control-plane.mjs';
 // 员工运行时检测
-import {runRuntime,runRuntimeEvents,saveEmployeeRuntime,sendRunMessage,runInteractions,answerRunInteraction,inspectEmployeeRuntime,saveAcpProvider,deleteAcpProvider} from '../../control-plane.mjs';
+import {runRuntime,runRuntimeEvents,saveEmployeeRuntime,sendRunMessage,runInteractions,answerRunInteraction,inspectEmployeeRuntime,saveAcpProvider,deleteAcpProvider,acpSessionCandidates,acpEmployeeOptions,createAcpSessionTask} from '../../control-plane.mjs';
 // MCP 服务器管理
 import {mcpServers,saveMcpServer,discoverMcpTools} from '../../control-plane.mjs';
 // 助手输出与日志
@@ -51,7 +51,7 @@ import {assistantStartTask,assistantDelivery,assistantDeliveryFile,assistantRevi
 // 聊天历史
 import {chatHistory,changeChatHistory} from '../../control-plane.mjs';
 // 核心数据操作（项目/员工/对话/记忆/任务/消息/锁等）
-import { snapshot, scanRuntimes, taskDetails, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createTask, resumeTask, saveProjectProfile, createMemory, updateMemory, deleteMemory, searchMemories, createDirectorPlan, sendDirectorMessage, saveDirectorProposal, approveDirectorProposal, approveDirectorPlan, cancelPendingDirectorPlan, revisePendingPlanTask, resolveApproval, stopRun, acceptTask, createDepartment, updateDepartment, addRepository, saveWorkflowPack, workflowPack, createCollaborativePlan, createReviewMeeting, createManagerReview, prepareIntegration, applyIntegration, registerMailbox, listMailboxes, sendMessage, receiveMessages, ackMessage, nackMessage, completeMessage, rejectMessage, messageDetails, messageThread, messageEventsSince, acquireLock, renewLock, releaseLock, listLocks, attachMessageArtifact, freezeHistoricalDelivery } from '../../control-plane.mjs';
+import { snapshot, scanRuntimes, taskDetails, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createTaskFromRequest, resumeTask, saveProjectProfile, createMemory, updateMemory, deleteMemory, searchMemories, createDirectorPlan, sendDirectorMessage, saveDirectorProposal, approveDirectorProposal, approveDirectorPlan, cancelPendingDirectorPlan, revisePendingPlanTask, resolveApproval, stopRun, acceptTask, createDepartment, updateDepartment, addRepository, saveWorkflowPack, workflowPack, createCollaborativePlan, createReviewMeeting, createManagerReview, prepareIntegration, applyIntegration, registerMailbox, listMailboxes, sendMessage, receiveMessages, ackMessage, nackMessage, completeMessage, rejectMessage, messageDetails, messageThread, messageEventsSince, acquireLock, renewLock, releaseLock, listLocks, attachMessageArtifact, freezeHistoricalDelivery } from '../../control-plane.mjs';
 // 协调会话管理
 import { listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, createCoordinationSession, answerCoordinationSession, confirmCoordinationSession, dispatchCoordinationSession, reviseCoordinationSession, coordinationTimeline } from '../../control-plane.mjs';
 // 协调讨论、权限与管理者设置
@@ -366,11 +366,16 @@ export const apiRoutes=[
   post(/^\/api\/tasks\/([^/]+)\/delivery$/,({m,body})=>freezeHistoricalDelivery(m[1],body),configLimit),
   // 任务恢复（从失败状态重试）
   post(/^\/api\/tasks\/([^/]+)\/recovery$/,async({m,body})=>recoverTask(m[1],body)),
+  // ACP 续跑：默认模式的独立入口。列出项目下可续跑 ACP 员工、查询其会话，并创建绑定该会话的直属任务。
+  // 不开放通用旧 /api/tasks，也不依赖本机旧 CLI；任务仍走既有审批、预算与全授权路径。
+  get(/^\/api\/projects\/([^/]+)\/acp-employees$/,({m})=>acpEmployeeOptions(m[1])),
+  get(/^\/api\/projects\/([^/]+)\/acp-sessions$/,async({m,query})=>acpSessionCandidates(m[1],query.get('employeeId'))),
+  post(/^\/api\/projects\/([^/]+)\/acp-session-tasks$/,async({m,body})=>createAcpSessionTask({...body,projectId:m[1]}),configLimit),
 
   // ===== 旧接口（legacy:true）=====
   // 未设 APIX_LEGACY_API=1 时，server.mjs 对这些路由返回 409 Conflict，引导用户迁移到协调会话 API
   // 任务管理旧接口
-  post(/^\/api\/tasks$/,({body})=>createTask(body),defaultLimit,{legacy:true}),
+  post(/^\/api\/tasks$/,({body})=>createTaskFromRequest(body),defaultLimit,{legacy:true}),
   post(/^\/api\/tasks\/([^/]+)\/resume$/,({m,body})=>resumeTask(m[1],body),defaultLimit,{legacy:true}),
   post(/^\/api\/tasks\/([^/]+)\/revise$/,({m,body})=>revisePendingPlanTask(m[1],body),defaultLimit,{legacy:true}),
   // 总监（Director）旧接口：计划/消息/提案/审批

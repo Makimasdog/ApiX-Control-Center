@@ -8,7 +8,7 @@ const time = (value) => value ? new Date(value).toLocaleString("zh-CN") : "—";
 const names = { pi: "Pi", codex: "Codex CLI" };
 const labels = { planned: "已生成计划", queued: "等待前置任务", blocked: "已阻塞", awaiting_approval: "等待启动审批", running: "运行中", stopping: "停止请求中", completed: "已完成", cancelled: "已停止", failed: "失败", unknown: "状态未知", rejected: "已拒绝", accepted: "已验收", needs_revision: "未通过验收" };
 
-let data = { plans: [], projects: [], conversations: [], profiles: [], memories: [], directorThreads: [], directorMessages: [], directorProposals: [], tasks: [], runs: [], approvals: [], events: [], artifacts: [], runtimes: [], employees: [], dependencies: [], workspaces: [], departments: [], repositories: [], packs: [], meetings: [], meetingItems: [], sharedArtifacts: [], integrations: [], mailboxes: [], messages: [], messageEvents: [], messageAttempts: [], messageArtifacts: [], locks: [] };
+let data = { plans: [], projects: [], conversations: [], profiles: [], memories: [], directorThreads: [], directorMessages: [], directorProposals: [], tasks: [], taskImports: [], runs: [], approvals: [], events: [], artifacts: [], runtimes: [], employees: [], dependencies: [], workspaces: [], departments: [], repositories: [], packs: [], meetings: [], meetingItems: [], sharedArtifacts: [], integrations: [], mailboxes: [], messages: [], messageEvents: [], messageAttempts: [], messageArtifacts: [], locks: [] };
 let selectedProjectId = localStorage.getItem("apix.selectedProject") ?? null;
 let selectedConversationId = localStorage.getItem("apix.selectedConversation") ?? null;
 let selectedTaskId = null;
@@ -244,7 +244,8 @@ function renderTasks() {
     const artifact = run && data.artifacts.find((entry) => entry.run_id === run.id);
     const result = artifact?.content ?? item.result;
     const canResume = !item.plan_id && item.conversation_id && ["failed", "cancelled", "unknown", "needs_revision"].includes(item.status);
-    return html`<article class="mission-card ${item.id === selectedTaskId ? "selected" : ""}"><div class="mission-head"><div><strong>${item.prompt.slice(0, 110)}</strong><p>${item.project_name} · ${data.conversations.find((entry) => entry.id === item.conversation_id)?.title ?? "计划任务"} · ${item.employee_name ?? names[item.runtime] ?? item.runtime} · ${time(item.created_at)}</p></div><span class="mission-status status-${item.status}">${labels[item.status] ?? item.status}</span></div><div class="mission-meta">${run ? `Run ${run.id.slice(0, 8)} · 来源 ${run.status_source??""} · 可信度 ${{ confirmed: "已确认", observed: "当前观测", unavailable: "不可确认" }[run.status_confidence] ?? "未知"}` : "尚未启动"}</div>` + (item.status === "awaiting_approval" && approval ? html`<div class="mission-actions"><button class="primary-button" data-approve="${approval.id}">审查并启动</button><button class="outline-button" data-reject="${approval.id}">拒绝</button></div>` : "") + (run && ["running", "stopping"].includes(run.status) ? html`<div class="mission-actions"><button class="outline-button" data-stop="${run.id}" ${run.status === "stopping" ? "disabled" : ""}>${run.status === "stopping" ? "等待停止确认" : "请求停止"}</button></div>` : "") + (result ? html`<details class="mission-result"><summary>${item.status === "failed" ? "查看失败原因" : "查看交付物"}</summary><pre>${result}</pre></details>` : "") + (item.status === "completed" ? html`<div class="mission-actions"><button class="primary-button" data-accept="${item.id}">验收通过</button><button class="outline-button" data-revise="${item.id}">需要修改</button></div>` : "") + html`<div class="mission-actions"><button class="text-action" data-open-task="${item.id}">查看对话与事件</button>` + (canResume ? html`<button class="text-action" data-resume-task="${item.id}">从此任务继续</button>` : "") + html`</div></article>`;
+    const importEntry = data.taskImports.some((entry) => entry.task_id === item.id)?html`<span class="type-label">ACP 历史续跑</span>`:"";
+    return html`<article class="mission-card ${item.id === selectedTaskId ? "selected" : ""}"><div class="mission-head"><div><strong>${item.prompt.slice(0, 110)}</strong><p>${item.project_name} · ${data.conversations.find((entry) => entry.id === item.conversation_id)?.title ?? "计划任务"} · ${item.employee_name ?? names[item.runtime] ?? item.runtime} · ${time(item.created_at)}</p></div><span class="mission-status status-${item.status}">${labels[item.status] ?? item.status}</span></div><div class="mission-meta">${run ? `Run ${run.id.slice(0, 8)} · 来源 ${run.status_source??""} · 可信度 ${{ confirmed: "已确认", observed: "当前观测", unavailable: "不可确认" }[run.status_confidence] ?? "未知"}` : "尚未启动"}</div>` + (item.status === "awaiting_approval" && approval ? html`<div class="mission-actions"><button class="primary-button" data-approve="${approval.id}">审查并启动</button><button class="outline-button" data-reject="${approval.id}">拒绝</button></div>` : "") + (run && ["running", "stopping"].includes(run.status) ? html`<div class="mission-actions"><button class="outline-button" data-stop="${run.id}" ${run.status === "stopping" ? "disabled" : ""}>${run.status === "stopping" ? "等待停止确认" : "请求停止"}</button></div>` : "") + (result ? html`<details class="mission-result"><summary>${item.status === "failed" ? "查看失败原因" : "查看交付物"}</summary><pre>${result}</pre></details>` : "") + (item.status === "completed" ? html`<div class="mission-actions"><button class="primary-button" data-accept="${item.id}">验收通过</button><button class="outline-button" data-revise="${item.id}">需要修改</button></div>` : "") + html`</div><div class="mission-actions"><button class="text-action" data-open-task="${item.id}">查看对话与事件</button>` + (canResume ? html`<button class="text-action" data-resume-task="${item.id}">从此任务继续</button>` : "") + importEntry + html`</div></article>`;
   }).join("") || html`<div class="empty-card">还没有任务。先在工作台选择项目并提交任务。</div>`;
 }
 function renderConversations() {
@@ -424,6 +425,60 @@ $("#director-form").addEventListener("submit", (event) => {
   });
 });
 $("#chat-input").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("#chat-form").requestSubmit(); } });
+async function submitAcpResume() {
+  if (!selectedProjectId) { toast("请先添加并选择项目"); go("projects"); return; }
+  const dialog = $("#acp-resume-dialog"), form = $("#acp-resume-form"), status = $("#acp-resume-status");
+  form.reset();
+  form.elements.project.value = project()?.name ?? selectedProjectId;
+  status.textContent = "";
+  $("#acp-resume-query").disabled = false;
+  $("#acp-resume-submit").disabled = true;
+  dialog.showModal();
+  let options;
+  try { options = await api(`/api/projects/${encodeURIComponent(selectedProjectId)}/acp-employees`); } catch (error) { status.textContent = error.message; return; }
+  if (!options.employees.length) { status.textContent = "没有可续跑的 ACP 员工：需要先在员工详情选择 ACP、登记代理，并给本项目完全授权。"; return; }
+  form.elements.employeeId.innerHTML = options.employees.map((e) => html`<option value="${e.id}">${e.name}</option>`).join("");
+  form.elements.sessionId.innerHTML = html`<option value="">先点「查询会话」</option>`;
+  if (options.employees.length === 1) $("#acp-resume-query").focus();
+}
+async function queryAcpSessions() {
+  const form = $("#acp-resume-form"), status = $("#acp-resume-status"), select = form.elements.sessionId;
+  const employeeId = form.elements.employeeId.value;
+  if (!employeeId) { status.textContent = "请先选择 ACP 员工。"; return; }
+  status.textContent = "正在由宿主查询会话…";
+  $("#acp-resume-submit").disabled = true;
+  let listed;
+  try { listed = await api(`/api/projects/${encodeURIComponent(selectedProjectId)}/acp-sessions?employeeId=${encodeURIComponent(employeeId)}`); }
+  catch (error) { status.textContent = error.message; select.innerHTML = html`<option value="">查询失败</option>`; return; }
+  if (!listed.loadSession) { status.textContent = "该 ACP 代理不支持加载会话，不能续跑历史。"; select.innerHTML = html`<option value="">不支持会话加载</option>`; return; }
+  if (!listed.sessions.length) { status.textContent = "当前项目目录下没有可续跑的 ACP 会话。"; select.innerHTML = html`<option value="">没有可用会话</option>`; return; }
+  select.innerHTML = listed.sessions.map((s) => html`<option value="${s.sessionId}">${s.title || "（无标题）"} · ${s.sessionId.slice(0, 8)} · ${s.updatedAt ?? "无更新时间"}</option>`).join("");
+  status.textContent = `会话目录：${listed.cwd}。启动仍需单独审批。`;
+  $("#acp-resume-submit").disabled = false;
+}
+$("#acp-resume").addEventListener("click", () => void submitAcpResume());
+$("#acp-resume-query").addEventListener("click", () => void queryAcpSessions());
+$("#acp-resume-close").addEventListener("click", () => $("#acp-resume-dialog").close());
+$("#acp-resume-cancel").addEventListener("click", () => $("#acp-resume-dialog").close());
+$("#acp-resume-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget, status = $("#acp-resume-status");
+  const employeeId = form.elements.employeeId.value, prompt = form.elements.prompt.value.trim(), sessionId = form.elements.sessionId.value;
+  if (!employeeId || !prompt || !sessionId) { status.textContent = "请选择员工、填写任务内容并查询到一个会话。"; return; }
+  void (async () => {
+    const button = $("#acp-resume-submit");
+    button.disabled = true;
+    try {
+      const created = await api(`/api/projects/${encodeURIComponent(selectedProjectId)}/acp-session-tasks`, { employeeId, prompt, sessionId });
+      $("#acp-resume-dialog").close();
+      selectedConversationId = created.conversationId;
+      selectedTaskId = created.taskId;
+      await refresh();
+      go("missions");
+      toast("已创建 ACP 续跑任务，请在任务列表审查并启动审批");
+    } catch (error) { status.textContent = error.message; button.disabled = false; }
+  })();
+});
 $("#editor-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.currentTarget;

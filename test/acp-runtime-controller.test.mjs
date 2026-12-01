@@ -13,6 +13,7 @@ function fixture(work, {provider = null} = {}) {
     CREATE TABLE tasks(id TEXT PRIMARY KEY,employee_id TEXT,status TEXT);INSERT INTO tasks VALUES ('t','e','idle');
     CREATE TABLE runs(id TEXT PRIMARY KEY,task_id TEXT,status TEXT,started_at TEXT);INSERT INTO runs VALUES ('r','t','running',datetime('now')),('other','t','failed',datetime('now'));
     CREATE TABLE agent_messages(id TEXT PRIMARY KEY,status TEXT);
+    CREATE TABLE agent_acp_session_imports(task_id TEXT PRIMARY KEY,employee_id TEXT NOT NULL,source_task_id TEXT,native_session_id TEXT NOT NULL,cwd TEXT NOT NULL,provider_command TEXT NOT NULL,provider_args_json TEXT NOT NULL,provider_version INTEGER NOT NULL,created_at TEXT NOT NULL);
     CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT,source TEXT,kind TEXT,payload TEXT,created_at TEXT);
     CREATE TABLE apix_run_usage(run_id TEXT PRIMARY KEY,input_tokens INTEGER,output_tokens INTEGER,cached_tokens INTEGER,source TEXT,updated_at TEXT);`);
   db.prepare('UPDATE runs SET started_at=?').run(new Date().toISOString());

@@ -13,7 +13,10 @@ let pendingPromptId = null;
 let pendingPermissionId = null;
 let sessionId = 'sess-fixture';
 let activeSessionMd = null;
+// 延续时记录被加载的会话，供测试断言 session/load 真正发生。
+let resumed = null;
 const loadSession = !process.argv.includes('--no-load');
+const echoLoad = process.argv.includes('--echo-load');
 
 /** 把 ACP 下发的 mcpServers 转成 MCP 客户端 transport：env 是 {name,value} 数组。 */
 function mcpEnv(server) {
@@ -55,12 +58,16 @@ for await (const line of createInterface({input: process.stdin})) {
   } else if (message.method === 'session/new') {
     activeSessionMd = message.params.mcpServers ?? [];
     send({jsonrpc: '2.0', id: message.id, result: {sessionId}});
+  } else if (message.method === 'session/list') {
+    // 只返回请求 cwd 下的会话，模拟真实代理按工作目录过滤。
+    send({jsonrpc: '2.0', id: message.id, result: {sessions: [{sessionId, cwd: message.params?.cwd ?? process.cwd(), title: '夹具会话', updatedAt: '2026-12-01T00:00:00.000Z'}]}});
   } else if (message.method === 'session/load') {
     if (!loadSession) {
       send({jsonrpc: '2.0', id: message.id, error: {code: -32601, message: 'session/load unsupported'}});
     } else {
       sessionId = message.params.sessionId ?? sessionId;
       activeSessionMd = message.params.mcpServers ?? [];
+      resumed = sessionId;
       send({jsonrpc: '2.0', id: message.id, result: {}});
     }
   } else if (message.method === 'session/prompt') {
@@ -89,8 +96,13 @@ for await (const line of createInterface({input: process.stdin})) {
       continue;
     }
     pendingPromptId = message.id;
-    update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '你好，'}});
-    update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '开始执行'}});
+    if (echoLoad && resumed) {
+      // 仅当测试显式要求时回显被加载的会话 ID，用于断言真的走了 session/load。
+      update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '延续自 ' + resumed + '。'}});
+    } else {
+      update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '你好，'}});
+      update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '开始执行'}});
+    }
     update({sessionUpdate: 'tool_call', toolCallId: 't1', name: 'run_command', status: 'pending', title: 'node math.test.mjs'});
     pendingPermissionId = 9000 + prompt.length;
     send({jsonrpc: '2.0', id: pendingPermissionId, method: 'session/request_permission', params: {sessionId, toolCall: {toolCallId: 't1', name: 'run_command', title: 'node math.test.mjs'}, options: [{optionId: 'allow', name: 'Allow', kind: 'allow_once'}, {optionId: 'deny', name: 'Deny', kind: 'reject_once'}]}});

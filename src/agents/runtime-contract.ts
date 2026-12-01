@@ -18,6 +18,8 @@ export interface RuntimeInput {
   command:Command;args:string[];cwd:string;env:NodeJS.ProcessEnv;
   runtime:string;format:'plain'|'jsonl';prompt:string;runId:string;
   fullAccess?:boolean;model?:string;resumeSessionId?:string;configArgs?:string[];
+  /** 会话来自显式导入时，在 session/load 前用 session/list 复核该会话仍属于当前工作目录。 */
+  verifyResumedSession?:boolean;
   acpProbe?:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>void;
   /** 仅 ACP：注入到 session/new 与 session/load 的 MCP 服务；默认空数组，不影响其他后端 */
   mcpServers?:AcpMcpServer[];

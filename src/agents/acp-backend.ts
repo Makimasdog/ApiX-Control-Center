@@ -103,6 +103,17 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
     if(success&&queued.length){const next=queued.shift()!;channel.runtime('message.delivery',{messageId:next.messageId,state:'accepted',mode:'queue'});await startTurn(next.content,next.messageId);return;}
     await finish(success);
   }
+  /**
+   * 会话导入的二次验证：宿主在导入时已用 session/list 查过一次，
+   * 这里在真正 load 前再查一次，确认该会话仍由同一代理按同一 cwd 返回。
+   * 只接受精确命中的 cwd；代理返回的 cwd 与运行目录不一致即拒绝，不猜。
+   */
+  async function verifyListed(sessionId:string){
+    const listed=await transport.request('session/list',{cwd:input.cwd},60000);
+    const match=(Array.isArray(listed?.sessions)?listed.sessions:[]).find((item:any)=>item?.sessionId===sessionId);
+    if(!match)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话已不在当前工作目录的 ACP 会话列表中，已拒绝延续');
+    if(String(match.cwd??'')!==input.cwd)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话工作目录与本次运行不一致，已拒绝延续');
+  }
   async function initialize(){
     const initialized=await transport.request('initialize',{protocolVersion:1,clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}},60000);
     const info=initialized?.agentInfo??{},caps=initialized?.agentCapabilities??{};
@@ -110,6 +121,7 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
     onProbe?.({protocolVersion:Number.isSafeInteger(initialized?.protocolVersion)?initialized.protocolVersion:null,agentName:info.name??null,agentVersion:info.version??null,loadSession:caps.loadSession===true});
     if(input.resumeSessionId){
       if(caps.loadSession!==true)throw runtimeError('RUNTIME_INCOMPATIBLE','此 ACP 代理未声明会话加载能力，不能原生延续');
+      if(input.verifyResumedSession)await verifyListed(input.resumeSessionId);
       loading=true;
       try{await transport.request('session/load',{sessionId:input.resumeSessionId,cwd:input.cwd,mcpServers},60000);}
       finally{loading=false;}
