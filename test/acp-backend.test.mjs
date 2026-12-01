@@ -68,6 +68,23 @@ test('ACP backend maps cancel to a cancelled outcome and never reports completio
   }
 });
 
+test('ACP JSON-RPC prompt error is failed with the adapter code preserved, never completed', {timeout: 30000}, async () => {
+  const handle = openAcpRuntime(input('rpc-error 任务'));
+  const events = [];
+  try {
+    for await (const event of handle.events) events.push(event);
+    const failure = events.find(e => e.kind === 'runtime' && e.name === 'runtime.error');
+    assert.equal(failure.payload.code, 'ACP_REQUEST_ERROR');
+    assert(failure.payload.message.includes('Internal error'), failure.payload.message);
+    assert(failure.payload.message.includes('-32002'), failure.payload.message);
+    assert(!events.some(e => e.kind === 'runtime' && e.name === 'turn.finished'));
+    assert.equal(events.at(-1).outcome, 'failed');
+    assert.equal(events.at(-1).evidence, 'quiescent');
+  } finally {
+    await handle.close();
+  }
+});
+
 test('ACP backend preserves unknown stop evidence when the process exits before finishing', {timeout: 30000}, async () => {
   const handle = openAcpRuntime(input('exit'));
   const events = [];

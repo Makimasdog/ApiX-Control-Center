@@ -39,7 +39,8 @@ export function createAcpTransport({command,cwd,env,onNotification,onRequest,onS
     if(value.id===undefined)return false;
     const entry=pending.get(String(value.id));if(!entry)return false;
     if(entry.timer)clearTimeout(entry.timer);pending.delete(String(value.id));
-    if(value.error)entry.reject(new Error(String(value.error.message??'ACP 请求被拒绝')));
+    // 适配器的 JSON-RPC error 带 code 与 data，只留 message 会丢失区分额度、会话缺失的线索。
+    if(value.error)entry.reject(acpRequestError(value.error));
     else entry.resolve(value.result);
     return true;
   }
@@ -69,3 +70,16 @@ export function createAcpTransport({command,cwd,env,onNotification,onRequest,onS
   };
 }
 export type AcpTransport=ReturnType<typeof createAcpTransport>;
+
+/** ACP 适配器返回的 JSON-RPC error：保留数字 code，并把 data 摘成短串供诊断。 */
+export class AcpRequestError extends Error{
+  code:number|null;data:string|null;
+  constructor(message:string,code:number|null,data:string|null){super(message);this.name='AcpRequestError';this.code=code;this.data=data;}
+}
+function acpRequestError(error:any):AcpRequestError{
+  const message=String(error?.message??'ACP 请求被拒绝');
+  const code=Number.isSafeInteger(error?.code)?error.code:null;
+  let data:string|null=null;
+  if(error?.data!==undefined){try{data=JSON.stringify(error.data).slice(0,600);}catch{data=null;}}
+  return new AcpRequestError(code===null?message:`${message}（code ${code}）`,code,data);
+}

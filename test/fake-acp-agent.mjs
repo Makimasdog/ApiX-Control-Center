@@ -30,6 +30,10 @@ for await (const line of createInterface({input: process.stdin})) {
     if (text.includes('exit')) {
       process.exit(3);
     }
+    if (text.includes('rpc-error')) {
+      send({jsonrpc: '2.0', id: message.id, error: {code: -32002, message: 'Internal error', data: {reason: 'fixture failure'}}});
+      continue;
+    }
     pendingPromptId = message.id;
     update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '你好，'}});
     update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '开始执行'}});

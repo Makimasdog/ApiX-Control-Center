@@ -43,7 +43,8 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
   });
   function failure(error:unknown){
     if(done||stopping)return;
-    channel.runtime('runtime.error',{code:'NATIVE_RUNTIME_ERROR',message:error instanceof Error?error.message:'ACP 运行失败'});
+    const code=typeof (error as {code?:unknown})?.code==='number'?'ACP_REQUEST_ERROR':'NATIVE_RUNTIME_ERROR';
+    channel.runtime('runtime.error',{code,message:error instanceof Error?error.message:'ACP 运行失败'});
     void finish(false);
   }
   function close(){return closing??=(async()=>{stopping=true;questions.cancel();const evidence=await stopRuntimeTree(transport.child,details=>channel.runtime('runtime.stop',details));done=true;transport.close();return {evidence};})();}
