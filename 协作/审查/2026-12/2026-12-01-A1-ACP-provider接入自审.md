@@ -51,10 +51,33 @@
 | `settings.executor` 快照 | ACP 员工改用 `acpExecutor`；CLI/原生路径不变 | 回退分支即恢复 |
 | 新路由 `/api/employees/:id/acp-provider` | 新增 | 不调用即无影响 |
 | 事件 `runtime.probe` | 新事件名，UI 折叠忽略未知事件 | 无需处理 |
+| 事件 `runtime.error` 新 code `ACP_REQUEST_ERROR` | 仅 ACP 后端会发出，其他后端不变；UI 按 message 显示 | 回退分支即恢复 |
 
-## 未验证（如实标注）
+## 追加：codex-acp `Internal error` 诊断（2026-12-01，提交 6e24e5c）
 
-- ACP 的**回合之间排队补充**：能力声明 `queue:true`，夹具覆盖，但真实 provider
+用户独立复现：codex-acp 2.12.1 在 ApiX 里跑同类只读任务，`session/prompt`
+尾部返回 JSON-RPC `Internal error`，ApiX 记为 `NATIVE_RUNTIME_ERROR` + failed；
+同启动包直接 stdio 跑为 `end_turn`。
+
+排查与结论：
+
+| 检查 | 结果 |
+| --- | --- |
+| ApiX worker env 过滤（`workerEnvironment` 去掉 `APIX_*` 与管理者密钥） | 单独复刻后 `end_turn`，不是原因 |
+| 非 Git 临时目录（ApiX 该夹具项目无 `.git`） | `end_turn`，不是原因 |
+| 用户自己的 HTTP 探针原样复跑（codex-acp） | 连续 4 次 `completed/quiescent`，`runtime.closed` 各 1 次，未复现 |
+| 适配器 JSON-RPC error 形状 | `{code:-32002/-32603, message, data}`；ApiX 原来只留 message |
+| 适配器 stderr | 空 |
+
+修复（确定性，不依赖复现）：`AcpRequestError` 保留数字 code 与 600 字符以内的
+data 摘要；`runtime.error` 在协议错误时用 `ACP_REQUEST_ERROR` 并附 `（code N）`。
+新增夹具 `rpc-error` 模式与测试；真实 codex-acp 用不存在的 sessionId 验证
+产出 `ACP_REQUEST_ERROR / Internal error（code -32603） / failed / quiescent`。
+
+根因仍未确定：原报错疑似账号额度或上游瞬时错误（该会话此前曾返回用量限制
+文本），但本轮 4 次复跑均成功，不做「已修复」结论，也未把失败记为成功。
+
+## 未验证（如实标注）- ACP 的**回合之间排队补充**：能力声明 `queue:true`，夹具覆盖，但真实 provider
   多轮未跑。
 - **原生延续**（`session/load`）：agy 实测可 load，但「回放被丢弃」只由夹具与
   一段真实 load 会话验证，没有用延续后的暗号做上下文断言。
