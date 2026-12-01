@@ -1,13 +1,49 @@
 // ACP 协议夹具：模拟一个最小 ACP stdio 代理，用于 transport/backend/controller 的真实进程测试。
 // 行为：initialize -> session/new(或 session/load) -> session/prompt，流式文本 + 一次工具调用 + 一次审批。
-// 审批结果由外层测试通过 answer() 决定；prompt 含 "cancel" 时返回 cancelled，含 "exit" 时进程直接退出。
+//
+// 委托链路夹具（A2）：prompt 含 "delegation:" 时，经 ACP 下发的 mcpServers 启动 ApiX MCP 桥，
+// 自己作为 MCP 客户端把真实工具调用透传给桥，走一遍 delegate -> delegation_status -> report。
+// 来源：test/fake-acp-agent.mjs
 import {createInterface} from 'node:readline';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 let pendingPromptId = null;
 let pendingPermissionId = null;
 let sessionId = 'sess-fixture';
+let activeSessionMd = null;
 const loadSession = !process.argv.includes('--no-load');
+
+/** 把 ACP 下发的 mcpServers 转成 MCP 客户端 transport：env 是 {name,value} 数组。 */
+function mcpEnv(server) {
+  const env = {};
+  for (const entry of server.env ?? []) env[entry.name] = entry.value;
+  return env;
+}
+
+/** 委托夹具：真实拉起 ACP 下发的 MCP 桥，调用 list_agents/delegate/status/report 并回显结果。 */
+async function runDelegation() {
+  if (!activeSessionMd?.length) return JSON.stringify({delegation: 'not-injected'});
+  const server = activeSessionMd[0];
+  const client = new Client({name: 'fake-acp-agent', version: '0.0.1'});
+  await client.connect(new StdioClientTransport({command: server.command, args: server.args, env: {...process.env, ...mcpEnv(server)}}));
+  try {
+    const tools = await client.listTools();
+    const agentsRaw = await client.callTool({name: 'list_agents', arguments: {}});
+    const agents = JSON.parse(agentsRaw.content[0].text);
+    if (agentsRaw.isError || !Array.isArray(agents.agents)) throw new Error('list_agents 失败：' + agentsRaw.content[0].text.slice(0, 600));
+    const target = agents.agents.find(agent => agent.id !== process.env.APIX_AGENT_ID && agent.delegatable);
+    const args = {employeeId: target?.id ?? 'missing', task: '受托子任务：在独立工作区写 note.txt', idempotencyKey: 'fixture-delegate-1', writePaths: ['note.txt']};
+    const first = JSON.parse((await client.callTool({name: 'delegate', arguments: args})).content[0].text);
+    const status = JSON.parse((await client.callTool({name: 'delegation_status', arguments: {handle: first.handle}})).content[0].text);
+    const reported = JSON.parse((await client.callTool({name: 'report', arguments: {handle: first.handle, note: '父代理已收到句柄并继续自己的工作', status: 'progress'}})).content[0].text);
+    const duplicate = JSON.parse((await client.callTool({name: 'delegate', arguments: args})).content[0].text);
+    return JSON.stringify({tools: tools.tools.map(tool => tool.name), first, status, reported, duplicate, target: target?.id ?? null});
+  } finally {
+    await client.close();
+  }
+}
 
 for await (const line of createInterface({input: process.stdin})) {
   if (!line.trim()) continue;
@@ -17,28 +53,46 @@ for await (const line of createInterface({input: process.stdin})) {
   if (message.method === 'initialize') {
     send({jsonrpc: '2.0', id: message.id, result: {protocolVersion: 1, agentInfo: {name: 'fake-acp', version: '0.0.1'}, agentCapabilities: {loadSession}}});
   } else if (message.method === 'session/new') {
+    activeSessionMd = message.params.mcpServers ?? [];
     send({jsonrpc: '2.0', id: message.id, result: {sessionId}});
   } else if (message.method === 'session/load') {
     if (!loadSession) {
       send({jsonrpc: '2.0', id: message.id, error: {code: -32601, message: 'session/load unsupported'}});
     } else {
       sessionId = message.params.sessionId ?? sessionId;
+      activeSessionMd = message.params.mcpServers ?? [];
       send({jsonrpc: '2.0', id: message.id, result: {}});
     }
   } else if (message.method === 'session/prompt') {
-    const text = message.params.prompt[0].text;
-    if (text.includes('exit')) {
+    const prompt = message.params.prompt[0].text;
+    if (prompt.includes('exit')) {
       process.exit(3);
     }
-    if (text.includes('rpc-error')) {
+    if (prompt.includes('rpc-error')) {
       send({jsonrpc: '2.0', id: message.id, error: {code: -32002, message: 'Internal error', data: {reason: 'fixture failure'}}});
+      continue;
+    }
+    if (process.env.FAKE_ACP_DELEGATE === '1') {
+      pendingPromptId = message.id;
+      update({sessionUpdate: 'tool_call', toolCallId: 'mcp-delegate', name: 'apix.delegate', status: 'in_progress', title: 'apix delegate'});
+      try {
+        const json = await runDelegation();
+        update({sessionUpdate: 'tool_call_update', toolCallId: 'mcp-delegate', name: 'apix.delegate', status: 'completed', title: 'apix delegate'});
+        update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '委托结果：' + json}});
+        send({jsonrpc: '2.0', id: pendingPromptId, result: {stopReason: 'end_turn', usage: {inputTokens: 3, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0}}});
+      } catch (error) {
+        update({sessionUpdate: 'tool_call_update', toolCallId: 'mcp-delegate', name: 'apix.delegate', status: 'failed', title: 'apix delegate'});
+        update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '委托失败：' + error.message}});
+        send({jsonrpc: '2.0', id: pendingPromptId, result: {stopReason: 'end_turn', usage: {inputTokens: 3, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0}}});
+      }
+      pendingPromptId = null;
       continue;
     }
     pendingPromptId = message.id;
     update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '你好，'}});
     update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '开始执行'}});
     update({sessionUpdate: 'tool_call', toolCallId: 't1', name: 'run_command', status: 'pending', title: 'node math.test.mjs'});
-    pendingPermissionId = 9000 + text.length;
+    pendingPermissionId = 9000 + prompt.length;
     send({jsonrpc: '2.0', id: pendingPermissionId, method: 'session/request_permission', params: {sessionId, toolCall: {toolCallId: 't1', name: 'run_command', title: 'node math.test.mjs'}, options: [{optionId: 'allow', name: 'Allow', kind: 'allow_once'}, {optionId: 'deny', name: 'Deny', kind: 'reject_once'}]}});
   } else if (pendingPermissionId !== null && message.id === pendingPermissionId && message.result) {
     const chosen = message.result.outcome?.optionId;
