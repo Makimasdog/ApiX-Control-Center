@@ -4,13 +4,20 @@ import {digest,redact} from '../assistant/tool-governance.js';
 import {openCliRuntime} from './cli-runtime.js';
 import {openCodexAppServer} from './codex-app-server.js';
 import {openClaudeAgentSdk} from './claude-agent-sdk.js';
+import {openAcpRuntime} from './acp-backend.js';
 import {createRuntimeInteractions,type QueueCliReply} from './runtime-interactions.js';
 import type {GroundedReply} from '../coordination/worker-question.js';
-import {cliCapabilities,runtimeError,type RuntimeBackend,type RuntimeInput,type RunHandle} from './runtime-contract.js';
+import {acpCapabilities,cliCapabilities,runtimeError,type RuntimeBackend,type RuntimeInput,type RunHandle} from './runtime-contract.js';
 
 import {ensureModuleSchema} from '../infrastructure/schema.js';
 
 interface Settings {backend:RuntimeBackend;version:number}
+/**
+ * ACP 接入的来源：agent_acp_providers 中的一行。
+ * command/args 是可执行文件与参数数组；env_json 只放非凭据的环境变量，
+ * 凭据仍由宿主的 worker 环境注入，不落库。
+ */
+export interface AcpProvider {id:string;name:string;command:string;args:string[];env:Record<string,string>;capabilities:Record<string,boolean>}
 interface Hooks {
   snapshot(id:string):unknown;
   assert(id:string):void;
@@ -21,13 +28,14 @@ interface Hooks {
   stop?(id:string):void;
   reviewQuestion?(runId:string,request:unknown,signal:AbortSignal):Promise<GroundedReply|null>;
   queueCliReply:QueueCliReply;
+  acpProvider?(id:string):AcpProvider|null;
 }
-const capabilities=(backend:string)=>backend==='cli'?cliCapabilities:{steer:backend==='codex-app-server',queue:true,questions:true,approvals:true,resume:true,usage:true,compatibility:'unverified' as const};
+const capabilities=(backend:string)=>backend==='cli'?cliCapabilities:backend==='acp'?acpCapabilities:{steer:backend==='codex-app-server',queue:true,questions:true,approvals:true,resume:true,usage:true,compatibility:'unverified' as const};
 
 export function createRuntimeController(store:Store){
   const {db,row,rows,now}=store;
   ensureModuleSchema(db, "agents-runtime-controller");
-  for(const [table,columns] of [['agent_run_bindings',['executor_version','sdk_version']],['agent_runtime_turns',['native_turn_id','input_message_id']],['agent_runtime_deliveries',['turn_id']]] as const)for(const column of columns)if(!rows<{name:string}>('PRAGMA table_info('+table+')').some(c=>c.name===column))db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' TEXT');
+  for(const [table,columns] of [['agent_run_bindings',['executor_version','sdk_version','provider_command']],['agent_runtime_turns',['native_turn_id','input_message_id']],['agent_runtime_deliveries',['turn_id']]] as const)for(const column of columns)if(!rows<{name:string}>('PRAGMA table_info('+table+')').some(c=>c.name===column))db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS runtime_native_turn ON agent_runtime_turns(run_id,native_turn_id) WHERE native_turn_id IS NOT NULL');
   const handles=new Map<string,RunHandle>(),secrets=new Map<string,string[]>();let hooks:Hooks;
   db.prepare("UPDATE agent_run_bindings SET phase='unknown',stop_evidence='unknown',updated_at=? WHERE phase IN ('starting','running','executing','waiting_input','waiting_approval','stopping','closing')").run(now());
@@ -36,10 +44,23 @@ export function createRuntimeController(store:Store){
   const interactions=createRuntimeInteractions(store,guard,id=>handles.get(id),id=>hooks.stop?hooks.stop(id):stopped(id),reviewing,(...args)=>hooks.queueCliReply(...args));
   function employee(id:string){const e=row<{id:string;runtime:string}>('SELECT id,runtime FROM employees WHERE id=? AND deleted_at IS NULL',id);if(!e)throw new Error('员工不存在');return e;}
   function settings(id:string){employee(id);return row<Settings>('SELECT backend,version FROM employee_runtime_settings WHERE employee_id=?',id)??{backend:'cli' as const,version:0};}
-  function options(id:string){const e=employee(id);return [{backend:'cli',compatibility:'verified',enabled:true,reason:'现有 CLI，保留原运行行为'},...(['codex','claude'].includes(e.runtime)?[{backend:e.runtime==='codex'?'codex-app-server':'claude-agent-sdk',compatibility:'unverified',enabled:true,reason:'试验接入；仅经本地协议验证，真实认证、工具行为和桌面安装包须另行验收；Claude SDK 需显式 API 供应商'}]:[])];}
+  function acpProvider(employeeId:string):AcpProvider|null{
+    if(!hooks.acpProvider)return null;
+    const provider=hooks.acpProvider(employeeId);
+    if(!provider)return null;
+    return {...provider,command:String(provider.command??'').trim(),args:Array.isArray(provider.args)?provider.args.filter((a):a is string=>typeof a==='string'):[]};
+  }
+  function options(id:string){
+    const e=employee(id),list=[{backend:'cli',compatibility:'verified',enabled:true,reason:'现有 CLI，保留原运行行为'}];
+    if(['codex','claude'].includes(e.runtime))list.push({backend:e.runtime==='codex'?'codex-app-server':'claude-agent-sdk',compatibility:'unverified',enabled:true,reason:'试验接入；仅经本地协议验证，真实认证、工具行为和桌面安装包须另行验收；Claude SDK 需显式 API 供应商'});
+    const provider=acpProvider(id);
+    list.push(provider?{backend:'acp',compatibility:'unverified',enabled:true,reason:'ACP 接入 · '+provider.name+'；仅实测 initialize/session/prompt、审批、用量和取消，真实账号行为须另行验收'}:{backend:'acp',compatibility:'unverified',enabled:false,reason:'尚未为此员工配置 ACP 代理'});
+    return list;
+  }
   function saveSettings(id:string,input:Record<string,unknown>){
     const old=settings(id);if(input.expectedVersion!==old.version)throw runtimeError('RUNTIME_SETTINGS_CHANGED','运行方式设置已变化，请刷新');
     const option=options(id).find(o=>o.backend===input.backend);if(!option)throw runtimeError('RUNTIME_UNSUPPORTED','员工不支持此运行方式',400);
+    if(!option.enabled)throw runtimeError('RUNTIME_UNSUPPORTED','此运行方式当前不可用：'+option.reason,400);
     if(input.backend!=='cli'&&input.acknowledgeExperimental!==true)throw runtimeError('RUNTIME_INCOMPATIBLE','请确认试验接入的未验证范围');
     if(row("SELECT id FROM tasks WHERE employee_id=? AND status IN ('awaiting_approval','queued','running','stopping','unknown') LIMIT 1",id))throw runtimeError('RUN_NOT_ACTIVE','员工有待处理任务，请先停止并核对后修改运行方式');
     db.exec('SAVEPOINT runtime_settings');try{db.prepare('INSERT INTO employee_runtime_settings VALUES (?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET backend=excluded.backend,version=excluded.version,updated_at=excluded.updated_at').run(id,option.backend,old.version+1,now());hooks.settingsChanged?.(id);db.exec('RELEASE runtime_settings');}catch(error){db.exec('ROLLBACK TO runtime_settings;RELEASE runtime_settings');throw error;}return {settings:settings(id),options:options(id)};
@@ -47,17 +68,22 @@ export function createRuntimeController(store:Store){
   function guard(id:string){hooks.assert(id);const snapshot=digest(hooks.snapshot(id)),bound=row<{config_fingerprint:string}>('SELECT config_fingerprint FROM agent_run_bindings WHERE run_id=?',id);if(bound&&snapshot!==bound.config_fingerprint)throw runtimeError('PERMISSION_CHANGED','运行配置或权限已变化，请停止并重新检查');return snapshot;}
   function open(input:RuntimeInput,employeeId:string|null){
     const backend=employeeId?settings(employeeId).backend:'cli',fingerprint=digest(hooks.snapshot(input.runId));
+    const provider=backend==='acp'?(employeeId?acpProvider(employeeId):null):null;
+    if(backend==='acp'&&!provider)throw runtimeError('RUNTIME_INCOMPATIBLE','此员工尚未配置 ACP 代理，未启动新运行');
+    // ACP 代理是员工自己安装的受信程序：cwd 不含文件沙箱，拒绝以「只读」名义让它带着宿主权限运行。
+    if(backend==='acp'&&!input.fullAccess)throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，仅允许在完全授权（full_access）下运行；请先明确批准工具权限',409);
     const continuation=row<{resume_run_id:string}>('SELECT resume_run_id FROM agent_runtime_continuations WHERE task_id=(SELECT task_id FROM runs WHERE id=?)',input.runId);
     const previous=continuation?row<any>('SELECT * FROM agent_run_bindings WHERE run_id=?',continuation.resume_run_id):null;
-    if(previous&&(previous.backend!==backend||previous.config_fingerprint!==fingerprint||previous.cwd!==input.cwd||previous.stop_evidence!=='quiescent'))throw runtimeError('RUNTIME_INCOMPATIBLE','原生延续配置或工作区已变化，未启动新运行');
+    if(previous&&(previous.backend!==backend||previous.config_fingerprint!==fingerprint||previous.cwd!==input.cwd||previous.stop_evidence!=='quiescent'||(provider?previous.provider_command!==provider.command:false)))throw runtimeError('RUNTIME_INCOMPATIBLE','原生延续配置、ACP 代理命令或工作区已变化，未启动新运行');
     if(backend==='claude-agent-sdk'&&!input.env.ANTHROPIC_API_KEY&&!input.env.ANTHROPIC_AUTH_TOKEN)throw runtimeError('RUNTIME_INCOMPATIBLE','Claude SDK 仅接入显式配置的 API Key/Bearer 供应商，未接管本机订阅登录');
-    db.prepare("INSERT INTO agent_run_bindings(run_id,backend,config_fingerprint,phase,stop_evidence,native_session_id,resume_from_run_id,cwd,created_at,updated_at) VALUES (?,?,?,'starting','unknown',?,?,?, ?,?)").run(input.runId,backend,fingerprint,previous?.native_session_id??null,continuation?.resume_run_id??null,input.cwd,now(),now());
     const nativeInput={...input,resumeSessionId:previous?.native_session_id??undefined};
+    const acpInput=provider?{...nativeInput,command:{executable:provider.command,prefix:provider.args},env:{...nativeInput.env,...provider.env},acpProbe:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>hooks.record(input.runId,'runtime.probe',{...summary,providerId:provider.id})}:nativeInput;
+    db.prepare("INSERT INTO agent_run_bindings(run_id,backend,config_fingerprint,phase,stop_evidence,native_session_id,resume_from_run_id,cwd,created_at,updated_at,provider_command) VALUES (?,?,?,'starting','unknown',?,?,?, ?,?,?)").run(input.runId,backend,fingerprint,previous?.native_session_id??null,continuation?.resume_run_id??null,input.cwd,now(),now(),provider?.command??null);
     db.prepare("UPDATE agent_run_bindings SET phase='executing',updated_at=? WHERE run_id=?").run(now(),input.runId);
     db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=(SELECT task_id FROM runs WHERE id=?)').run(input.runId);
     hooks.record(input.runId,'runtime.bound',{backend,capabilities:capabilities(backend),nativeHistory:!!previous});
-    secrets.set(input.runId,Object.entries(input.env).filter(([key,value])=>/key|token|secret|password/i.test(key)&&value&&value.length>=6).map(([,value])=>value!));
-    try{const handle=backend==='cli'?openCliRuntime(input):backend==='codex-app-server'?openCodexAppServer(nativeInput):openClaudeAgentSdk(nativeInput);handles.set(input.runId,handle);return handle;}catch(error){secrets.delete(input.runId);db.prepare("UPDATE agent_run_bindings SET phase='failed',updated_at=? WHERE run_id=?").run(now(),input.runId);throw error;}
+    secrets.set(input.runId,Object.entries(acpInput.env).filter(([key,value])=>/key|token|secret|password/i.test(key)&&value&&value.length>=6).map(([,value])=>value!));
+    try{const handle=backend==='cli'?openCliRuntime(input):backend==='codex-app-server'?openCodexAppServer(nativeInput):backend==='acp'?openAcpRuntime(acpInput,acpInput.acpProbe):openClaudeAgentSdk(nativeInput);handles.set(input.runId,handle);return handle;}catch(error){secrets.delete(input.runId);db.prepare("UPDATE agent_run_bindings SET phase='failed',updated_at=? WHERE run_id=?").run(now(),input.runId);throw error;}
   }
   function sanitize(id:string,value:unknown):any{if(typeof value==='string'){let text=value;for(const secret of secrets.get(id)??[])text=text.split(secret).join('<redacted>');return redact(text,false);}if(Array.isArray(value))return value.map(v=>sanitize(id,v));if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,v])=>[key,sanitize(id,v)]));return value;}
   function observe(id:string,name:string,payload:Record<string,any>){

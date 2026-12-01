@@ -1,16 +1,23 @@
 import type {Command} from './runtime-adapters.js';
 import {ToolError} from '../assistant/tool-governance.js';
 
-export type RuntimeBackend='cli'|'codex-app-server'|'claude-agent-sdk';
+export type RuntimeBackend='cli'|'codex-app-server'|'claude-agent-sdk'|'acp';
 export interface RuntimeCapabilities {
   steer:boolean;queue:boolean;questions:boolean;approvals:boolean;resume:boolean;usage:boolean;
   compatibility:'verified'|'unverified'|'incompatible';
 }
 export const cliCapabilities:RuntimeCapabilities={steer:false,queue:false,questions:false,approvals:false,resume:false,usage:true,compatibility:'verified'};
+/**
+ * ACP 接入的真实能力：只声明探针实测过的项。
+ * steer 没有并发语义、questions 未接入（问题走终端），resume 依赖对端 loadSession，
+ * 因此为 false；approvals/usage/queue 已实测。兼容性是 unverified，真实账号验收另行进行。
+ */
+export const acpCapabilities:RuntimeCapabilities={steer:false,queue:true,questions:false,approvals:true,resume:false,usage:true,compatibility:'unverified'};
 export interface RuntimeInput {
   command:Command;args:string[];cwd:string;env:NodeJS.ProcessEnv;
   runtime:string;format:'plain'|'jsonl';prompt:string;runId:string;
   fullAccess?:boolean;model?:string;resumeSessionId?:string;configArgs?:string[];
+  acpProbe?:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>void;
 }
 export type RuntimeTransportEvent=
   |{kind:'native';item:Record<string,any>}

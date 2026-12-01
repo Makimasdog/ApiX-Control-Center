@@ -41,7 +41,7 @@ import {conversationModel,saveConversationModel} from '../../control-plane.mjs';
 // Agent 供应商管理
 import {listAgentProviders,saveAgentProvider,bindAgentProvider,removeAgentProvider,adoptAgentProvider,envProviderCandidates,importEnvProviders} from '../../control-plane.mjs';
 // 员工运行时检测
-import {runRuntime,runRuntimeEvents,saveEmployeeRuntime,sendRunMessage,runInteractions,answerRunInteraction,inspectEmployeeRuntime} from '../../control-plane.mjs';
+import {runRuntime,runRuntimeEvents,saveEmployeeRuntime,sendRunMessage,runInteractions,answerRunInteraction,inspectEmployeeRuntime,saveAcpProvider,deleteAcpProvider} from '../../control-plane.mjs';
 // MCP 服务器管理
 import {mcpServers,saveMcpServer,discoverMcpTools} from '../../control-plane.mjs';
 // 助手输出与日志
@@ -280,6 +280,9 @@ export const apiRoutes=[
   // 运行时扫描与适配器注册
   post(/^\/api\/runtimes\/scan$/,()=>scanRuntimes()),
   post(/^\/api\/adapters$/,({body})=>registerRuntimeAdapter(body)),
+  // ACP 代理登记：command/args/env 绑定到员工，env 拒绝携带凭据
+  post(/^\/api\/employees\/([^/]+)\/acp-provider$/,({m,body})=>saveAcpProvider(m[1],body),configLimit),
+  post(/^\/api\/employees\/([^/]+)\/acp-provider\/remove$/,({m})=>deleteAcpProvider(m[1])),
   // 员工运行时信息检测
   post(/^\/api\/employees\/([^/]+)\/runtime-info$/,async({m})=>inspectEmployeeRuntime(m[1])),
   // MCP 服务器保存与工具发现
