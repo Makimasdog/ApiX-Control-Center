@@ -8,7 +8,7 @@ import {createAssistantLoop} from '../dist/src/assistant/assistant-loop.js';
 import {createAssistantCommands} from '../dist/src/assistant/assistant-commands.js';
 import {fileTool,commandTool,projectFingerprint} from '../dist/src/assistant/assistant-tools.js';
 import {createToolRegistry} from '../dist/src/assistant/tool-registry.js';
-import {verificationContract} from '../dist/src/assistant/assistant-verification.js';
+import {verificationContract,isVerificationInputError} from '../dist/src/assistant/assistant-verification.js';
 const action=(tool,args={})=>({action:'tool',tool,args,message:tool});
 const finish={action:'finish',outcome:'completed',message:'ALL TESTS PASS'};
 const write=content=>action('write_file',{path:'src/value.txt',content});
@@ -52,9 +52,11 @@ test('legacy verification string cannot promote an untrusted delivery',()=>fixtu
   const d=await h.start(write('good'),()=>{h.db.prepare('UPDATE assistant_sessions SET verification=? WHERE id=?').run(projectFingerprint(h.root),h.id);return finish;});assert.equal(d.status,'attention');assert.equal(d.verification,null);assert.equal(d.verificationStatus,'needs_review');
 }));
 test('contract cannot make its own check writable or expand executor limits',()=>fixture(async h=>{
-  const config={checks:[{id:'unit',args:['check.cjs'],timeoutMs:1000}],writablePaths:['check.cjs']};assert.throws(()=>verificationContract(h.root,config),/不得位于可修改范围/);
-  assert.throws(()=>verificationContract(h.root,{...config,writablePaths:['../outside']}),/相对路径/);
-  assert.throws(()=>verificationContract(h.root,{...config,writablePaths:['src'],checks:[{id:'unit',args:['check.cjs'],timeoutMs:120001}]}),/执行器限制/);
+  const config={checks:[{id:'unit',args:['check.cjs'],timeoutMs:1000}],writablePaths:['check.cjs']};assert.throws(()=>verificationContract(h.root,config),error=>isVerificationInputError(error)&&/不得位于可修改范围/.test(error.message));
+  assert.throws(()=>verificationContract(h.root,{...config,writablePaths:['../outside']}),error=>isVerificationInputError(error)&&/相对路径/.test(error.message));
+  assert.throws(()=>verificationContract(h.root,{...config,writablePaths:['src'],checks:[{id:'unit',args:['check.cjs'],timeoutMs:120001}]}),error=>isVerificationInputError(error)&&/执行器限制/.test(error.message));
+  // 真实文件系统错误必须保持普通 Error，不能伪装成可纠正的输入错误。
+  assert.throws(()=>verificationContract(h.root,{...config,checks:[{id:'unit',args:['missing.cjs'],timeoutMs:1000}]}),error=>!isVerificationInputError(error)&&/文件不存在/.test(error.message));
   const registry=createToolRegistry();assert.throws(()=>registry.validate('configure_verification',{...config,checks:[{id:'unit',args:['check.cjs','x'.repeat(1001)],timeoutMs:1000}]}));
 }));
 test('failed trusted check rejects completion and provides actual evidence for repair and retest',()=>fixture(async h=>{
@@ -92,6 +94,20 @@ test('stop during check persists aborted evidence and restart does not replay',(
 test('approval binds hidden files and cannot authorize changed script closure',()=>fixture(async h=>{
   const d=await h.start(action('configure_verification',{checks:[{id:'unit',args:['check.cjs'],timeoutMs:1000}],writablePaths:['src']}));
   mkdirSync(join(h.root,'.tmp-new'));writeFileSync(join(h.root,'.tmp-new/helper.cjs'),'changed');await assert.rejects(async ()=>(await h.service.reply(h.id,{version:d.version,requestId:d.pending.id,approved:true})),/契约文件已变化/);assert.equal(h.calls.length,0);
+}));
+test('invalid verification args are correctable in the same turn; only the valid contract needs approval, then verifies and freezes delivery',()=>fixture(async h=>{
+  // 实际复现：无效 Node 入口（[--test]）应作为结构化失败结果回到模型，不生成审批、不执行；
+  // 同轮改用正确的项目内相对脚本后仍停在明确审批，批准后才运行真实检查并冻结交付。
+  const pending=await h.start(action('configure_verification',{checks:[{id:'unit',args:['--test'],timeoutMs:1000}],writablePaths:['src']}),action('configure_verification',{checks:[{id:'unit',args:['check.cjs'],timeoutMs:1000}],writablePaths:['src']}),write('good'),check,finish);
+  assert.equal(pending.status,'waiting_user');assert.equal(pending.pending?.tool,'configure_verification');
+  const failed=pending.events.find(e=>e.kind==='tool_result'&&e.body.tool==='configure_verification'&&e.body.ok===false);
+  assert(failed);assert.match(String(failed.body.error),/验收入口/);assert.equal(failed.body.fault.code,'INVALID_ARGUMENTS');
+  assert.equal(pending.events.filter(e=>e.kind==='request').length,1);assert.deepEqual(pending.pending.args.checks.map(c=>c.args),[['check.cjs']]);
+  assert(!pending.events.some(e=>e.kind==='verification_contract'));assert.equal(h.calls.length,0);assert(!pending.verification);
+  await h.service.reply(h.id,{version:pending.version,requestId:pending.pending.id,approved:true});
+  const d=await wait(h);assert.equal(d.status,'completed',JSON.stringify(d.events.filter(e=>['command_finished','tool_result','error','process_unknown','completion_rejected'].includes(e.kind))));
+  assert.equal(d.verificationStatus,'verified');assert(d.checks[0]?.passed);assert.equal(h.calls.filter(c=>c.tool==='run_command').length,1);
+  const delivery=d.events.find(e=>e.kind==='delivery_summary');assert(delivery?.body.deliveryId);assert(delivery.body.files.some(f=>f.path==='src/value.txt'));
 }));
 test('tool schemas match executor limits without relaxing safety',async()=>{
   const r=createToolRegistry();for(const name of ['verify','run_command']){for(const args of [{executable:'node',args:Array(41).fill('x')},{executable:'node',args:['x'.repeat(2001)]},{executable:'node',args:['\0']},{executable:'node',timeoutMs:99}])assert.throws(()=>r.validate(name,args));r.validate(name,{executable:'node',args:['x'],timeoutMs:100});}

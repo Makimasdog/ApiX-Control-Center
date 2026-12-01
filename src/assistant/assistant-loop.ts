@@ -32,7 +32,7 @@ import {createToolRegistry,builtinTools,type ToolDefinition} from './tool-regist
 import {createContextOutputs,compactPrefix,estimateTokens,contextWindow,contextBreakdown,trimHistory} from './assistant-context.js';
 import {createProjectMemory,sensitiveMemory,type ProjectMemory} from './project-memory.js';
 import {historyColumns} from './chat-history.js';
-import {verificationContract,contractCurrent,verificationFingerprint,type VerificationContract} from './assistant-verification.js';
+import {verificationContract,contractCurrent,verificationFingerprint,isVerificationInputError,type VerificationContract} from './assistant-verification.js';
 import {CommandSafetyError} from './assistant-commands.js';
 import {commandCapabilities} from '../execution/command-capabilities.js';
 import {hostResultSummary,hostResultSucceeded} from './assistant-result.js';
@@ -411,7 +411,11 @@ export function createAssistantLoop(deps:Dependencies){
         const existing=deps.reuseAgentSetup?.(s.project_id,args);
         if(existing){event(id,'tool','tool_result',{tool,ok:true,result:existing,reused:true});return true;}
       }
-      const verificationDraft=tool==='configure_verification'&&deps.projectRoot?await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),args]):undefined;
+      // 只有参数形状错误可以回到模型纠正（跨 worker 用 code 识别）；worker/IO、扫描上限、授权变化仍按原路径中止。
+      // 转成既有 ToolError 后由 execute 统一返回 tool_result、记录 progress 与 audit。
+      let verificationDraft:VerificationContract|undefined;
+      try{verificationDraft=tool==='configure_verification'&&deps.projectRoot?await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),args]):undefined;}
+      catch(error){if(!isVerificationInputError(error))throw error;throw new ToolError('INVALID_ARGUMENTS',safeError(error));}
       if(verificationDraft&&policy.mode==='full_access'&&!knowledge?.hasReference(id)&&verificationDraft.version===contract(s)?.version){
         assertSession(s);if(deps.policy(s.project_id).version!==policy.version)throw new Error('扫描期间项目权限已变化');
         event(id,'tool','tool_result',{tool,ok:true,result:verificationDraft,reused:true});

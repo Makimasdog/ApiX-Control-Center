@@ -27,6 +27,16 @@ import {npmProfile,sourceManifest,type NpmProfile} from '../validation/node-proj
  */
 export interface VerificationContract {version:string;source:'user_approved';authorized:true;checks:CheckCommand[];writablePaths:string[];protectedFingerprint:string;runtime:{executable:string;nodeVersion:string};npm?:NpmProfile}
 /**
+ * VerificationInputError - 验收参数形状错误（检查入口/可修改范围等）
+ * 设计意图：这类错误来自模型给的参数而不是项目或进程状态，审批前应作为可纠正的 tool_result 返回；
+ * worker/IO、扫描上限、授权变化等真实错误不带此标记，仍按原路径中止。
+ * 错误跨 worker 传递后 instanceof 失效，因此调用方用 isVerificationInputError 按 code 判断。
+ */
+export class VerificationInputError extends Error {readonly code='VERIFICATION_INPUT_INVALID';}
+export function isVerificationInputError(error:unknown){return typeof error==='object'&&error!==null&&(error as {code?:unknown}).code==='VERIFICATION_INPUT_INVALID';}
+/** parseChecks - 校验模型给出的检查命令列表；失败统一标记为可纠正输入 */
+function parseChecks(input:unknown){try{return parseAutonomyPolicy({...autonomyDefaults,enabled:true,checks:input},1).checks;}catch(error){throw new VerificationInputError(error instanceof Error?error.message:String(error));}}
+/**
  * verificationContract - 创建验收契约
  * @param root - 项目根目录
  * @param input - 用户提交的验收配置（检查命令/npm 配置/可修改范围）
@@ -35,13 +45,15 @@ export interface VerificationContract {version:string;source:'user_approved';aut
  */
 export function verificationContract(root:string,input:Record<string,unknown>):VerificationContract {
   const npm=input.npm?npmProfile(root,input.npm as Record<string,unknown>):undefined;
-  const checks=npm?npm.scripts.map(s=>({id:s.id,args:[s.id],timeoutMs:120000})):parseAutonomyPolicy({...autonomyDefaults,enabled:true,checks:input.checks},1).checks;
-  if(checks.some(c=>c.timeoutMs>120000||c.args.length>40||c.args.some(a=>a.length>2000)))throw new Error('检查参数超出命令执行器限制');
-  if(!Array.isArray(input.writablePaths)||!input.writablePaths.length||input.writablePaths.length>40)throw new Error('必须明确批准 1–40 个可修改文件或目录');
+  const checks=npm?npm.scripts.map(s=>({id:s.id,args:[s.id],timeoutMs:120000})):parseChecks(input.checks);
+  if(checks.some(c=>c.timeoutMs>120000||c.args.length>40||c.args.some(a=>a.length>2000)))throw new VerificationInputError('检查参数超出命令执行器限制');
+  if(!Array.isArray(input.writablePaths)||!input.writablePaths.length||input.writablePaths.length>40)throw new VerificationInputError('必须明确批准 1–40 个可修改文件或目录');
   function canonical(path:string){const target=projectPath(root,path,true);let parent=target;while(!existsSync(parent))parent=dirname(parent);return relative(realpathSync.native(root),resolve(realpathSync.native(parent),relative(parent,target))).replaceAll('\\','/');}
-  const writablePaths=input.writablePaths.map(p=>{if(typeof p!=='string'||!p||p.length>1000||p.includes('\\')||p.split('/').some(s=>!s||s==='.'||s==='..'))throw new Error('可修改范围必须为项目相对路径');return canonical(p);});
+  const writablePaths=input.writablePaths.map(p=>{if(typeof p!=='string'||!p||p.length>1000||p.includes('\\')||p.split('/').some(s=>!s||s==='.'||s==='..'))throw new VerificationInputError('可修改范围必须为项目相对路径');return canonical(p);});
   const key=(p:string)=>process.platform==='win32'?p.toLowerCase():p;
-  for(const path of npm?['package.json','package-lock.json','vendor','test','tests','scripts',...npm.trustedPaths,...npm.artifacts]:checks.map(c=>c.args[0]!)){if(!npm)projectPath(root,path);const script=key(canonical(path));if(writablePaths.some(p=>script===key(p)||script.startsWith(key(p)+'/')||npm&&key(p).startsWith(script+'/')))throw new Error('验收脚本、配置、依赖及产物不得位于可修改范围');}
+  for(const path of npm?['package.json','package-lock.json','vendor','test','tests','scripts',...npm.trustedPaths,...npm.artifacts]:checks.map(c=>c.args[0]!)){if(!npm)projectPath(root,path);const script=key(canonical(path));if(writablePaths.some(p=>script===key(p)||script.startsWith(key(p)+'/')||npm&&key(p).startsWith(script+'/')))throw new VerificationInputError('验收脚本、配置、依赖及产物不得位于可修改范围');}
+  // 上面的 canonical/projectPath 会真实访问文件系统；EACCES、I/O 与项目根缺失保持普通 Error，不伪装成输入错误。
+  // 指纹扫描超限等宿主能力问题同理，按原路径中止。
   // Freeze helpers/configuration/dependencies too, including normally hidden command output paths.
   // Fail closed at the existing scan limits rather than silently trusting an incomplete script closure.
   const body={source:'user_approved' as const,authorized:true as const,checks,writablePaths,protectedFingerprint:npm?sourceManifest(root,npm.artifacts,writablePaths).hash:projectFingerprint(root,writablePaths,true),runtime:{executable:process.execPath,nodeVersion:process.version},...(npm?{npm}:{})};
