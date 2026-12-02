@@ -6497,7 +6497,7 @@
     },
     "decision_gates_active": {
       "table": "decision_gates",
-      "sql": "CREATE UNIQUE INDEX decision_gates_active ON decision_gates(project_id,gate_key)WHERE state IN('open','answering')"
+      "sql": "CREATE UNIQUE INDEX decision_gates_active ON decision_gates(project_id,gate_key)WHERE state='open'"
     },
     "decision_gates_project": {
       "table": "decision_gates",

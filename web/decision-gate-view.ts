@@ -17,7 +17,7 @@ export interface DecisionGate {
 
 export interface DecisionGateList {
   attentionCount: number; total: number; visible: DecisionGate[]; hidden: DecisionGate[]; folds: number;
-  muted?: boolean; policy: {tell: string; foldCap: number};
+  muted?: boolean; confirmCount?: number; policy: {tell: string; foldCap: number};
 }
 
 export const KIND_LABEL: Record<string, string> = {
@@ -43,19 +43,24 @@ export function timeAgo(value: string, now = Date.now()): string {
 }
 
 function gateRow(gate: DecisionGate, now: number): string {
+  const answered = gate.state === 'answered';
   const options = gate.options.map(option => html`<button type="button" class="outline-button" data-gate-answer="${gate.id}" data-gate-value="${option}">${option}${option === gate.recommend ? ' · 推荐' : ''}</button>`).join('');
+  const status = answered ? `已回答：${gate.answer ?? ''} · 等你确认` : `已提醒 ${gate.attempts} 次${gate.givenUp ? ' · 已停止提醒' : ''}`;
+  // 已回答的门只留「已处理」，避免重复回答
+  const actions = answered
+    ? html`<button type="button" class="text-action" data-gate-resolve="${gate.id}">确认并收起</button>`
+    : options + html`<form class="decision-gate-free" data-gate-free="${gate.id}">
+        <input name="answer" aria-label="自由回答" placeholder="或输入你的决定" maxlength="500" required>
+        <button type="submit" class="primary-button">回答</button>
+      </form>
+      <button type="button" class="text-action" data-gate-resolve="${gate.id}">已处理</button>`;
   return html`<article class="decision-gate" data-gate="${gate.id}">
     <div class="decision-gate-main">
       <span class="decision-gate-kind kind-${gate.kind}">${KIND_LABEL[gate.kind] ?? gate.kind}</span>
       <strong>${gate.title}</strong>
-      <small>${gate.source} · ${timeAgo(gate.createdAt, now)} · 已提醒 ${gate.attempts} 次${gate.givenUp ? ' · 已停止提醒' : ''}</small>
+      <small>${gate.source} · ${timeAgo(gate.createdAt, now)} · ${status}</small>
     </div>
-    <div class="decision-gate-actions">` + options + html`<form class="decision-gate-free" data-gate-free="${gate.id}">
-        <input name="answer" aria-label="自由回答" placeholder="或输入你的决定" maxlength="500" required>
-        <button type="submit" class="primary-button">回答</button>
-      </form>
-      <button type="button" class="text-action" data-gate-resolve="${gate.id}">已处理</button>
-    </div>
+    <div class="decision-gate-actions">` + actions + html`</div>
   </article>`;
 }
 

@@ -42,7 +42,8 @@ test('决策门 HTTP：开卡、计数、幂等回答、静默策略与关闭', 
     const muted = await h.request(base);
     assert.equal(muted.attentionCount, 0);
     assert.equal(muted.muted, true);
-    assert.equal(muted.total, 1);
+    // 默认窗口含已回答的门：approval（answered）+ 静默问题（open）
+    assert.equal(muted.total, 2);
 
     // 恢复策略后重新可见，并用关闭接口结单
     await h.request(`/api/projects/${h.projectId}/decision-gate-policy`, {tell:'needed', version:policy.version + 1});

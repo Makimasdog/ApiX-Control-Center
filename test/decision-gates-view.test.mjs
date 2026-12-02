@@ -50,3 +50,10 @@ test('timeAgo 在边界上给出可读时间', () => {
   assert.equal(timeAgo('2026-12-02T09:00:00.000Z', now), '3 小时前');
   assert.equal(timeAgo('2026-11-30T12:00:00.000Z', now), '2 天前');
 });
+
+test('已回答的门显示答案与确认按钮，不再渲染回答表单', () => {
+  const html = decisionGatesView(view({visible: [gate({state: 'answered', answer: 'allow', answeredBy: 'person'})]}));
+  assert.match(html, /已回答：allow/);
+  assert.doesNotMatch(html, /data-gate-free/);
+  assert.match(html, /确认并收起/);
+});

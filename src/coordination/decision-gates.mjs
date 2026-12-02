@@ -4,14 +4,15 @@ import {ensureModuleSchema} from '../../dist/src/infrastructure/schema.js';
  *
  * 所属层级：协调层 - 工作流与恢复
  * 核心功能：
- *   1. open() - 开一张决策门；同一 (project, gateKey) 活跃期只允许一条
+ *   1. open() - 开一张决策门；同一 (project, gateKey) 未关闭期间只允许一条
  *   2. answer() - 回答（CAS + 只认第一次），写入 answered_by 来源
  *   3. resolve()/expire() - 人工关闭与过期回收
- *   4. claimDue() - 退避重发：按 0/1/3/7/15/25/35/45/55 分钟投递，57 分钟后放弃
- *   5. noteFailure() - 连续失败计数：第 3 次开卡，第 10 次关闭并标记取消
- *   6. list() - 待办投影：审批类置顶且永不折叠，其余折叠上限 5
+ *   4. claimDue() - 退避重发：按 0/1/3/7/15/25/35/45/55 分钟投递，超窗放弃；
+ *      补投时至少间隔 1 分钟，避免停机恢复后同分钟连投
+ *   5. noteFailure() - 连续失败计数：第 3 次开卡，第 10 次关单并另开终局卡
+ *   6. list() - 待办投影：审批类置顶且永不折叠，其余折叠上限 5；按策略决定是否静默
  * 依赖关系：
- *   - 被 control-plane.mjs 装配，定时 sweep() 驱动过期与失联检测
+ *   - 被 control-plane.mjs 装配，定时 claimDue()/tick() 驱动
  *   - 依赖 schema.ts 的 coordination-decision-gates 块
  *   - 依赖注入的 record（事件账本）与 onAnswer（回答后恢复挂起任务）
  *
@@ -24,6 +25,8 @@ const MAX_ATTEMPTS = 10;
 /** 重发分钟表；窗口过后放弃投递，但门仍保持 open，等人工处理 */
 const RESEND_AT_MINUTES = [0, 1, 3, 7, 15, 25, 35, 45, 55];
 const RESEND_WINDOW_MS = 57 * 60_000;
+/** 补投下限：同一张门两次投递之间至少隔 1 分钟 */
+const MIN_RESEND_GAP_MS = 60_000;
 /** 租约与离线阈值：运行中 5 分钟无活动算存疑，10 分钟无连接算离线 */
 const LEASE_MS = 5 * 60_000;
 const OFFLINE_MS = 10 * 60_000;
@@ -37,6 +40,20 @@ const DEFAULT_POLICY = {tell: 'needed', foldCap: FOLD_CAP, expiresMs: 24 * 60 * 
 const iso = value => (value instanceof Date ? value.toISOString() : String(value));
 const ms = value => Date.parse(value);
 const clamp = (value, min, max, fallback) => (Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : fallback);
+const AFFIRMATIVE = /^(allow|approve|approved|yes|ok|agree|同意|允许|批准|可以)$/iu;
+const NEGATIVE = /^(deny|denied|reject|rejected|no|cancel|拒绝|不允许|取消|否)$/iu;
+
+/**
+ * 把人类回答映射成审批结论
+ * 认不出的自由文本一律不下结论（返回 null），由调用方保留待办，避免把「再看看」当成拒绝
+ */
+export function gateAnswerAllows(answer) {
+  const text = String(answer ?? '').trim();
+  if (!text) return null;
+  if (AFFIRMATIVE.test(text)) return true;
+  if (NEGATIVE.test(text)) return false;
+  return null;
+}
 
 export function createDecisionGates({db, row, rows, now, record = () => {}, onAnswer = () => {}, notify = () => {}}) {
   ensureModuleSchema(db, 'coordination-decision-gates');
@@ -56,7 +73,7 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
 
   /**
    * 保存打扰策略（乐观锁）
-   * tell 决定该项目的门是否进入待办投影：always=全部、needed=需要人拍板、never=静默记录
+   * tell：always=连已回答未确认的也摆出来；needed=只摆需要人拍板的；never=只记录不打扰
    */
   function savePolicy(projectId, input = {}) {
     if (!row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('项目不存在');
@@ -74,7 +91,7 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     return next;
   }
 
-  // ── 开门与回答 ────────────────────────────────────────────────────────
+  // ── 视图 ──────────────────────────────────────────────────────────────
   const view = gate => gate && {
     id: gate.id,
     projectId: gate.project_id,
@@ -92,6 +109,7 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     answeredBy: gate.answered_by,
     answerNote: gate.answer_note,
     givenUp: gate.next_notify_at === null && gate.state === 'open',
+    nextNotifyAt: gate.next_notify_at,
     expiresAt: gate.expires_at,
     version: gate.version,
     createdAt: gate.created_at,
@@ -99,15 +117,21 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     decidedAt: gate.decided_at,
   };
 
+  const sortGates = gates => [...gates].sort((left, right) => {
+    const approval = Number(right.kind === 'approval') - Number(left.kind === 'approval');
+    return approval !== 0 ? approval : ms(left.created_at) - ms(right.created_at);
+  });
+
   function activeByKey(projectId, gateKey) {
-    return row("SELECT * FROM decision_gates WHERE project_id=? AND gate_key=? AND state IN ('open','answering')", projectId, gateKey);
+    return row("SELECT * FROM decision_gates WHERE project_id=? AND gate_key=? AND state='open'", projectId, gateKey);
   }
 
+  // ── 开门与回答 ────────────────────────────────────────────────────────
   /**
    * 开一张决策门
    * @param {object} input - {projectId,key,kind,source,title,body,options,recommend,taskId,runId,expiresAt}
    * @returns {{gate:object|null,created:boolean,suppressed?:string}}
-   * 同一 key 活跃期只开一次：重复调用返回已存在的那张，不刷新正文也不重置退避
+   * 同一 key 未关闭期间只开一次：重复调用返回已存在的那张，不刷新正文也不重置退避
    */
   function open(input) {
     const projectId = String(input.projectId ?? '');
@@ -122,7 +146,6 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     const at = now();
     const id = `gate_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
     const expiresAt = input.expiresAt ? iso(input.expiresAt) : new Date(ms(at) + settings.expiresMs).toISOString();
-    // tell=never 时只留审计记录，不进入待办投影（仍可被 manual list 查到）
     // notify_attempts=0 表示首次提醒尚未投递，next_notify_at 立即到期
     db.prepare(`INSERT INTO decision_gates(id,project_id,gate_key,kind,source,title,body,options,recommend,task_id,run_id,state,attempts,notify_attempts,next_notify_at,expires_at,version,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,'open',1,0,?,?,1,?,?)`).run(
@@ -145,13 +168,13 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   function answer(id, input = {}) {
     const current = row('SELECT * FROM decision_gates WHERE id=?', id);
     if (!current) return {changed: false, gate: null, reason: 'missing'};
-    if (!['open', 'answering'].includes(current.state)) return {changed: false, gate: view(current), reason: 'already-decided'};
+    if (current.state !== 'open') return {changed: false, gate: view(current), reason: 'already-decided'};
     if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) return {changed: false, gate: view(current), reason: 'stale'};
     const answeredBy = ANSWERERS.includes(String(input.answeredBy)) ? String(input.answeredBy) : 'unknown';
     const decision = input.decision === null || input.decision === undefined ? '' : String(input.decision).trim().slice(0, 2000);
     if (!decision) return {changed: false, gate: view(current), reason: 'empty-answer'};
     const at = now();
-    const changed = db.prepare("UPDATE decision_gates SET state='answered',answer=?,answered_by=?,answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state IN ('open','answering') AND version=?")
+    const changed = db.prepare("UPDATE decision_gates SET state='answered',answer=?,answered_by=?,answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state='open' AND version=?")
       .run(decision, answeredBy, input.note ? String(input.note).slice(0, 4000) : null, at, at, id, current.version);
     if (!changed.changes) return {changed: false, gate: view(row('SELECT * FROM decision_gates WHERE id=?', id)), reason: 'raced'};
     const gate = view(row('SELECT * FROM decision_gates WHERE id=?', id));
@@ -169,9 +192,9 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   function resolve(id, input = {}) {
     const current = row('SELECT * FROM decision_gates WHERE id=?', id);
     if (!current) return {changed: false, gate: null, reason: 'missing'};
-    if (!['open', 'answering'].includes(current.state)) return {changed: false, gate: view(current), reason: 'already-decided'};
+    if (current.state !== 'open') return {changed: false, gate: view(current), reason: 'already-decided'};
     const at = now();
-    const changed = db.prepare("UPDATE decision_gates SET state='closed',answered_by=?,answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state IN ('open','answering') AND version=?")
+    const changed = db.prepare("UPDATE decision_gates SET state='closed',answered_by=?,answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state='open' AND version=?")
       .run(ANSWERERS.includes(String(input.answeredBy)) ? String(input.answeredBy) : 'person', input.note ? String(input.note).slice(0, 4000) : null, at, at, id, input.expectedVersion ?? current.version);
     if (!changed.changes) return {changed: false, gate: view(row('SELECT * FROM decision_gates WHERE id=?', id)), reason: 'raced'};
     const gate = view(row('SELECT * FROM decision_gates WHERE id=?', id));
@@ -182,22 +205,30 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   // ── 投递与过期 ────────────────────────────────────────────────────────
   /**
    * 取一条到期需要投递的门，并推进退避
-   * 57 分钟窗口外不再投递（next_notify_at 置空），门保持 open 等人工查看
+   * - tell=never 的项目不投递（只留审计记录）
+   * - 下一次提醒取分钟表的下一格；越界或超出 57 分钟窗口就放弃
+   * - 补投下限 1 分钟：停机很久后恢复，不会在同一分钟内连投
    */
   function claimDue(limit = 20) {
     const at = now();
-    const due = rows("SELECT * FROM decision_gates WHERE state='open' AND next_notify_at IS NOT NULL AND next_notify_at<=? ORDER BY next_notify_at LIMIT ?", at, limit);
+    const due = rows("SELECT g.*,COALESCE(pol.body,'') AS policy_body FROM decision_gates g LEFT JOIN decision_gate_policies pol ON pol.project_id=g.project_id WHERE g.state='open' AND g.next_notify_at IS NOT NULL AND g.next_notify_at<=? ORDER BY g.next_notify_at LIMIT ?", at, limit);
     const out = [];
     for (const gate of due) {
+      let tell = 'needed';
+      try { tell = JSON.parse(gate.policy_body)?.tell ?? 'needed'; } catch { /* 策略损坏按默认处理 */ }
+      if (tell === 'never') {
+        db.prepare('UPDATE decision_gates SET next_notify_at=NULL,updated_at=? WHERE id=?').run(at, gate.id);
+        continue;
+      }
       const sent = gate.notify_attempts; // 已投递次数；本次对应 RESEND_AT_MINUTES[sent]
       if (sent >= RESEND_AT_MINUTES.length) {
         db.prepare('UPDATE decision_gates SET next_notify_at=NULL,updated_at=? WHERE id=?').run(at, gate.id);
         continue;
       }
-      // 下一次提醒取分钟表的下一格；越界或超出 57 分钟窗口就放弃投递
       const nextMinutes = RESEND_AT_MINUTES[sent + 1];
       const beyondWindow = nextMinutes === undefined || nextMinutes * 60_000 > RESEND_WINDOW_MS;
-      const nextAt = beyondWindow ? null : new Date(ms(gate.created_at) + nextMinutes * 60_000).toISOString();
+      // 错过计划时刻时按「现在 + 1 分钟」补投，避免同一分钟内重复投递
+      const nextAt = beyondWindow ? null : new Date(Math.max(ms(gate.created_at) + nextMinutes * 60_000, ms(at) + MIN_RESEND_GAP_MS)).toISOString();
       db.prepare('UPDATE decision_gates SET notify_attempts=notify_attempts+1,next_notify_at=?,updated_at=? WHERE id=?')
         .run(nextAt, at, gate.id);
       const fresh = view(row('SELECT * FROM decision_gates WHERE id=?', gate.id));
@@ -212,12 +243,12 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     return out;
   }
 
-  /** 过期回收：expires_at 已过的 open/answering → expired */
+  /** 过期回收：expires_at 已过的 open → expired */
   function expire() {
     const at = now();
-    const due = rows("SELECT * FROM decision_gates WHERE state IN ('open','answering') AND expires_at IS NOT NULL AND expires_at<=?", at);
+    const due = rows("SELECT * FROM decision_gates WHERE state='open' AND expires_at IS NOT NULL AND expires_at<=?", at);
     for (const gate of due) {
-      const changed = db.prepare("UPDATE decision_gates SET state='expired',version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state IN ('open','answering')").run(at, gate.id);
+      const changed = db.prepare("UPDATE decision_gates SET state='expired',version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state='open'").run(at, gate.id);
       if (changed.changes) record(gate.project_id, gate.task_id, 'decision.gate.expired', {id: gate.id, kind: gate.kind});
     }
     return due.length;
@@ -226,39 +257,35 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   /**
    * 失联检测：运行中的 run 超过租约/离线阈值各开一张门
    * 有 agent_health 记录时用 last_activity_at，否则退回 runs.started_at
+   * key 带静默窗口编号：人关掉一张后，同一窗口不会 15 秒后又弹一张
    */
   function sweepStalls() {
     const at = now();
-    const running = rows("SELECT r.id,r.task_id,r.started_at,t.project_id,t.status AS task_status FROM runs r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id WHERE r.status='running'");
+    const running = rows("SELECT r.id,r.task_id,r.started_at,t.project_id FROM runs r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=t.project_id WHERE r.status='running'");
     let opened = 0;
     for (const run of running) {
       const health = row('SELECT last_activity_at,state FROM agent_health WHERE run_id=?', run.id);
       const lastSeen = ms(health?.last_activity_at ?? run.started_at);
       const silent = ms(at) - lastSeen;
-      if (silent >= OFFLINE_MS) {
+      const attempt = (kind, threshold) => {
+        const bucket = Math.floor(silent / threshold);
         const gate = open({
-          projectId: run.project_id, key: `stall:${run.id}`, kind: 'stalled', source: 'agent-health',
+          projectId: run.project_id, key: `${kind}:${run.id}:${bucket}`, kind: 'stalled', source: 'agent-health',
           title: `运行 ${run.id.slice(0, 12)} 已 ${Math.round(silent / 60_000)} 分钟无响应`,
-          body: {runId: run.id, taskId: run.task_id, silentMs: silent, thresholdMs: OFFLINE_MS},
+          body: {runId: run.id, taskId: run.task_id, silentMs: silent, thresholdMs: threshold},
           taskId: run.task_id, runId: run.id,
         });
         if (gate.created) opened += 1;
-      } else if (silent >= LEASE_MS && health?.state === 'suspected') {
-        const gate = open({
-          projectId: run.project_id, key: `lease:${run.id}`, kind: 'stalled', source: 'agent-health',
-          title: `运行 ${run.id.slice(0, 12)} 租约超时，正在探测`,
-          body: {runId: run.id, taskId: run.task_id, silentMs: silent, thresholdMs: LEASE_MS},
-          taskId: run.task_id, runId: run.id,
-        });
-        if (gate.created) opened += 1;
-      }
+      };
+      if (silent >= OFFLINE_MS) attempt('stall', OFFLINE_MS);
+      else if (silent >= LEASE_MS && health?.state === 'suspected') attempt('lease', LEASE_MS);
     }
     return opened;
   }
 
   // ── 失败计数 ──────────────────────────────────────────────────────────
   /**
-   * 记录一次失败；第 3 次开卡，第 10 次关单
+   * 记录一次失败；第 3 次开卡，第 10 次关掉前三张卡并另开终局卡
    * @returns {{attempts:number, asked:boolean, cancelled:boolean, gate:object|null}}
    */
   function noteFailure(input = {}) {
@@ -268,21 +295,26 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     const at = now();
     const current = row('SELECT attempts FROM decision_gate_failures WHERE task_id=?', taskId);
     const attempts = (current?.attempts ?? 0) + 1;
+    const error = String(input.error ?? '').slice(0, 2000);
     db.prepare('INSERT INTO decision_gate_failures(task_id,project_id,attempts,last_error,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET attempts=excluded.attempts,last_error=excluded.last_error,updated_at=excluded.updated_at')
-      .run(taskId, projectId, attempts, String(input.error ?? '').slice(0, 2000), at);
+      .run(taskId, projectId, attempts, error, at);
     if (attempts >= MAX_ATTEMPTS) {
-      const cancelled = open({
-        projectId, key: `failure:${taskId}`, kind: 'failure', source: String(input.source ?? 'scheduler'),
-        title: `任务连续失败 ${attempts} 次，已停止自动修复`, body: {taskId, attempts, lastError: String(input.error ?? '').slice(0, 500)},
+      // 终局：先关掉同一任务前面那张「第 3 次」的卡，再用独立 key 开终局卡，避免被去重吃掉
+      for (const stale of rows("SELECT id FROM decision_gates WHERE project_id=? AND gate_key=? AND state='open'", projectId, `failure:${taskId}`)) {
+        db.prepare("UPDATE decision_gates SET state='closed',answered_by='auto',answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state='open'").run('已被终局卡取代', at, at, stale.id);
+      }
+      const final = open({
+        projectId, key: `failure:${taskId}:final`, kind: 'failure', source: String(input.source ?? 'scheduler'),
+        title: `任务连续失败 ${attempts} 次，已停止自动重试`, body: {taskId, attempts, lastError: error.slice(0, 500), terminal: true},
         taskId, options: ['manually-retry', 'abandon'],
       });
       db.prepare('DELETE FROM decision_gate_failures WHERE task_id=?').run(taskId);
-      return {attempts, asked: true, cancelled: true, gate: cancelled.gate};
+      return {attempts, asked: true, cancelled: true, gate: final.gate};
     }
     if (attempts === FAIL_ASK_THRESHOLD) {
       const gate = open({
         projectId, key: `failure:${taskId}`, kind: 'failure', source: String(input.source ?? 'scheduler'),
-        title: `任务连续失败 ${attempts} 次，需要你决定怎么处理`, body: {taskId, attempts, lastError: String(input.error ?? '').slice(0, 500)},
+        title: `任务连续失败 ${attempts} 次，需要你决定怎么处理`, body: {taskId, attempts, lastError: error.slice(0, 500)},
         taskId, options: ['retry', 'change-approach', 'abandon'], recommend: 'change-approach',
       });
       return {attempts, asked: true, cancelled: false, gate: gate.gate};
@@ -298,30 +330,34 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   // ── 待办投影 ──────────────────────────────────────────────────────────
   /**
    * 待办投影
-   * 排序：审批类恒在最前（按创建时间升序），其余按创建时间升序
+   * 排序：审批类恒在最前，同类按创建时间升序
    * 折叠：审批类全部可见且不参与折叠；其余最多填充到 foldCap
+   * tell=always 时把已回答未确认的门也摆出来；never 时整块静默
    */
   function list(projectId, input = {}) {
     if (!row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('项目不存在');
     const settings = policy(projectId);
-    const states = input.includeClosed ? "('open','answering','answered','closed','expired')" : "('open','answering')";
+    const states = input.includeClosed ? "('open','answered','closed','expired')" : "('open','answered')";
     const gates = rows(`SELECT * FROM decision_gates WHERE project_id=? AND state IN ${states} ORDER BY created_at`, projectId).map(view);
     if (settings.tell === 'never') return {attentionCount: 0, total: gates.length, visible: [], hidden: [], folds: 0, policy: settings, muted: true};
-    const needAttention = gates.filter(gate => ['open', 'answering'].includes(gate.state));
-    const approvals = needAttention.filter(gate => gate.kind === 'approval');
+    const needAttention = gates.filter(gate => gate.state === 'open');
+    const approval = needAttention.filter(gate => gate.kind === 'approval');
     const others = needAttention.filter(gate => gate.kind !== 'approval');
+    // always：已回答但还没关闭的门也要让人看见，标成「待确认」
+    const confirm = settings.tell === 'always' ? gates.filter(gate => gate.state === 'answered') : [];
     const cap = clamp(input.foldCap, 1, 20, settings.foldCap);
-    const budget = Math.max(0, cap - approvals.length);
+    const budget = Math.max(0, cap - approval.length);
     const folded = others.slice(budget);
-    const visible = [...approvals, ...others.slice(0, budget)];
+    const visible = sortGates([...approval, ...others.slice(0, budget), ...confirm]);
     return {
       attentionCount: needAttention.length,
+      confirmCount: confirm.length,
       total: gates.length,
       visible,
-      hidden: folded,
+      hidden: sortGates(folded),
       folds: folded.length,
       policy: settings,
-      ...(input.includeClosed ? {closed: gates.filter(gate => !['open', 'answering'].includes(gate.state))} : {}),
+      ...(input.includeClosed ? {closed: gates.filter(gate => gate.state !== 'open')} : {}),
     };
   }
 
@@ -338,4 +374,4 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   return {open, answer, resolve, claimDue, expire, sweepStalls, noteFailure, clearFailures, list, details, policy, savePolicy, tick};
 }
 
-export const decisionGateConstants = {FAIL_ASK_THRESHOLD, MAX_ATTEMPTS, RESEND_AT_MINUTES, RESEND_WINDOW_MS, LEASE_MS, OFFLINE_MS, FOLD_CAP};
+export const decisionGateConstants = {FAIL_ASK_THRESHOLD, MAX_ATTEMPTS, RESEND_AT_MINUTES, RESEND_WINDOW_MS, MIN_RESEND_GAP_MS, LEASE_MS, OFFLINE_MS, FOLD_CAP};

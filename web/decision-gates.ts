@@ -54,7 +54,8 @@ function renderError(message: string) {
 }
 
 async function refresh(force = false) {
-  if (busy) return;
+  // 用户操作触发的刷新（force）要能穿过 busy：answer() 里正持有 busy
+  if (busy && !force) return;
   const next = await resolveProject();
   if (!next) { panel.hidden = true; return; }
   if (!force && next === projectId && !pageActive()) return;

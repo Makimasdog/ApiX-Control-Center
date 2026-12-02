@@ -43,7 +43,7 @@ import {createDelegations,DelegationError} from './dist/src/coordination/delegat
 import {apixMcpServers,acceptsMcp} from './dist/src/agents/mcp-delegation.js';
 import {listAcpSessions} from './dist/src/agents/acp-session-list.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
-import {createDecisionGates} from './src/coordination/decision-gates.mjs';
+import {createDecisionGates,gateAnswerAllows} from './src/coordination/decision-gates.mjs';
 import {createProjectMemory,sensitiveMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
 import {createConversationModels} from './dist/src/models/conversation-models.js';
@@ -593,10 +593,28 @@ const decisionGates=createDecisionGates({...store,
 function onDecisionGateAnswered(gate){
   changeBus.emit({projectId:gate.projectId,kind:'decision-gate',gateId:gate.id,state:gate.state});
   if(!gate.taskId)return;
-  const task=row('SELECT id,status FROM tasks WHERE id=?',gate.taskId);
+  const task=row('SELECT id,status,project_id FROM tasks WHERE id=?',gate.taskId);
   if(!task)return;
-  // 人工拍板后任务可能回到可调度；能否真正重启仍由权限、预算与租约决定，这里只触发重新评估
-  if(['blocked','needs_revision','failed','awaiting_approval'].includes(task.status))pumpTasks();
+  const audit=(kind,payload)=>{try{memory.append(task.project_id,task.id,kind,payload,'apix');}catch{/* 审计失败不回滚回答 */}};
+  // 审批类门：把回答映射成审批结论，走既有的 resolveApproval（权限断言、事务与启动都在那里）
+  if(gate.kind==='approval'){
+    const approval=row("SELECT id FROM approvals WHERE task_id=? AND status='pending' ORDER BY rowid LIMIT 1",gate.taskId);
+    const allowed=gateAnswerAllows(gate.answer);
+    if(approval&&allowed!==null){
+      void resolveApproval(approval.id,allowed).catch(error=>audit('decision.gate.apply_failed',{gateId:gate.id,error:String(error?.message??error).slice(0,500)}));
+      return;
+    }
+    // 结论认不出或没有待审审批：保留任务原状，交回人工，不盲目改状态
+    audit('decision.gate.needs_manual_apply',{gateId:gate.id,hasApproval:!!approval,answer:String(gate.answer??'').slice(0,200)});
+    return;
+  }
+  // 其它类型：阻塞中的任务放回队列（依赖已满足），失败/待修订保留人工处理，避免跳过恢复检查
+  if(task.status==='blocked'){
+    const changed=db.prepare("UPDATE tasks SET status='queued',updated_at=? WHERE id=? AND status='blocked'").run(now(),task.id);
+    if(changed.changes){audit('decision.gate.requeued',{gateId:gate.id});pumpTasks();}
+    return;
+  }
+  audit('decision.gate.needs_manual_apply',{gateId:gate.id,status:task.status,answer:String(gate.answer??'').slice(0,200)});
 }
 const workflowRecovery=createWorkflowRecovery({...store,fault:taskFault,permissions,scheduling,workflow:projectId=>coordinator.workflowSettings(projectId),retry:retryAutomatically,record:(...args)=>coordinator.recordTask(...args)});
 
@@ -668,6 +686,13 @@ function finalizeRun(runId, status, source, exitCode = null, evidence = null, op
     onTaskStatus: (taskId, id, next, from) => {
       const task = row("SELECT project_id,employee_id FROM tasks WHERE id=?", taskId);
       if (task) appendMessageEvent(task.project_id, null, "agent.status", task.employee_id ?? "system", { taskId, runId: id, status: next, source: from });
+      if (!task) return;
+      // 连续失败计数：第 3 次开决策门、第 10 次关单；成功则清零。计数失败不能影响收尾
+      try {
+        if (next === 'failed') {
+          decisionGates.noteFailure({taskId, projectId: task.project_id, source: `run:${from}`, error: row('SELECT result FROM tasks WHERE id=?', taskId)?.result ?? '运行失败'});
+        } else if (['completed', 'accepted'].includes(next)) decisionGates.clearFailures(taskId);
+      } catch { process.stderr.write('决策门失败计数更新失败，其余收尾继续。\n'); }
     },
     afterCommit: taskId => { scheduleDependents(taskId); pumpTasks(); },
   });

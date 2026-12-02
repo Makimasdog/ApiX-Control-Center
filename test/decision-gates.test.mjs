@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {createDecisionGates, decisionGateConstants} from '../src/coordination/decision-gates.mjs';
+import {createDecisionGates, decisionGateConstants, gateAnswerAllows} from '../src/coordination/decision-gates.mjs';
 
 /**
  * 夹具：内存库 + 可推进时钟 + 事件记录
@@ -125,12 +125,13 @@ test('失败计数：第 3 次才打扰，第 10 次关单并停止自动修复'
     assert.equal(third.asked, true);
     assert.equal(third.cancelled, false);
     assert.equal(gates.list('p').attentionCount, 1);
-    // 先关掉第 3 次的门，才能观测第 10 次的关单
-    gates.resolve(third.gate.id, {note: '已处理'});
     for (let attempt = 4; attempt < 10; attempt++) gates.noteFailure({taskId: 't', projectId: 'p', error: `e${attempt}`});
     const tenth = gates.noteFailure({taskId: 't', projectId: 'p', error: 'e10'});
     assert.equal(tenth.cancelled, true);
     assert.match(tenth.gate.title, /10 次/);
+    assert.notEqual(tenth.gate.id, third.gate.id, '终局卡不能被同 key 去重吃掉');
+    assert.equal(gates.details(third.gate.id).state, 'closed', '第 3 次的门由终局卡取代');
+    assert.equal(gates.details(tenth.gate.id).state, 'open');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM decision_gate_failures WHERE task_id=?').get('t').n, 0, '关单后计数清零');
     gates.clearFailures('t');
   });
@@ -175,4 +176,62 @@ test('过期回收与失联检测：租约超时开一张，离线再开一张�
     const stalls = [...view.visible, ...view.hidden].filter(item => item.kind === 'stalled');
     assert.equal(stalls.length, 2, '租约与离线各一张，key 不同');
   });
+});
+
+test('停机后恢复不连环投递：同一次 tick 只投一次，下一次至少隔 1 分钟', () => {
+  fixture(({gates, advance, notified, deps}) => {
+    const {gate} = gates.open({projectId: 'p', key: 'q:burst', kind: 'question', source: 'test', title: '补投'});
+    advance(40);
+    assert.equal(gates.claimDue().length, 1, '一轮只投一张');
+    assert.equal(notified.length, 1);
+    const detail = gates.details(gate.id);
+    assert.ok(Date.parse(detail.nextNotifyAt) >= Date.parse(deps.now()) + 59_000, '下一次不早于 1 分钟后');
+    assert.equal(gates.claimDue().length, 0, '同一时刻不再投');
+  });
+});
+
+test('tell=never 的项目不投递，只保留记录', () => {
+  fixture(({gates, advance, notified}) => {
+    gates.savePolicy('p', {tell: 'never', version: 0});
+    const {gate} = gates.open({projectId: 'p', key: 'q:mute', kind: 'question', source: 'test', title: '静默'});
+    advance(1);
+    assert.equal(gates.claimDue().length, 0);
+    assert.equal(notified.length, 0);
+    assert.equal(gates.details(gate.id).state, 'open');
+  });
+});
+
+test('tell=always 时已回答未确认的门也进待办，但不计入待处理数', () => {
+  fixture(({gates}) => {
+    gates.savePolicy('p', {tell: 'always', version: 0});
+    const {gate} = gates.open({projectId: 'p', key: 'q:confirm', kind: 'question', source: 'test', title: '待确认'});
+    gates.answer(gate.id, {decision: 'done'});
+    const view = gates.list('p');
+    assert.equal(view.attentionCount, 0);
+    assert.equal(view.confirmCount, 1);
+    assert.equal(view.visible.length, 1);
+    assert.equal(view.visible[0].state, 'answered');
+  });
+});
+
+test('待办投影先审批后普通，分别按创建时间升序', () => {
+  fixture(({gates, advance}) => {
+    gates.open({projectId: 'p', key: 'q:old', kind: 'question', source: 'test', title: '旧问题'});
+    advance(1);
+    gates.open({projectId: 'p', key: 'a:new', kind: 'approval', source: 'test', title: '新审批'});
+    advance(1);
+    gates.open({projectId: 'p', key: 'q:new', kind: 'question', source: 'test', title: '新问题'});
+    const view = gates.list('p');
+    assert.deepEqual(view.visible.map(gate => gate.kind), ['approval', 'question', 'question']);
+    assert.deepEqual(view.visible.map(gate => gate.title), ['新审批', '旧问题', '新问题']);
+  });
+});
+
+test('回答值到审批结论的映射：认不出就不下结论', () => {
+  assert.equal(gateAnswerAllows('allow'), true);
+  assert.equal(gateAnswerAllows('同意'), true);
+  assert.equal(gateAnswerAllows('deny'), false);
+  assert.equal(gateAnswerAllows('拒绝'), false);
+  assert.equal(gateAnswerAllows('再看看'), null);
+  assert.equal(gateAnswerAllows(''), null);
 });
