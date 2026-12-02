@@ -1,26 +1,25 @@
 /* ApiX 设计令牌 · 唯一色值来源
  *
- * 配色与密度参照本机 Alma 桌面端（shadcn 语义命名 + One Dark 深色值），
- * 目的是让 ApiX 看起来像一台"本机工具"，而不是一块 SaaS 仪表盘：
- * 深色下画布比卡片亮（#282c34 / #21252b），浅色下画布纯白、侧栏用 --sidebar-bg 区分，
- * 卡片只有 1px 描边、不用投影；主色是 Alma 的蓝（深）/ 青（浅）。
+ * 视觉语言参考 T3 Code（现代深色中性碳黑分层 + 极简建筑感浅色锌灰）：
+ * 深色下以近黑碳灰构建清晰层次（侧栏 #0c0c0e → 画布 #111114 → 卡片 #17171b → 浮起输入区 #1c1c21），
+ * 搭配低饱和细描边与高对比电光蓝主色；浅色下保持纯净白画布与中性锌灰侧栏、1px 细边框与钴蓝主色。
  *
- * 命名沿用项目既有 21 个语义令牌，其余文件不应再出现十六进制色值。 */
+ * 命名沿用项目既有语义令牌，其余样式文件不得出现十六进制色值；所有语义文本对比度均满足 WCAG AA ≥ 4.5:1。 */
 :root {
   color-scheme: light;
 
-  --font-sans: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "IoskeleyMono", Consolas, "Microsoft YaHei UI", ui-monospace, monospace;
+  --font-sans: "Inter", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", ui-monospace, monospace;
 
-  /* 字号：13px 基准，贴近 Alma 的桌面密度 */
+  /* 字号：13px 桌面开发工具密度 */
   --fs-display: 26px;
   --lh-display: 32px;
-  --fs-h1: 21px;
+  --fs-h1: 20px;
   --lh-h1: 28px;
-  --fs-h2: 16px;
-  --lh-h2: 24px;
+  --fs-h2: 15px;
+  --lh-h2: 22px;
   --fs-h3: 14px;
-  --lh-h3: 22px;
+  --lh-h3: 20px;
   --fs-lead: 14px;
   --lh-lead: 22px;
   --fs-body: 13px;
@@ -44,82 +43,82 @@
   --w-narrow: 640px;
   --w-default: 880px;
   --w-wide: 1120px;
-  --gutter: 32px;
-  --gap-grid: 16px;
-  --sidebar-width: 236px;
-  --topbar-height: 56px;
+  --gutter: 28px;
+  --gap-grid: 14px;
+  --sidebar-width: 240px;
+  --topbar-height: 50px;
 
   --r-xs: 4px;
   --r-sm: 6px;
   --r-control: 8px;
-  --r-mark: 10px;
+  --r-mark: 9px;
   --r-card: 12px;
-  --r-dialog: 16px;
+  --r-dialog: 14px;
   --r-pill: 999px;
 
   --h-control-sm: 28px;
-  --h-control: 34px;
+  --h-control: 32px;
   --h-control-lg: 36px;
-  --h-row: 32px;
-  --h-list-row: 36px;
-  --h-attention: 48px;
-  --h-bottombar: 56px;
+  --h-row: 30px;
+  --h-list-row: 34px;
+  --h-attention: 46px;
+  --h-bottombar: 54px;
   --icon-sm: 14px;
   --icon: 16px;
   --icon-lg: 24px;
 
-  /* ---- 表面 ---- */
+  /* ---- 表面（浅色：中性锌灰分层） ---- */
   --app-bg: #ffffff;
-  --sidebar-bg: #f8fafc;
+  --sidebar-bg: #fafafa;
   --surface: #ffffff;
-  --surface-hover: #f1f5f9;
-  --surface-inset: #f8fafc;
+  --surface-hover: #f4f4f5;
+  --surface-inset: #f4f4f5;
   --surface-raised: #ffffff;
   --control-bg: #ffffff;
-  --nav-active: #f1f5f9;
+  --nav-active: #ececef;
 
   /* ---- 文本 ---- */
-  --text-primary: #1a1a1a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-primary: #111113;
+  --text-secondary: #52525b;
+  --text-muted: #63636e;
 
   /* ---- 描边 ---- */
-  --border: #e2e8f0;
-  --border-control: #808fa4;
+  --border: #e4e4e7;
+  --border-control: #a1a1aa;
 
-  /* ---- 主色（Alma 浅色主色 #7299a0 压深到可用作正文） ---- */
-  --accent: #2a7780;
-  --accent-hover: #236871;
-  --accent-subtle: #e8f1f2;
+  /* ---- 主色（T3 Code 浅色钴蓝） ---- */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-subtle: #eff4ff;
   --accent-alt: #0d9488;
-  --accent-alt-text: #0b7f76;
-  --on-accent: #f8fafc;
+  --accent-alt-text: #0f766e;
+  --on-accent: #ffffff;
   --gradient-brand: var(--accent);
   --gradient-accent: var(--accent);
 
   /* ---- 状态 ---- */
-  --success: #3d7a4f;
-  --success-subtle: #eaf4ee;
-  --warning: #8a5a0a;
-  --warning-subtle: #fdf3e2;
-  --danger: #b2453f;
-  --danger-subtle: #fceceb;
+  --success: #15803d;
+  --success-subtle: #ecfdf3;
+  --warning: #9a5b00;
+  --warning-subtle: #fef7e6;
+  --danger: #b91c1c;
+  --danger-subtle: #fef2f2;
 
-  /* ---- 对话气泡 ---- */
-  --chat-user-bg: var(--accent);
-  --chat-user-fg: var(--on-accent);
-  --chat-agent-bg: var(--surface);
-  --code-bg: #f8fafc;
-  --code-fg: #334155;
+  /* ---- 对话气泡与代码 ---- */
+  --chat-user-bg: #18181b;
+  --chat-user-fg: #fafafa;
+  --chat-agent-bg: #ffffff;
+  --code-bg: #f4f4f5;
+  --code-fg: #27272a;
 
-  --focus-ring: #2a7780;
+  --focus-ring: #2563eb;
   --focus-width: 2px;
   --focus-offset: 2px;
-  --overlay-backdrop: rgba(15, 23, 42, 0.32);
+  --overlay-backdrop: rgba(9, 9, 11, 0.36);
 
-  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-2: 0 4px 16px -4px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-3: 0 24px 64px -12px rgba(15, 23, 42, 0.28);
+  --shadow-1: 0 1px 2px rgba(9, 9, 11, 0.05);
+  --shadow-2: 0 6px 20px -6px rgba(9, 9, 11, 0.12), 0 1px 3px rgba(9, 9, 11, 0.06);
+  --shadow-3: 0 24px 64px -16px rgba(9, 9, 11, 0.24), 0 0 0 1px rgba(9, 9, 11, 0.05);
 
   --dur-1: 120ms;
   --dur-2: 160ms;
@@ -142,53 +141,53 @@
   --z-skip: 100;
 }
 
-/* 深色：One Dark（Alma 深色主题原值） */
+/* 深色：T3 Code 碳黑中性分层（obsidian rail → near-black canvas → elevated zinc surfaces） */
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
 
-    --app-bg: #282c34;
-    --sidebar-bg: #21252b;
-    --surface: #21252b;
-    --surface-hover: #2c313c;
-    --surface-inset: #1d2026;
-    --surface-raised: #21252b;
-    --control-bg: #282c34;
-    --nav-active: #2c313c;
+    --app-bg: #111114;
+    --sidebar-bg: #0c0c0e;
+    --surface: #17171b;
+    --surface-hover: #202026;
+    --surface-inset: #0e0e11;
+    --surface-raised: #1c1c21;
+    --control-bg: #141418;
+    --nav-active: #222229;
 
-    --text-primary: #dcdfe4;
-    --text-secondary: #aab3c0;
-    --text-muted: #949cab;
+    --text-primary: #f4f4f6;
+    --text-secondary: #a1a1ad;
+    --text-muted: #888896;
 
-    --border: #3e4451;
-    --border-control: #6b768f;
+    --border: #26262e;
+    --border-control: #3a3a46;
 
-    --accent: #61afef;
-    --accent-hover: #7cbcff;
-    --accent-subtle: #24313f;
-    --accent-alt: #98c379;
-    --accent-alt-text: #98c379;
-    --on-accent: #0c111a;
+    --accent: #7c9cff;
+    --accent-hover: #96b0ff;
+    --accent-subtle: #1b2238;
+    --accent-alt: #34d399;
+    --accent-alt-text: #4ade80;
+    --on-accent: #0b0d14;
 
-    --success: #98c379;
-    --success-subtle: #2a3524;
-    --warning: #e5c07b;
-    --warning-subtle: #38321f;
-    --danger: #e8838b;
-    --danger-subtle: #3a2729;
+    --success: #4ade80;
+    --success-subtle: #12241a;
+    --warning: #fbbf24;
+    --warning-subtle: #261e0e;
+    --danger: #f87171;
+    --danger-subtle: #291416;
 
-    --chat-user-bg: #2f3643;
-    --chat-user-fg: #f6f8fb;
-    --chat-agent-bg: #21252b;
-    --code-bg: #1a1d22;
-    --code-fg: #c8d0da;
+    --chat-user-bg: #23232c;
+    --chat-user-fg: #f4f4f6;
+    --chat-agent-bg: #141418;
+    --code-bg: #0c0c0f;
+    --code-fg: #d4d4dc;
 
-    --focus-ring: #61afef;
-    --overlay-backdrop: rgba(0, 0, 0, 0.55);
+    --focus-ring: #7c9cff;
+    --overlay-backdrop: rgba(0, 0, 0, 0.64);
 
-    --shadow-1: none;
-    --shadow-2: 0 6px 20px -6px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow-3: 0 28px 70px -16px rgba(0, 0, 0, 0.7);
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-2: 0 10px 28px -8px rgba(0, 0, 0, 0.6), 0 1px 2px rgba(0, 0, 0, 0.45);
+    --shadow-3: 0 30px 80px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.04);
   }
 }
 
