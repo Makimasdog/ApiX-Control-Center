@@ -2,6 +2,7 @@ import {fetch} from './local-fetch.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
+import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,rm,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
@@ -46,10 +47,13 @@ async function isolatedProject(dataDir){
   execFileSync('git',['-c','core.autocrlf=false','-c','user.name=ApiX Test','-c','user.email=test@example.invalid','commit','-qm','fixture'],{cwd:project});
   return project;
 }
-/** 跑校验器 CLI，返回退出码与 JSON 报告 */
+/** 跑校验器 CLI，返回退出码与 JSON 报告；verifier 用于跑指定脚本（如基线提交的旧校验器） */
 function runVerifier(dbPath,...flags){
+  const list=[...flags];
+  const verifier=list[0]?.verifier??join(root,'scripts','verify','rebuild-projection.mjs');
+  const args=list[0]?.verifier?list.slice(1):list;
   return new Promise(resolveRun=>{
-    const child=spawn(process.execPath,[join(root,'scripts','verify','rebuild-projection.mjs'),'--db',dbPath,'--json',...flags],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
+    const child=spawn(process.execPath,[verifier,'--db',dbPath,'--json',...args],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
     let stdout='',stderr='';
     child.stdout.on('data',c=>stdout+=c);
     child.stderr.on('data',c=>stderr+=c);
@@ -164,6 +168,168 @@ test('rebuild-projection：真实一轮 green；历史缺证据 yellow；旁路�
     assert(resultMismatch,'result 旁路篡改也必须被核对出来');
     assert.equal(resultMismatch.projected,fallbackResult);
     assert(red.report.mismatches.some(m=>m.entity==='task'&&m.id===oldTaskB&&m.field==='exists'),'账本记录的任务被删除时应报告差异');
+  }finally{
+    if(server)await stopService(server).catch(()=>{});
+    await model.close();
+    await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});
+  }
+});
+
+/**
+ * artifact.collected 引用重放回归。
+ *
+ * recordOutput 自 2026-11-18 起只向账本写引用（artifactId/runId/digest/contentBytes），全文在 artifacts 表。
+ * 校验器此前只读 p.content：正常流程里引用事件与快照同事务、快照紧随其后，缺口被快照吸收；
+ * 引用事件一旦落在最近快照之后（如任务重试后的第二次运行），旧校验器读不到新结果。
+ *
+ * 用真实服务跑出真实 artifact，再按 recordOutput 的写入顺序追加第二次运行（快照后增量），
+ * 并用基线提交的旧校验器跑同一份数据库，固定「修复前不 green、修复后正确重放」。
+ * 每个场景用基线库的独立副本，互不叠加；全程隔离 fixture，不接触个人数据库。
+ */
+const BASELINE_VERIFIER_COMMIT='ed55f53';
+const STAMP='2026-11-29T00:00:00.000Z';
+const SECOND_RUN='11111111-1111-4111-8111-111111111111',SECOND_ARTIFACT='22222222-2222-4222-8222-222222222222';
+const SECOND_RESULT='Pi result: 第二次运行的交付正文';
+const refOf=text=>({artifactId:SECOND_ARTIFACT,runId:SECOND_RUN,digest:createHash('sha256').update(text).digest('hex'),contentBytes:Buffer.byteLength(text),status:'completed'});
+
+/**
+ * 在任务聚合上追加一条 artifact.collected 事件（序号在现有快照之后）。
+ * recordTask 真实写入是成对的：任务聚合直写 + 会话聚合镜像（{taskId,payload}），这里保持同一形状与顺序，
+ * 只是不追加其后的快照——这样才能得到「引用事件落在最近快照之后」的增量。
+ */
+function appendArtifactEvent(db,projectId,taskId,payload){
+  const insert=db.prepare('INSERT INTO apix_ledger(project_id,aggregate_id,kind,actor,payload,created_at) VALUES (?,?,?,?,?,?)');
+  insert.run(projectId,taskId,'artifact.collected','apix',JSON.stringify(payload),STAMP);
+  const session=db.prepare('SELECT b.session_id FROM coordination_plan_briefs b JOIN tasks t ON t.plan_id=b.plan_id WHERE t.id=?').get(taskId);
+  if(session)insert.run(projectId,session.session_id,'artifact.collected','apix',JSON.stringify({taskId,payload}),STAMP);
+}
+/** 按 recordOutput 的真实写入顺序追加一次运行：runs、artifacts、账本引用事件，最后把 tasks.result 写成事件声明的值 */
+function appendSecondRun(db,projectId,taskId,payload,result){
+  db.prepare("INSERT INTO runs(id,task_id,runtime,status,status_source,started_at,ended_at) VALUES (?,?,'pi','completed','process',?,?)").run(SECOND_RUN,taskId,STAMP,STAMP);
+  db.prepare("INSERT INTO artifacts(id,run_id,kind,content,created_at) VALUES (?,?,'agent-response',?,?)").run(SECOND_ARTIFACT,SECOND_RUN,SECOND_RESULT,STAMP);
+  appendArtifactEvent(db,projectId,taskId,payload);
+  db.prepare('UPDATE tasks SET result=? WHERE id=?').run(result,taskId);
+}
+/** 基线库的独立副本：场景之间互不叠加 */
+function copyDatabase(dataDir,source){
+  const copy=join(dataDir,`replay-${randomUUID()}.sqlite`);
+  const db=new DatabaseSync(source);
+  try{db.exec(`VACUUM INTO '${copy}'`);}finally{db.close();}
+  return copy;
+}
+
+test('artifact.collected 引用重放：旧校验器读不到，新校验器核对归属与摘要后重放',async()=>{
+  const dataDir=await mkdtemp(join(tmpdir(),'apix-replay-ref-'));
+  const port=await freePort();
+  const model=await startModelFixture();
+  let server;
+  const dbPath=join(dataDir,'data','apix.sqlite');
+  try{
+    const project=await isolatedProject(dataDir);
+    server=spawn(process.execPath,[join(root,'server.mjs')],{cwd:root,windowsHide:true,env:{...process.env,APIX_LEGACY_API:'0',APIX_DATA_DIR:join(dataDir,'data'),PORT:String(port),APIX_PI_ENTRY:join(root,'test','fake-pi.mjs'),APIX_CODEX_ENTRY:join(root,'test','fake-codex.mjs'),APIX_CLAUDE_ENTRY:join(root,'test','fake-claude.mjs')},stdio:['ignore','ignore','pipe']});
+    await waitServiceReady(serviceDiagnostics(server),`http://127.0.0.1:${port}/api/snapshot`,{timeoutMs:30000});
+    await post(port,'/api/manager/settings',{baseUrl:model.baseUrl,model:'fixture-model',apiType:'openai-completions',apiKeyEnv:''});
+    const {id:projectId}=await post(port,'/api/projects',{name:'引用重放',path:project});
+    await post(port,'/api/employees',{name:'实现员工',runtime:'pi',role:'实现'});
+    // 两个会话各跑完一个任务：taskA 是被核对的任务，taskB 只用来提供「别人的产物」
+    const completedTask=async goal=>{
+      let s=await readySession(port,projectId,goal);
+      s=await post(port,`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});
+      s=await post(port,`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:s.planVersion});
+      await waitFor(async()=>(await get(port,`/api/coordination/sessions/${s.id}`)).tasks[0].status==='completed');
+      return s.tasks[0].id;
+    };
+    const taskA=await completedTask('完成模块 A');
+    const taskB=await completedTask('完成模块 B');
+    await stopService(server);server=null;
+
+    const baseline=join(dataDir,'baseline-rebuild-projection.mjs');
+    await writeFile(baseline,execFileSync('git',['show',`${BASELINE_VERIFIER_COMMIT}:scripts/verify/rebuild-projection.mjs`],{cwd:root}));
+    const read=new DatabaseSync(dbPath,{readOnly:true});
+    let artifactB;
+    try{artifactB=read.prepare('SELECT a.id,a.run_id,a.content FROM artifacts a JOIN runs r ON r.id=a.run_id WHERE r.task_id=?').get(taskB);}finally{read.close();}
+    const validRef=refOf(SECOND_RESULT);
+    const baselineRun=db=>runVerifier(db,{verifier:baseline});
+
+    // 0) 控制组：不追加任何增量，两版校验器都 green（说明下面的差异确实来自增量重放）
+    const control=copyDatabase(dataDir,dbPath);
+    assert.equal((await baselineRun(control)).report.verdict,'green');
+    assert.equal((await runVerifier(control)).report.verdict,'green');
+
+    // 1) 有效引用落在最近快照之后：旧校验器只读 p.content，把合法状态误报为 result 差异
+    const valid=copyDatabase(dataDir,dbPath);
+    const w1=new DatabaseSync(valid);
+    try{appendSecondRun(w1,projectId,taskA,validRef,SECOND_RESULT);}finally{w1.close();}
+    const before=await baselineRun(valid);
+    assert.equal(before.report.verdict,'red','旧校验器读不到快照后的产物引用');
+    assert(before.report.mismatches.some(m=>m.entity==='task'&&m.id===taskA&&m.field==='result'),JSON.stringify(before.report.mismatches));
+    const after=await runVerifier(valid);
+    assert.equal(after.code,0,after.stderr);
+    assert.equal(after.report.verdict,'green',JSON.stringify(after.report.mismatches));
+    assert.equal(after.report.mismatchCount,0);
+    assert.equal(after.report.uncoveredCount,0);
+
+    // 2) 引用有效但真实表被旁路改写：新校验器仍然抓到，修复没有变宽松
+    const tampered=copyDatabase(dataDir,dbPath);
+    const w2=new DatabaseSync(tampered);
+    try{appendSecondRun(w2,projectId,taskA,validRef,'旁路改写，不是产物全文');}finally{w2.close();}
+    const tamperedReport=await runVerifier(tampered);
+    assert.equal(tamperedReport.code,1);
+    assert.equal(tamperedReport.report.verdict,'red');
+    assert(tamperedReport.report.mismatches.some(m=>m.entity==='task'&&m.id===taskA&&m.field==='result'&&m.projected===SECOND_RESULT));
+
+    // 3) 旧格式内联 content 落在快照之后：两版校验器都按原文重放
+    const inline=copyDatabase(dataDir,dbPath);
+    const w3=new DatabaseSync(inline);
+    try{appendSecondRun(w3,projectId,taskA,{...validRef,content:'旧格式内联正文'},'旧格式内联正文');}finally{w3.close();}
+    assert.equal((await baselineRun(inline)).report.verdict,'green');
+    assert.equal((await runVerifier(inline)).report.verdict,'green');
+
+    // 4) 失效引用：产物行不存在 → 证据不足，yellow；--strict 退出 1，不得报 green
+    const missing=copyDatabase(dataDir,dbPath);
+    const w4=new DatabaseSync(missing);
+    try{appendSecondRun(w4,projectId,taskA,{...validRef,artifactId:'00000000-0000-0000-0000-000000000000'},SECOND_RESULT);}finally{w4.close();}
+    const missingReport=await runVerifier(missing);
+    assert.equal(missingReport.report.verdict,'yellow',JSON.stringify(missingReport.report.mismatches));
+    assert.equal(missingReport.report.mismatchCount,0);
+    assert(missingReport.report.uncovered.some(u=>u.entity==='task'&&u.id===taskA&&/产物引用缺失/.test(u.reason)),JSON.stringify(missingReport.report.uncovered));
+    assert.equal((await runVerifier(missing,'--strict')).code,1);
+
+    // 5) 跨归属引用：taskA 的事件引用 taskB 的产物 → red，退出码 1，不得报 green
+    const foreign=copyDatabase(dataDir,dbPath);
+    const w5=new DatabaseSync(foreign);
+    const foreignRef={...validRef,artifactId:artifactB.id,runId:artifactB.run_id,digest:createHash('sha256').update(artifactB.content).digest('hex'),contentBytes:Buffer.byteLength(artifactB.content)};
+    try{appendSecondRun(w5,projectId,taskA,foreignRef,SECOND_RESULT);}finally{w5.close();}
+    const foreignReport=await runVerifier(foreign);
+    assert.equal(foreignReport.code,1);
+    assert.equal(foreignReport.report.verdict,'red');
+    assert(foreignReport.report.mismatches.some(m=>m.entity==='task'&&m.id===taskA&&/产物归属不符/.test(m.reason)),JSON.stringify(foreignReport.report.mismatches));
+
+    // 6) 同归属但 digest 与实际产物不符 → red
+    const stale=copyDatabase(dataDir,dbPath);
+    const w6=new DatabaseSync(stale);
+    try{appendSecondRun(w6,projectId,taskA,{...validRef,digest:'deadbeef'.repeat(8)},SECOND_RESULT);}finally{w6.close();}
+    const staleReport=await runVerifier(stale);
+    assert.equal(staleReport.code,1);
+    assert.equal(staleReport.report.verdict,'red');
+    assert(staleReport.report.mismatches.some(m=>m.entity==='task'&&m.id===taskA&&/产物摘要不符/.test(m.reason)),JSON.stringify(staleReport.report.mismatches));
+
+    // 7) 同归属但 contentBytes 与实际产物不符 → red
+    const wrongLength=copyDatabase(dataDir,dbPath);
+    const w7=new DatabaseSync(wrongLength);
+    try{appendSecondRun(w7,projectId,taskA,{...validRef,contentBytes:1},SECOND_RESULT);}finally{w7.close();}
+    const wrongLengthReport=await runVerifier(wrongLength);
+    assert.equal(wrongLengthReport.code,1);
+    assert.equal(wrongLengthReport.report.verdict,'red');
+    assert(wrongLengthReport.report.mismatches.some(m=>m.entity==='task'&&m.id===taskA&&/产物长度不符/.test(m.reason)),JSON.stringify(wrongLengthReport.report.mismatches));
+
+    // 8) 过渡格式：引用只带 artifactId/runId，没有 digest/contentBytes 可核对 → 不误报，green
+    const partial=copyDatabase(dataDir,dbPath);
+    const w8=new DatabaseSync(partial);
+    try{appendSecondRun(w8,projectId,taskA,{artifactId:SECOND_ARTIFACT,runId:SECOND_RUN,status:'completed'},SECOND_RESULT);}finally{w8.close();}
+    const partialReport=await runVerifier(partial);
+    assert.equal(partialReport.code,0,partialReport.stderr);
+    assert.equal(partialReport.report.verdict,'green',JSON.stringify(partialReport.report.mismatches));
   }finally{
     if(server)await stopService(server).catch(()=>{});
     await model.close();

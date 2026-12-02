@@ -19,7 +19,11 @@
  * 历史边界：
  *   - task.status_changed 等增量事件自 2026-11-21（P2）起才记录；更早的状态变化只能靠快照吸收。
  *     快照之前的旧格式事件（如 task.launch_failed 不带 status/result）不用于字段重放。
+ *   - artifact.collected 自 2026-11-18 起只写引用（artifactId/runId/digest/contentBytes），
+ *     全文在 artifacts 表：沿 run→task→project 核对归属、kind 与摘要后取全文。
+ *     引用不可用标未覆盖（yellow），与账本声明不符报差异（red）；更早的内联 content 事件按原文重放。
  */
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -53,6 +57,35 @@ function stable(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
   return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${stable(value[k])}`).join(',')}}`;
+}
+
+/** 产物引用重放的报告：resolved=已取到全文；uncovered=引用不可用（证据不足）；mismatch=与账本声明不符 */
+const ARTIFACT_KIND = 'agent-response';
+
+/**
+ * resolveArtifact - 核对 artifact.collected 的引用并取全文
+ *
+ * 账本里的引用是声明，artifacts 表是被引用的事实：归属（run→task→project）、kind、
+ * digest、长度逐项核对。旧格式事件（payload.content 为字符串）不经此函数。
+ * @returns { status: 'resolved', content } 或 { status: 'uncovered' | 'mismatch', reason }
+ */
+function resolveArtifact(db, taskId, projectId, p) {
+  const fail = (status, reason) => ({ status, reason });
+  if (typeof p.artifactId !== 'string') return fail('uncovered', 'artifact.collected 事件既无内联 content 也无 artifactId，无法恢复 result');
+  const artifact = db.prepare('SELECT id,run_id,kind,content FROM artifacts WHERE id=?').get(p.artifactId);
+  if (!artifact) return fail('uncovered', `产物引用缺失：artifacts 表无 id=${p.artifactId}`);
+  const owner = db.prepare('SELECT r.task_id,t.project_id FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(artifact.run_id);
+  if (!owner) return fail('uncovered', `产物 ${artifact.id} 的运行 ${artifact.run_id} 无对应任务（归属证据缺失）`);
+  const declaredRun = typeof p.runId === 'string' ? p.runId : null;
+  if (owner.task_id !== taskId || declaredRun !== artifact.run_id) return fail('mismatch', `产物归属不符：artifacts.run_id→task=${owner.task_id}/run=${artifact.run_id}，事件 task=${taskId}/run=${declaredRun}`);
+  if (owner.project_id !== projectId) return fail('mismatch', `产物跨项目引用：产物属项目 ${owner.project_id}，事件属项目 ${projectId}`);
+  if (artifact.kind !== ARTIFACT_KIND) return fail('mismatch', `产物 kind 不符：${artifact.kind}（应为 ${ARTIFACT_KIND}）`);
+  const content = artifact.content ?? '';
+  const bytes = Buffer.byteLength(content);
+  const digest = createHash('sha256').update(content).digest('hex');
+  if (typeof p.contentBytes === 'number' && p.contentBytes !== bytes) return fail('mismatch', `产物长度不符：账本 ${p.contentBytes} 字节，实际 ${bytes} 字节`);
+  if (typeof p.digest === 'string' && p.digest !== digest) return fail('mismatch', `产物摘要不符：账本 ${p.digest}，实际 ${digest}`);
+  return { status: 'resolved', content };
 }
 
 /** 把一条任务事件应用到投影；只认 payload 里真实存在的字段，旧格式事件不臆造状态 */
@@ -179,23 +212,37 @@ function compareProjection(db, { projectId }) {
       taskProjections.set(t.id, { baseSeq: taskBase.seq, proj: { ...taskBase.state } });
     }
     // 增量重放：会话聚合镜像事件 + 各任务聚合直写事件，按全局序号排序
+    // artifact.collected 只在任务聚合直写事件上重放：recordTask 把同一 payload 在两个聚合各写一次，
+    // 镜像那条不带 project_id，它的 result 贡献与直写完全重复
     const tail = [];
     for (const e of sessionEvents) {
-      if (TASK_EVENT_KINDS.has(e.kind) && e.payload?.taskId) tail.push({ seq: e.sequence, taskId: e.payload.taskId, kind: e.kind, p: e.payload.payload });
+      if (e.kind !== 'artifact.collected' && TASK_EVENT_KINDS.has(e.kind) && e.payload?.taskId) tail.push({ seq: e.sequence, taskId: e.payload.taskId, kind: e.kind, p: e.payload.payload });
     }
     for (const [taskId, entry] of taskProjections) {
       for (const e of byAggregate.get(taskId) ?? []) {
-        if (e.sequence > entry.baseSeq && TASK_EVENT_KINDS.has(e.kind)) tail.push({ seq: e.sequence, taskId, kind: e.kind, p: e.payload });
+        if (e.sequence > entry.baseSeq && TASK_EVENT_KINDS.has(e.kind)) tail.push({ seq: e.sequence, taskId, kind: e.kind, p: e.payload, projectId: e.project_id });
       }
     }
     tail.sort((a, b) => a.seq - b.seq);
+    // 产物引用不可用的任务：result 无法由账本证据恢复，不参与 diff（否则会拿快照旧值误比）
+    const unresolvedArtifacts = new Set();
     for (const e of tail) {
       const entry = taskProjections.get(e.taskId);
-      if (entry && e.seq > entry.baseSeq) applyTaskEvent(entry.proj, e.kind, e.p);
+      if (!entry || e.seq <= entry.baseSeq) continue;
+      if (e.kind !== 'artifact.collected' || typeof e.p?.content === 'string') { applyTaskEvent(entry.proj, e.kind, e.p); continue; }
+      const artifact = resolveArtifact(db, e.taskId, e.projectId, e.p);
+      if (artifact.status !== 'resolved') {
+        unresolvedArtifacts.add(e.taskId);
+        // 引用不可用即证据不足（不参与 diff）；与账本声明不符的再报差异，保证判 red
+        uncovered.push({ entity: 'task', id: e.taskId, reason: artifact.reason });
+        if (artifact.status === 'mismatch') mismatches.push({ entity: 'task', id: e.taskId, field: 'result', projected: null, actual: null, reason: artifact.reason });
+        continue;
+      }
+      entry.proj.result = artifact.content;
     }
     for (const t of sessionTasks) {
       const entry = taskProjections.get(t.id);
-      if (!entry) continue;
+      if (!entry || unresolvedArtifacts.has(t.id)) continue;
       covered.task++; coveredTaskIds.add(t.id);
       for (const field of COVERED.task) if (field in t) diff('task', t.id, field, entry.proj[field] ?? null, t[field]);
     }
@@ -255,8 +302,8 @@ function compareProjection(db, { projectId }) {
     diffRate: comparedFields ? mismatches.length / comparedFields : null,
     mismatches, uncovered,
     whitelist: WHITELIST, uncomparableColumns,
-    replayModel: '最近快照基线 + 其后增量事件（task.status_changed/agent.status/artifact.collected/task.launch_failed/task.result_recorded/plan.*）',
-    historicalBoundary: 'task.status_changed 等增量事件自 2026-11-21（P2）起记录；更早变化依赖快照吸收，无快照实体标未覆盖',
+    replayModel: '最近快照基线 + 其后增量事件（task.status_changed/agent.status/artifact.collected/task.launch_failed/task.result_recorded/plan.*）；artifact.collected 按引用沿 run→task→project 核对后取 artifacts 全文，旧内联 content 按原文重放',
+    historicalBoundary: 'task.status_changed 等增量事件自 2026-11-21（P2）起记录；更早变化依赖快照吸收，无快照实体标未覆盖。artifact.collected 自 2026-11-18 起只写引用；引用缺失标未覆盖（yellow），归属/kind/digest/长度不符报差异（red）',
   };
 }
 
@@ -295,7 +342,7 @@ if (INVOKED) {
         console.log(`事件 ${report.totals.events} 条 · 会话 ${report.totals.sessions} · 计划 ${report.totals.plans} · 任务 ${report.totals.tasks}`);
         console.log(`覆盖：会话 ${report.covered.session}/${report.totals.sessions}，计划 ${report.covered.plan}/${report.totals.plans}，任务 ${report.covered.task}/${report.totals.tasks}`);
         console.log(`比较字段 ${report.comparedFields}，差异 ${report.mismatchCount}（差异率 ${report.diffRate === null ? '不可计算' : `${(report.diffRate * 100).toFixed(2)}%`}），未覆盖实体 ${report.uncoveredCount}`);
-        for (const m of report.mismatches.slice(0, 50)) console.log(`  差异 ${m.entity}/${m.id} ${m.field}: 投影=${JSON.stringify(m.projected)} 实际=${JSON.stringify(m.actual)}`);
+        for (const m of report.mismatches.slice(0, 50)) console.log(m.reason ? `  差异 ${m.entity}/${m.id} ${m.field}：${m.reason}` : `  差异 ${m.entity}/${m.id} ${m.field}: 投影=${JSON.stringify(m.projected)} 实际=${JSON.stringify(m.actual)}`);
         if (report.mismatches.length > 50) console.log(`  …其余 ${report.mismatches.length - 50} 条差异见 --json`);
         for (const u of report.uncovered.slice(0, 20)) console.log(`  未覆盖 ${u.entity}/${u.id}：${u.reason}`);
         if (report.uncovered.length > 20) console.log(`  …其余 ${report.uncovered.length - 20} 项未覆盖见 --json`);
