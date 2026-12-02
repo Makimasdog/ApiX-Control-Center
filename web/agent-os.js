@@ -677,9 +677,14 @@ for (const btn of $$("[data-mode-jump]")) {
   });
 }
 
-// 左下角「...」气泡菜单：侧边栏模式切换、外部点击/Esc 关闭、对话记录快捷跳转
+// 左下角「...」气泡菜单与「已归档」气泡菜单：侧边栏模式切换、互斥打开、外部点击/Esc 关闭
 const sidebarNav = $("#main-navigation");
 const sidebarPopover = $("#sidebar-more-popover");
+const archivedPopover = $("#sidebar-archived-popover");
+$("#sidebar-add-project")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 function applySidebarMode(mode) {
   const normalized = ["compact", "projects", "all"].includes(mode) ? mode : "projects";
   if (sidebarNav) sidebarNav.dataset.sidebarMode = normalized;
@@ -694,15 +699,27 @@ try { applySidebarMode(localStorage.getItem("apix.sidebarMode") || "projects"); 
 for (const btn of $$("[data-sidebar-mode]")) {
   btn.addEventListener("click", () => applySidebarMode(btn.dataset.sidebarMode));
 }
+sidebarPopover?.addEventListener("toggle", () => {
+  if (sidebarPopover.open && archivedPopover?.open) archivedPopover.open = false;
+});
+archivedPopover?.addEventListener("toggle", () => {
+  if (archivedPopover.open && sidebarPopover?.open) sidebarPopover.open = false;
+});
+for (const btn of $$("[data-open-archived-popover]")) {
+  btn.addEventListener("click", () => {
+    if (sidebarPopover) sidebarPopover.open = false;
+    if (archivedPopover) archivedPopover.open = true;
+  });
+}
 for (const btn of $$("[data-history-jump]")) {
   btn.addEventListener("click", () => {
     const targetView = btn.dataset.historyJump;
     const filter = $("#assistant-thread-list select");
+    const historyDetails = $("#sidebar-history");
+    if (historyDetails && !historyDetails.open) historyDetails.open = true;
     if (filter && targetView) {
-      filter.value = btn.id === "sidebar-archived-pill" && filter.value === "archived" ? "active" : targetView;
+      filter.value = targetView;
       filter.dispatchEvent(new Event("change", { bubbles: true }));
-      const archivedPill = $("#sidebar-archived-pill");
-      if (archivedPill) archivedPill.classList.toggle("is-active", filter.value === "archived");
     }
     if (sidebarPopover) sidebarPopover.open = false;
     $("#sidebar-history")?.scrollIntoView({ block: "nearest" });
@@ -713,10 +730,18 @@ document.addEventListener("click", (event) => {
   if (sidebarPopover && sidebarPopover.open && !sidebarPopover.contains(event.target)) {
     sidebarPopover.open = false;
   }
+  if (archivedPopover && archivedPopover.open && !archivedPopover.contains(event.target)) {
+    archivedPopover.open = false;
+  }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && sidebarPopover && sidebarPopover.open) {
+  if (event.key !== "Escape") return;
+  if (sidebarPopover && sidebarPopover.open) {
     sidebarPopover.open = false;
     sidebarPopover.querySelector("summary")?.focus();
+  }
+  if (archivedPopover && archivedPopover.open) {
+    archivedPopover.open = false;
+    archivedPopover.querySelector("summary")?.focus();
   }
 });
