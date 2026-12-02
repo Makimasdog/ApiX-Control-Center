@@ -1,10 +1,9 @@
 /* ApiX 设计令牌 · 唯一色值来源
  *
- * 配色直接对齐 pingdotgg/t3code 源码中的 T3_CODE_LIGHT_THEME_COLORS 与 T3_CODE_DARK_THEME_COLORS：
- * - 深色：纯中性无色偏分层（侧栏 #000000 → 画布 #0a0a0a → 卡片/代码 #111111 → 细描边 #191919），
- *   主色 #346bf1 + 纯白前景 #ffffff，用户消息面 #141414；
- * - 浅色：柔白画布 #fcfcfc + 侧栏 #fafafa + 纯白表面与选中行 #ffffff + 锌灰描边 #e4e4e7，
- *   主色 #1b4ed8 + 纯白前景 #ffffff，用户消息面 #f4f4f5 + #27272a。
+ * 直接参照 T3 Code 实机界面与源码色板：
+ * - 深色：纯黑无界画布（侧栏 #000000 / 画布 #000000，仅一道 #18181b 细竖线），
+ *   仅抬升三个核心表面：右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#141416）、用户消息胶囊（#1d1d20）；
+ * - 浅色：纯白画布 #ffffff、柔灰侧栏 #fafafa、无描边轻底激活项 #f0f0f2 与细描边 #ebebee。
  *
  * 命名沿用项目既有语义令牌，其余样式文件不得出现十六进制色值；亮暗双主题 7 组语义对比度均 ≥ 4.5:1。 */
 :root {
@@ -13,7 +12,7 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
 
-  /* 字号：贴近 T3 Code 的紧凑桌面工作台密度 */
+  /* 字号：紧凑桌面开发工具密度 */
   --fs-display: 24px;
   --lh-display: 30px;
   --fs-h1: 19px;
@@ -47,15 +46,15 @@
   --w-wide: 1120px;
   --gutter: 24px;
   --gap-grid: 14px;
-  --sidebar-width: 256px;
-  --topbar-height: 48px;
+  --sidebar-width: 248px;
+  --topbar-height: 44px;
 
   --r-xs: 4px;
   --r-sm: 6px;
   --r-control: 8px;
   --r-mark: 8px;
-  --r-card: 12px;
-  --r-dialog: 14px;
+  --r-card: 14px;
+  --r-dialog: 16px;
   --r-pill: 999px;
 
   --h-control-sm: 28px;
@@ -69,26 +68,26 @@
   --icon: 16px;
   --icon-lg: 24px;
 
-  /* ---- 表面（T3_CODE_LIGHT_THEME_COLORS） ---- */
-  --app-bg: #fcfcfc;
+  /* ---- 表面（浅色：纯净无界） ---- */
+  --app-bg: #ffffff;
   --sidebar-bg: #fafafa;
   --surface: #ffffff;
-  --surface-hover: #f4f4f5;
-  --surface-inset: #f4f4f5;
-  --surface-raised: #ffffff;
+  --surface-hover: #f4f4f6;
+  --surface-inset: #f4f4f6;
+  --surface-raised: #f7f7f9;
   --control-bg: #ffffff;
-  --nav-active: #ffffff;
+  --nav-active: #efefef;
 
   /* ---- 文本 ---- */
-  --text-primary: #27272a;
+  --text-primary: #18181b;
   --text-secondary: #52525b;
   --text-muted: #6b6b76;
 
   /* ---- 描边 ---- */
-  --border: #e4e4e7;
-  --border-control: #d4d4d8;
+  --border: #ebebee;
+  --border-control: #d8d8de;
 
-  /* ---- 主色（T3 Code 浅色主蓝） ---- */
+  /* ---- 主色 ---- */
   --accent: #1b4ed8;
   --accent-hover: #3160db;
   --accent-subtle: #e0e6f7;
@@ -106,21 +105,21 @@
   --danger: #c10007;
   --danger-subtle: #fcebec;
 
-  /* ---- 对话气泡与代码（T3 Code messageSurface） ---- */
-  --chat-user-bg: #f4f4f5;
-  --chat-user-fg: #27272a;
+  /* ---- 对话气泡与代码 ---- */
+  --chat-user-bg: #f1f1f4;
+  --chat-user-fg: #18181b;
   --chat-agent-bg: #ffffff;
-  --code-bg: #ffffff;
-  --code-fg: #27272a;
+  --code-bg: #f7f7f9;
+  --code-fg: #18181b;
 
   --focus-ring: #1b4ed8;
   --focus-width: 2px;
   --focus-offset: 2px;
   --overlay-backdrop: rgba(0, 0, 0, 0.34);
 
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --shadow-2: 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-3: 0 20px 56px -14px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-2: 0 4px 16px -6px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-3: 0 20px 56px -14px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.04);
 
   --dur-1: 120ms;
   --dur-2: 160ms;
@@ -143,26 +142,26 @@
   --z-skip: 100;
 }
 
-/* 深色：T3_CODE_DARK_THEME_COLORS（纯中性黑灰分层，无蓝紫偏色） */
+/* 深色：T3 Code 纯黑无界画布（#000000 侧栏与主画布，仅浮层/输入区/用户气泡轻度抬升） */
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
 
-    --app-bg: #0a0a0a;
+    --app-bg: #000000;
     --sidebar-bg: #000000;
-    --surface: #111111;
-    --surface-hover: #131313;
-    --surface-inset: #0a0a0a;
-    --surface-raised: #111111;
-    --control-bg: #111111;
-    --nav-active: #1a1b1b;
+    --surface: #111113;
+    --surface-hover: #1a1a1d;
+    --surface-inset: #0a0a0c;
+    --surface-raised: #141416;
+    --control-bg: #111113;
+    --nav-active: #161618;
 
-    --text-primary: #f5f5f5;
-    --text-secondary: #a3a3a3;
-    --text-muted: #818181;
+    --text-primary: #ececef;
+    --text-secondary: #9c9ca6;
+    --text-muted: #7c7c86;
 
-    --border: #191919;
-    --border-control: #262626;
+    --border: #18181b;
+    --border-control: #242428;
 
     --accent: #346bf1;
     --accent-hover: #3061d9;
@@ -172,24 +171,24 @@
     --on-accent: #ffffff;
 
     --success: #4ade80;
-    --success-subtle: #102418;
+    --success-subtle: #0f2317;
     --warning: #ffb900;
-    --warning-subtle: #312108;
+    --warning-subtle: #2c1e07;
     --danger: #ff6467;
-    --danger-subtle: #301214;
+    --danger-subtle: #2d1113;
 
-    --chat-user-bg: #141414;
-    --chat-user-fg: #f5f5f5;
-    --chat-agent-bg: #111111;
-    --code-bg: #111111;
-    --code-fg: #f5f5f5;
+    --chat-user-bg: #1d1d20;
+    --chat-user-fg: #ececef;
+    --chat-agent-bg: #000000;
+    --code-bg: #111113;
+    --code-fg: #ececef;
 
     --focus-ring: #346bf1;
-    --overlay-backdrop: rgba(0, 0, 0, 0.72);
+    --overlay-backdrop: rgba(0, 0, 0, 0.78);
 
-    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.45);
-    --shadow-2: 0 14px 32px -18px rgba(0, 0, 0, 0.75);
-    --shadow-3: 0 28px 72px -16px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.05);
+    --shadow-1: none;
+    --shadow-2: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
+    --shadow-3: 0 28px 72px -16px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.04);
   }
 }
 
