@@ -30,12 +30,19 @@ test('审批类决策门的回答会解开待审审批并让任务继续', {time
     const initial = await h.request(`/api/tasks/${task.id}/details`);
     assert.equal(initial.task.status, 'awaiting_approval');
 
-    const opened = await h.request(`/api/projects/${h.projectId}/decision-gates`, {
-      key:`approval:${task.id}`, kind:'approval', source:'test', title:'允许启动这个任务', taskId:task.id, options:['allow','deny'], recommend:'allow',
-    });
-    assert.equal(opened.created, true);
+    // 建任务时应自动开一张审批门（员工策略默认 ask_approval）
+    const listed = await h.request(`/api/projects/${h.projectId}/decision-gates`);
+    const gate = listed.visible.find(item => item.kind === 'approval' && item.taskId === task.id);
+    assert.ok(gate, '待审批任务应自动出现在待办里');
+    assert.equal(listed.attentionCount, 1);
 
-    const answered = await h.request(`/api/decision-gates/${opened.gate.id}/answer`, {decision:'allow', answeredBy:'person'});
+    // 同一任务重复开卡被去重
+    const duplicate = await h.request(`/api/projects/${h.projectId}/decision-gates`, {
+      key:`approval:${task.id}`, kind:'approval', source:'test', title:'重复开卡', taskId:task.id,
+    });
+    assert.equal(duplicate.created, false);
+
+    const answered = await h.request(`/api/decision-gates/${gate.id}/answer`, {decision:'allow', answeredBy:'person'});
     assert.equal(answered.changed, true);
 
     const moved = await until(async () => {

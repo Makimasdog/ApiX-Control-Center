@@ -608,6 +608,20 @@ function onDecisionGateAnswered(gate){
     audit('decision.gate.needs_manual_apply',{gateId:gate.id,hasApproval:!!approval,answer:String(gate.answer??'').slice(0,200)});
     return;
   }
+  // 失败门：人拍板的处理方式落到任务状态上，否则卡片会消失而任务还停在原地
+  if(gate.kind==='failure'){
+    const choice=String(gate.answer??'').trim().toLowerCase();
+    if(['abandon','cancel','放弃'].includes(choice)){
+      const changed=db.prepare("UPDATE tasks SET status='cancelled',updated_at=? WHERE id=? AND status IN ('failed','needs_revision','blocked','unknown')").run(now(),task.id);
+      if(changed.changes){audit('decision.gate.task_cancelled',{gateId:gate.id,choice});return;}
+    }
+    if(['retry','manually-retry','重试'].includes(choice)){
+      const changed=db.prepare("UPDATE tasks SET status='queued',queue_reason=NULL,updated_at=? WHERE id=? AND status IN ('failed','blocked','unknown')").run(now(),task.id);
+      if(changed.changes){audit('decision.gate.task_requeued',{gateId:gate.id,choice});pumpTasks();return;}
+    }
+    audit('decision.gate.needs_manual_apply',{gateId:gate.id,status:task.status,choice});
+    return;
+  }
   // 其它类型：阻塞中的任务放回队列（依赖已满足），失败/待修订保留人工处理，避免跳过恢复检查
   if(task.status==='blocked'){
     const changed=db.prepare("UPDATE tasks SET status='queued',updated_at=? WHERE id=? AND status='blocked'").run(now(),task.id);
@@ -1321,6 +1335,13 @@ function createTask(input, withinTransaction) {
       commit();
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
+  }
+  // 需要人工审批的任务同时开一张决策门，让它在「待你拍板」里可见可直接处理。
+  // 决策门写在任务提交之后：门失败不能回滚已建任务，也不能吞掉审批记录。
+  if (permissions.decision(project.id, employee.id) !== 'allow') {
+    try {
+      decisionGates.open({projectId: project.id, key: `approval:${id}`, kind: 'approval', source: 'task', title: `任务等待批准：${prompt.replace(/\s+/g, ' ').slice(0, 60)}`, taskId: id, options: ['allow', 'deny'], recommend: 'allow'});
+    } catch (error) { process.stderr.write(`决策门未能登记待审批任务：${error instanceof Error ? error.message : error}\n`); }
   }
   return { taskId: id, approvalId, conversationId };
 }

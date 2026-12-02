@@ -88,6 +88,10 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
       version: current.version + 1,
     };
     db.prepare('INSERT INTO decision_gate_policies(project_id,body) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET body=excluded.body').run(projectId, JSON.stringify(next));
+    // 从静默切回其它策略时，把之前停投的门重新挂上，否则它们会永久失去提醒
+    if (current.tell === 'never' && tell !== 'never') {
+      db.prepare("UPDATE decision_gates SET next_notify_at=?,updated_at=? WHERE project_id=? AND state='open' AND next_notify_at IS NULL").run(now(), now(), projectId);
+    }
     return next;
   }
 
@@ -173,6 +177,10 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     const answeredBy = ANSWERERS.includes(String(input.answeredBy)) ? String(input.answeredBy) : 'unknown';
     const decision = input.decision === null || input.decision === undefined ? '' : String(input.decision).trim().slice(0, 2000);
     if (!decision) return {changed: false, gate: view(current), reason: 'empty-answer'};
+    // 审批必须落成明确结论：认不出的自由文本保持 open，避免门被 answer 掉、审批却还挂着
+    if (current.kind === 'approval' && gateAnswerAllows(decision) === null) {
+      return {changed: false, gate: view(current), reason: 'unrecognized'};
+    }
     const at = now();
     const changed = db.prepare("UPDATE decision_gates SET state='answered',answer=?,answered_by=?,answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state='open' AND version=?")
       .run(decision, answeredBy, input.note ? String(input.note).slice(0, 4000) : null, at, at, id, current.version);
@@ -225,10 +233,12 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
         db.prepare('UPDATE decision_gates SET next_notify_at=NULL,updated_at=? WHERE id=?').run(at, gate.id);
         continue;
       }
-      const nextMinutes = RESEND_AT_MINUTES[sent + 1];
-      const beyondWindow = nextMinutes === undefined || nextMinutes * 60_000 > RESEND_WINDOW_MS;
-      // 错过计划时刻时按「现在 + 1 分钟」补投，避免同一分钟内重复投递
-      const nextAt = beyondWindow ? null : new Date(Math.max(ms(gate.created_at) + nextMinutes * 60_000, ms(at) + MIN_RESEND_GAP_MS)).toISOString();
+      // 停机后补投：跳过错过的槽位，只取「下一个仍晚于现在」的提醒点，避免把整张表压成 1 分钟一发
+      const createdAt = ms(gate.created_at);
+      const nextIndex = RESEND_AT_MINUTES.findIndex((minutes, index) => index > sent && createdAt + minutes * 60_000 > ms(at));
+      const nextAt = nextIndex === -1
+        ? null
+        : new Date(Math.max(createdAt + RESEND_AT_MINUTES[nextIndex] * 60_000, ms(at) + MIN_RESEND_GAP_MS)).toISOString();
       db.prepare('UPDATE decision_gates SET notify_attempts=notify_attempts+1,next_notify_at=?,updated_at=? WHERE id=?')
         .run(nextAt, at, gate.id);
       const fresh = view(row('SELECT * FROM decision_gates WHERE id=?', gate.id));
@@ -268,9 +278,10 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
       const lastSeen = ms(health?.last_activity_at ?? run.started_at);
       const silent = ms(at) - lastSeen;
       const attempt = (kind, threshold) => {
-        const bucket = Math.floor(silent / threshold);
+        // 分桶按「这张运行已关掉多少张同类卡」：默认只有一张，人处理掉才会再开下一张
+        const closed = row("SELECT COUNT(*) AS n FROM decision_gates WHERE project_id=? AND gate_key LIKE ? AND state<>'open'", run.project_id, `${kind}:${run.id}:%`)?.n ?? 0;
         const gate = open({
-          projectId: run.project_id, key: `${kind}:${run.id}:${bucket}`, kind: 'stalled', source: 'agent-health',
+          projectId: run.project_id, key: `${kind}:${run.id}:${closed}`, kind: 'stalled', source: 'agent-health',
           title: `运行 ${run.id.slice(0, 12)} 已 ${Math.round(silent / 60_000)} 分钟无响应`,
           body: {runId: run.id, taskId: run.task_id, silentMs: silent, thresholdMs: threshold},
           taskId: run.task_id, runId: run.id,

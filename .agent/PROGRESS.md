@@ -44,3 +44,19 @@
 - 静态资源冒烟（PORT=4500）：`/`、`/dist/web/decision-gates.js`、`/dist/web/decision-gate-view.js`、`/coordinator.css` 全部 200，页面引用存在
 
 **下一步**：第二次独立自检，重点验证 G4/G5/G6 的新证据是否成立。
+
+## 轮次 4 · 2026-12-02 23:20 · 按第二次自检补硬偏差
+**自检结论**：全部 L2 达成，G3/G4 达 L3；G2 的 L3 因两处硬偏差不认，另有三个高危（认不出答案静默丢失、failure 选项无落地、审批类门无自动开卡点）。
+**修了什么**：
+- approval 类门拒绝认不出的回答（`reason:'unrecognized'`，门保持 open），避免"卡片消失、审批还挂着"
+- 失联门分桶改为「该运行已关掉多少张同类卡」：默认一张，人处理掉才开下一张
+- 补投跳过错过的槽位（停机 40 分钟 → 下一次落在 45 分钟那格），不再把退避压成 1 分钟一发
+- `never → needed` 回切时重新挂上提醒
+- `createTask` 对需要审批的任务自动开 approval 门（`permissions.decision !== 'allow'`）
+- failure 门的 retry/abandon 落到任务状态（queued / cancelled）后再 pump
+**证据**：
+- `node --test` 决策门四文件 + schema 三文件 → 33 pass / 0 fail
+- 新增用例：审批门拒绝模糊回答、静默切回恢复投递、建任务自动开卡（approval 集成测试改为从列表取自动生成的卡）
+- `npm run check` 全绿
+**结论变化**：G2 的 L3 两处偏差已消除；G4 的审批链路现在有生产者（建任务自动开卡）和消费者（回答解析审批）。
+**下一步**：交付；未验证项写清楚（浏览器内点击）。

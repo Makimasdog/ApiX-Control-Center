@@ -186,6 +186,7 @@ test('停机后恢复不连环投递：同一次 tick 只投一次，下一次�
     assert.equal(notified.length, 1);
     const detail = gates.details(gate.id);
     assert.ok(Date.parse(detail.nextNotifyAt) >= Date.parse(deps.now()) + 59_000, '下一次不早于 1 分钟后');
+    assert.equal(Date.parse(detail.nextNotifyAt), Date.parse(detail.createdAt) + 45 * 60_000, '跳过错过的槽位，落在 45 分钟那一格');
     assert.equal(gates.claimDue().length, 0, '同一时刻不再投');
   });
 });
@@ -234,4 +235,32 @@ test('回答值到审批结论的映射：认不出就不下结论', () => {
   assert.equal(gateAnswerAllows('拒绝'), false);
   assert.equal(gateAnswerAllows('再看看'), null);
   assert.equal(gateAnswerAllows(''), null);
+});
+
+test('审批门拒绝认不出的回答，保持 open 等明确结论', () => {
+  fixture(({gates}) => {
+    const {gate} = gates.open({projectId: 'p', key: 'approval:ambiguous', kind: 'approval', source: 'test', title: '批准？', options: ['allow', 'deny']});
+    const vague = gates.answer(gate.id, {decision: '再看看'});
+    assert.equal(vague.changed, false);
+    assert.equal(vague.reason, 'unrecognized');
+    assert.equal(gates.details(gate.id).state, 'open');
+    assert.equal(gates.answer(gate.id, {decision: 'allow'}).changed, true);
+    // 普通问题仍允许自由文本
+    const question = gates.open({projectId: 'p', key: 'q:free', kind: 'question', source: 'test', title: '选哪个'});
+    assert.equal(gates.answer(question.gate.id, {decision: '用方案 A'}).changed, true);
+  });
+});
+
+test('从静默切回后重新挂上提醒', () => {
+  fixture(({gates, advance, notified}) => {
+    gates.savePolicy('p', {tell: 'never', version: 0});
+    const {gate} = gates.open({projectId: 'p', key: 'q:revive', kind: 'question', source: 'test', title: '静默过'});
+    advance(1);
+    assert.equal(gates.claimDue().length, 0);
+    assert.equal(gates.details(gate.id).nextNotifyAt, null);
+    gates.savePolicy('p', {tell: 'needed', version: 1});
+    advance(1);
+    assert.equal(gates.claimDue().length, 1, '切回后恢复投递');
+    assert.equal(notified.length, 1);
+  });
 });
