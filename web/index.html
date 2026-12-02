@@ -57,10 +57,21 @@
     <div class="app-shell">
       <button class="navigation-backdrop" id="navigation-backdrop" aria-label="关闭导航" hidden tabindex="-1"></button>
       <aside class="sidebar" id="main-navigation" aria-label="工作区导航">
-        <button class="brand" id="brand-home" aria-label="ApiX 工作台">
-          <span class="brand-mark"><svg class="icon"><use href="#icon-spark"/></svg></span>
-          <span class="brand-copy"><strong>ApiX</strong><small>你的 Agent 工作空间</small></span>
-        </button>
+        <div class="sidebar-top-tools">
+          <button class="brand" id="brand-home" aria-label="ApiX 工作台">
+            <span class="brand-mark"><svg class="icon"><use href="#icon-spark"/></svg></span>
+            <span class="brand-copy"><strong>ApiX</strong><small>本地工作台</small></span>
+          </button>
+          <div class="sidebar-quick-actions">
+            <button type="button" class="icon-button tiny" id="sidebar-quick-search" title="搜索对话" aria-label="搜索对话"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg></button>
+            <button type="button" class="icon-button tiny" id="sidebar-quick-new" title="新建对话" aria-label="新建对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
+          </div>
+        </div>
+
+        <div class="sidebar-mode-switch" role="group" aria-label="工作模式切换">
+          <button type="button" class="sidebar-mode-btn is-active" data-mode-jump="assistant" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><span>对话</span></button>
+          <button type="button" class="sidebar-mode-btn" data-mode-jump="coordinator" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span>协作</span></button>
+        </div>
 
         <div class="sidebar-section nav-section">
           <div class="section-caption">工作空间</div>
@@ -85,7 +96,7 @@
         </div>
 
         <div class="sidebar-section project-section">
-          <div class="section-heading"><span class="section-caption">我的项目</span><button class="icon-button tiny" id="sidebar-add-project" title="添加项目" aria-label="添加项目"><svg class="icon"><use href="#icon-plus"/></svg></button></div>
+          <div class="section-heading"><span class="section-caption">项目</span><span class="section-heading-right"><span id="sidebar-project-count" class="sidebar-project-count">0</span><button class="icon-button tiny" id="sidebar-add-project" title="添加项目" aria-label="添加项目"><svg class="icon"><use href="#icon-plus"/></svg></button></span></div>
           <div id="sidebar-projects" class="sidebar-projects"></div>
         </div>
 

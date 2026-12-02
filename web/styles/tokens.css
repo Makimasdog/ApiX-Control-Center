@@ -68,24 +68,24 @@
   --icon: 16px;
   --icon-lg: 24px;
 
-  /* ---- 表面（浅色：纯净无界） ---- */
+  /* ---- 表面（浅色：柔和暖灰侧栏 + 纯白画布） ---- */
   --app-bg: #ffffff;
-  --sidebar-bg: #fafafa;
+  --sidebar-bg: #f7f7f4;
   --surface: #ffffff;
-  --surface-hover: #f4f4f6;
-  --surface-inset: #f4f4f6;
-  --surface-raised: #f7f7f9;
+  --surface-hover: #f1f1ed;
+  --surface-inset: #f2f2ee;
+  --surface-raised: #f7f7f4;
   --control-bg: #ffffff;
-  --nav-active: #efefef;
+  --nav-active: #ebebea;
 
   /* ---- 文本 ---- */
   --text-primary: #18181b;
   --text-secondary: #52525b;
-  --text-muted: #6b6b76;
+  --text-muted: #666670;
 
   /* ---- 描边 ---- */
-  --border: #ebebee;
-  --border-control: #d8d8de;
+  --border: #eaeae5;
+  --border-control: #d8d8d2;
 
   /* ---- 主色 ---- */
   --accent: #1b4ed8;

@@ -133,6 +133,11 @@ function go(page) {
   $$(".page").forEach((item) => item.classList.toggle("active-page", item.id === `page-${page}`));
   $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.pageTarget === page));
   $$(".nav-item").forEach(item => { if (item.dataset.pageTarget === page) item.setAttribute("aria-current", "page"); else item.removeAttribute("aria-current"); });
+  $$("[data-mode-jump]").forEach(btn => {
+    const active = btn.dataset.modeJump === page;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
   if (document.body.hasAttribute("data-navigation-open")) { setNavigation(false); $("#main-content").focus(); }
   // 设置页有自己的分区导航，收起侧栏的对话历史，聚焦当前分区。
   const sidebarHistory = $("#sidebar-history");
@@ -217,7 +222,12 @@ function directorProposalValues() {
   return { id: form.dataset.proposalId, version: Number(form.dataset.version), goal: form.elements.goal.value.trim(), steps };
 }
 function renderProjects() {
-  $("#sidebar-projects").innerHTML = data.projects.map((item) => html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="sidebar-project-name">${item.name}</span></button>`).join("") || html`<div class="activity-empty">暂无项目</div>`;
+  const countNode = $("#sidebar-project-count");
+  if (countNode) countNode.textContent = String(data.projects.length);
+  $("#sidebar-projects").innerHTML = data.projects.map((item) => {
+    const initial = (item.name || "P").trim().charAt(0).toUpperCase();
+    return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}"><span class="project-initial" aria-hidden="true">${initial}</span><span class="sidebar-project-name">${item.name}</span></button>`;
+  }).join("") || html`<div class="activity-empty">暂无项目</div>`;
   $("#project-grid").innerHTML = data.projects.map((item) => html`<article class="project-card ${item.id === selectedProjectId ? "selected" : ""}"><div class="item-card-top"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="type-label">已验证目录</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.description}</p><div class="project-meta">` + (icon("folder")) + html`${item.path}</div><div class="item-card-bottom"><button class="text-action" data-select-project="${item.id}">选择项目</button><button class="text-action" data-edit-project="${item.id}">编辑</button></div></article>`).join("") || html`<div class="empty-card">添加一个已有目录，开始管理任务。</div>`;
   $("#workspace-project-name").textContent = project()?.name ?? "选择项目";
 }
@@ -647,3 +657,18 @@ document.addEventListener('apix:snapshot',()=>{if(memoryStateProject!==selectedP
 $('#memory-controls').addEventListener('change',event=>{if(event.target.id==='memory-layer-filter')for(const node of $$('#memory-controls [data-instruction-layer]'))node.hidden=!!event.target.value&&node.dataset.instructionLayer!==event.target.value;});
 
 document.addEventListener('apix:open-task',event=>{const button=document.querySelector('[data-open-task="'+CSS.escape(event.detail)+'"],[data-view-task="'+CSS.escape(event.detail)+'"]');button?.click();});
+
+$("#sidebar-quick-search")?.addEventListener("click", () => {
+  const input = $("#assistant-history-search");
+  if (input) { input.scrollIntoView({ block: "nearest" }); input.focus(); }
+});
+$("#sidebar-quick-new")?.addEventListener("click", () => {
+  go("assistant");
+  $("#assistant-new")?.click();
+});
+for (const btn of $$("[data-mode-jump]")) {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.modeJump;
+    if (target) go(target);
+  });
+}

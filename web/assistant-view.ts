@@ -45,15 +45,49 @@ function messageContent(value:unknown){
   return output+html`${text.slice(position)}`;
 }
 
-function formattedContent(value:unknown, format:unknown){
-  if(format!=='markdown')return messageContent(value);
-  const text=String(value??'');let output='',offset=0;
+function inlineMarkdown(text:string){
+  let output='',offset=0;
   for(const match of text.matchAll(/\*\*([^\n*]+)\*\*|`([^\n`]+)`/g)){
     output+=messageContent(text.slice(offset,match.index));
-    output+=match[1]===undefined?html`<code>${match[2]}</code>`:html`<strong>${match[1]}</strong>`;
+    output+=match[1]===undefined?html`<code class="inline-code">${match[2]}</code>`:html`<strong>${match[1]}</strong>`;
     offset=match.index+match[0].length;
   }
   return output+messageContent(text.slice(offset));
+}
+
+function formattedContent(value:unknown, format:unknown){
+  if(format!=='markdown')return messageContent(value);
+  const lines=String(value??'').split(/\r?\n/);
+  const blocks:string[]=[];
+  let listTag:''|'ul'|'ol'='';
+  let listItems:string[]=[];
+  const flushList=()=>{
+    if(!listTag||!listItems.length)return;
+    blocks.push(`<${listTag} class="md-list">${listItems.join('')}</${listTag}>`);
+    listTag='';listItems=[];
+  };
+  for(const line of lines){
+    const trimmed=line.trim();
+    if(!trimmed){flushList();continue;}
+    const heading=/^#{1,3}\s+(.+)$/.exec(trimmed);
+    if(heading){flushList();blocks.push(`<h4 class="md-heading">${inlineMarkdown(heading[1]!)}</h4>`);continue;}
+    const ol=/^\d+\.\s+(.+)$/.exec(trimmed);
+    if(ol){
+      if(listTag!=='ol'){flushList();listTag='ol';}
+      listItems.push(`<li>${inlineMarkdown(ol[1]!)}</li>`);
+      continue;
+    }
+    const ul=/^[-*•]\s+(.+)$/.exec(trimmed);
+    if(ul){
+      if(listTag!=='ul'){flushList();listTag='ul';}
+      listItems.push(`<li>${inlineMarkdown(ul[1]!)}</li>`);
+      continue;
+    }
+    flushList();
+    blocks.push(`<p class="md-paragraph">${inlineMarkdown(line)}</p>`);
+  }
+  flushList();
+  return blocks.length?blocks.join(''):messageContent(value);
 }
 
 type TimelineEvent={id:number;role:string;kind:string;created_at?:string;body:Record<string,unknown>};
@@ -104,8 +138,14 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
  // 用容器持有待定的一轮，避免闭包赋值被 TS 收窄成 never。
  const pendingTurn:{current:{markup:string;eligible:boolean}|null}={current:null};
  // 一轮 = 用户消息之后的所有 ApiX 事件；同一轮共享一个 ApiX 头像与时间线，失败/审批/引用不入折叠。
- let turn:string[]|null=null,turnTime='',turnTail='',turnInterrupted=false;
+ let turn:string[]|null=null,turnTime='',turnStartMs=Number.NaN,turnEndMs=Number.NaN,turnTail='',turnInterrupted=false;
  const foldable=new Set(['activity','protocol_repair','tool_started','tool_result','context_budget']);
+ function formatTurnElapsed(start:number,end:number){
+   if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return '';
+   const sec=Math.round((end-start)/1000);
+   if(sec<=0)return '';
+   return sec>=60?`${Math.floor(sec/60)}m ${sec%60}s`:`${sec}s`;
+ }
  function toolLabel(event:TimelineEvent){
    const tool=String(event.body.tool??'');
    const args=(event.body.args??{}) as Record<string,unknown>;
@@ -131,14 +171,20 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
  }
  function commitPending(){const value=pendingTurn.current;if(value){result+=value.markup;pendingTurn.current=null;}}
  function append(markup:string){if(turn){turn.push(markup);turnTail='record';}else{commitPending();result+=markup;}}
- function beginTurn(event:TimelineEvent){if(!turn){turn=[];turnTime=formatClock(event.created_at);}}
+ function beginTurn(event:TimelineEvent){
+   const ts=Date.parse(String(event.created_at??''));
+   if(!turn){turn=[];turnTime=formatClock(event.created_at);turnStartMs=ts;turnEndMs=ts;}
+   else if(Number.isFinite(ts)){turnEndMs=ts;if(!turnTime)turnTime=formatClock(event.created_at);}
+ }
  function closeTurn(){
    flush();
    if(turn?.length){
      commitPending();
-     pendingTurn.current={markup:html`<article class="assistant-turn"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX${turnTime?' · '+turnTime:''}</small></header>`+turn.join('')+'</article>',eligible:turnTail==='message'&&!turnInterrupted};
+     const elapsed=formatTurnElapsed(turnStartMs,turnEndMs);
+     const foot=html`<footer class="assistant-turn-foot"><span class="turn-meta-spark" aria-hidden="true">✦</span>`+(elapsed?html`<span class="turn-meta-elapsed">耗时 ${elapsed}</span>`:'')+html`<button type="button" class="turn-action-btn" data-copy-turn aria-label="复制本轮回复" title="复制本轮回复">复制</button>`+(turnTime?html`<span class="turn-meta-time">${turnTime}</span>`:'')+html`</footer>`;
+     pendingTurn.current={markup:html`<article class="assistant-turn"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX${turnTime?' · '+turnTime:''}</small></header>`+turn.join('')+foot+'</article>',eligible:turnTail==='message'&&!turnInterrupted};
    }
-   turn=null;turnTime='';turnTail='';turnInterrupted=false;
+   turn=null;turnTime='';turnStartMs=Number.NaN;turnEndMs=Number.NaN;turnTail='';turnInterrupted=false;
  }
  // 只有本轮末尾是助手消息、没有失败工具或待答问题，且会话已静止时，才把它标成收口块。
  // 措辞固定为"本轮收口"，不写"已完成"——前端无法证明任务真的完成。

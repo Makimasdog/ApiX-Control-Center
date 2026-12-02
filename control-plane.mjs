@@ -51,6 +51,7 @@ import {changeBus} from './src/infrastructure/change-bus.mjs';
 import {modelCredentials} from './src/infrastructure/model-credentials.mjs';
 import {createAgentProviders} from './src/models/agent-providers.mjs';
 import {projectDirectory,sameProjectDirectory} from './src/projects/project-folders.mjs';
+import {listProjectFiles,readProjectFilePreview} from './src/projects/project-files.mjs';
 import {inspectCodex,executionArgs} from './dist/src/agents/agent-settings.js';
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -2617,3 +2618,15 @@ export const runInteractions=id=>{runtimeController.details(id);return runtimeCo
 export const answerRunInteraction=(id,interactionId,input)=>runtimeController.interactions.answer(id,interactionId,input);
 
 export const closeAgentRuntimes=()=>runtimeController.shutdown();
+
+export function projectFileTree(projectId, relativePath = '', showHidden = false) {
+  const project = row('SELECT * FROM projects WHERE id=?', projectId);
+  if (!project) throw new Error('项目不存在');
+  return listProjectFiles(project.path, relativePath, {showHidden});
+}
+
+export function projectFileContent(projectId, relativePath = '') {
+  const project = row('SELECT * FROM projects WHERE id=?', projectId);
+  if (!project) throw new Error('项目不存在');
+  return readProjectFilePreview(project.path, relativePath);
+}
