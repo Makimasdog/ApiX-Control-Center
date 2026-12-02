@@ -86,6 +86,11 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='delivery_summary')return html`<details class="assistant-tool-detail"><summary>交付证据 · ${(e.body.verification as Record<string,unknown>)?.verificationStatus??'见引用'} · ${e.body.acceptanceStatus==='accepted'?'ApiX 已自动验收':'尚未正式验收'}</summary><p>本次修改和检查证据如下。</p><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body.result??e.body)) + html`</details>`;
   if(e.kind==='command_started')return html`<details class="assistant-tool-detail"><summary>进程启动 · PID ${e.body.pid}</summary><pre>${JSON.stringify(e.body,null,2)}</pre></details>`;
   if(e.kind==='verification_evidence')return html`<details class="assistant-tool-detail"><summary>${e.body.passed===true?'✓':'!'} 可信检查 ${e.body.checkId} · ${e.body.verificationStatus}</summary><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body)) + html`</details>`;
+  if(e.kind==='delegation_result'&&e.body.kind==='subagent'){
+    const task=(e.body.tasks as Array<Record<string,unknown>>|undefined)?.[0]??{};
+    const completed=['completed','accepted'].includes(String(task.status));
+    return html`<details class="assistant-tool-detail"><summary>${completed?'✓':'!'} 子代理执行结果 · ${task.runtime}</summary><pre>${task.output||'暂无执行输出'}</pre><button type="button" class="text-action" data-child-goal="${e.body.id}">查看任务与交付</button></details>`;
+  }
   if(e.kind==='tool_result'||e.kind==='delegation_result'){
     const r=(e.body.result??{}) as Record<string,unknown>;
     if(e.body.ok!==false&&['edit_file','read_file','write_file'].includes(String(e.body.tool)))return fileCard(e.body.tool,r);

@@ -9,7 +9,7 @@
  * 依赖关系：
  *   - 被员工运行时检测模块调用，用于确认 CLI 工具（如 pi、codex、claude）是否可用
  */
-import {accessSync,constants,statSync} from 'node:fs';
+import {accessSync,constants,readdirSync,statSync} from 'node:fs';
 import {delimiter,isAbsolute,join} from 'node:path';
 
 /**
@@ -33,4 +33,22 @@ export function executableOnPath(name,env=process.env){
     try{if(statSync(path).isFile()){accessSync(path,process.platform==='win32'?constants.F_OK:constants.X_OK);return path;}}catch{}
   }
   return null;
+}
+
+// Codex 桌面版把原生 CLI 放在按版本更新的用户目录下。
+export function codexDesktopExecutable(localAppData){
+  if(!localAppData || !isAbsolute(localAppData))return null;
+  const bin=join(localAppData,'OpenAI','Codex','bin');
+  let directories;
+  try{directories=readdirSync(bin,{withFileTypes:true});}catch{return null;}
+  let latest=null;
+  for(const directory of directories){
+    if(!directory.isDirectory())continue;
+    const path=join(bin,directory.name,'codex.exe');
+    try{
+      const file=statSync(path);
+      if(file.isFile()&&(!latest||file.mtimeMs>latest.modified))latest={path,modified:file.mtimeMs};
+    }catch{/* 程序未安装或更新时该目录暂不可用。 */}
+  }
+  return latest?.path??null;
 }

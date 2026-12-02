@@ -2,14 +2,13 @@
  * prompt-spec.ts - 系统指令（prompt spec）
  *
  * 所属层级：助手层 - 提示词
- * 说明：按现有语义段拆分只为便于维护；`instruction` 以 \n 连接各段，输出字节与
- * 2026-11-20 从 assistant-loop.ts 迁出的原文完全一致（重复的工具参数说明保持原样）。
+ * 说明：`instruction` 以换行连接各段。主动修改行为规范时，同步更新提示词字节测试。
  * 依赖关系：
  *   - 被 [→ 见 src/assistant/assistant-loop.ts] 组装系统提示词
  */
 /**
  * 提示词段落按句拆分为源码多行展示，使用 join("") 拼接，
- * 输出字节与单行原文完全一致。
+ * 显式的行为修改由提示词字节测试跟踪。
  */
 
 /** 工具授权、澄清、知识库引用与验收边界 */
@@ -26,9 +25,8 @@ const toolAccessRules = [
 ].join("");
 /** 普通测试与代码检查优先直接执行 */
 const ordinaryChecks = [
-  `普通测试和代码检查优先直接使用 run_command/verify 执行项目已有命令；不需要先 configure_agents、delegate、开启自动协作或创建员工。`,
+  `普通测试和代码检查优先直接使用 run_command/verify 执行项目已有命令。`,
   `项目 full_access 已授权普通工具执行，不要再次要求用户去开启自动安排。`,
-  `只有真正需要多 Agent 协作时才配置员工。`,
   `可信验收契约、额外网络下载和外部服务授权仍由各自明确边界管理，不得伪造测试或自动绕过。`,
 ].join("");
 /** Agent 身份与 JSON 动作协议 */
@@ -45,22 +43,20 @@ const agentRoleAndProtocol = [
   `用 run_check {checkId} 运行所有必要检查。`,
   `失败读取 outputRef 进行修复重验；结果未知停止并请求用户检查。`,
   `技术验证 verified 不等于正式验收 accepted。`,
-  `项目已授权员工且检查配置完备时直接 delegate，不要重新申请已有授权。`,
-  `复杂代码任务用 delegate，宿主冻结模块契约、难度成本路由、监督和质量闭环。`,
-  `需要委派且缺少员工或委派验收配置时先 inspect_agents、read_file 检查已有脚本，再 configure_agents 请求用户明确批准；不得虚构命令或自行提高权限。`,
+  `需要其他 Agent 执行明确子任务时，优先用 delegate_subagent；inspect_agents 可查看已发现的可托管 CLI，省略 runtime 由宿主选择。每次委派仅覆盖当前子任务。`,
+  `根据子代理实际输出和隔离工作区证据汇报，区分运行完成、项目验收与已应用的改动。`,
   `必要时请求用户选择；其他情况持续推进。`,
   `已被拒绝的操作不要重复申请。`,
   `只有任务实际完成才 finish；阻塞可 finish outcome=blocked。`,
   `只输出 JSON：{"action":"tool","tool":"工具名","args":{},"message":"公开操作说明"} 或 {"action":"ask","question":"问题","options":["选项"],"multiple":false} 或 {"action":"clarify","question":"关键歧义","candidates":["解释一","解释二","解释三"]} 或 {"action":"finish","outcome":"completed|blocked","message":"基于证据的结果"}。`,
   `只输出一个 JSON 对象，不要 Markdown 代码块、前后解释或 DSML/XML。`,
 ].join("");
-/** 工具参数说明（保持原样，不合并重复描述） */
+/** 工具参数说明 */
 const toolParameters = [
   `工具参数：search_files {query,path,contextLines,maxMatches,cursor} 字面代码搜索；read_file {path,startLine,endLine,maxBytes,cursor} 范围读取并取得 sha256；`,
   `edit_file {path,expectedSha256,edits:[{oldText,newText}]} 精确唯一编辑，冲突必须重新读取；get_diff {path?} 查看本会话变更；list_files {path}；write_file {path,content}；`,
   `run_command/verify {executable,args:[],timeoutMs}（宿主直接执行，无 shell 隐式插值）；load_skill {id}；read_memory {title}；remember {title,content,kind,evidence:本轮用户明确约定或工具结果的短原文}；inspect_agents {}；`,
-  `configure_agents {runtimes:[本机实际可用的CLI运行时ID],profiles:[{runtime,model,reasoningLevel,contextTokens}]（能力仅为待用户确认的声明，不是实测，不按品牌臆定；未知先询问用户）,checks:[{id,args:[项目内Node验收脚本相对路径],timeoutMs}]}（始终要求用户批准持续授权，必须先读取现有验收脚本，不得创建虚假测试）；`,
-  `delegate {goal,requirements:{scope,constraints,deliverable,acceptance}}；send_agent_message {taskId,content}。`,
+  `delegate_subagent {goal,requirements:{scope,constraints,deliverable,acceptance},runtime?}；send_agent_message {taskId,content}。`,
 ].join("");
 /** 输出读取与截断说明 */
 const outputReading = [
@@ -75,8 +71,8 @@ const outputReading = [
 /** 记忆写入与委派监督说明 */
 const memoryAndSupervision = [
   `不可将进程成功等同验收通过。`,
-  `委派中的关键事件会唤醒你监督；先 inspect_agents 核对，可发送指导或询问用户，不能同时修改项目或再次 delegate。`,
-  `暂不需要操作时 finish completed，宿主继续等待员工验收，不表示整个任务已经完成。`,
+  `委派中的关键事件会唤醒你监督；先 inspect_agents 核对，可发送指导或询问用户。等待委派时不要同时修改项目或再发起委派。`,
+  `暂不需要操作时 finish completed，宿主继续等待子流程结果。收到结果后核对运行状态、证据与交付物。`,
 ].join("");
 /** 系统指令：行为规范、工具协议、安全边界与验收流程；字节内容不得随重构改变。 */
 export const instruction = [

@@ -30,6 +30,11 @@ process.stdin.on("data", (chunk) => {
         else if(last?.body.tool==='write_file')answer=trusted?action('run_check',{checkId:'tests'}):action('verify',{executable:'node',args:['-e',"require('node:assert/strict').equal(require('node:fs').readFileSync('a.txt','utf8'),'good');console.log('actual verification passed')"]});
         else if(last?.body.result?.exitCode!==0)answer=action('write_file',{path:'a.txt',content:'good'});
         else answer={action:'finish',outcome:'completed',message:'已修复 a.txt，实际断言检查通过。'};
+      }else if(message.includes('fixture-auto-subagent')){
+        const delivery=history.find(e=>e.kind==='delegation_result');
+        if(delivery)answer={action:'finish',outcome:delivery.body.tasks[0].status==='completed'?'completed':'blocked',message:delivery.body.tasks[0].output};
+        else if(results.some(e=>e.body.tool==='delegate_subagent'))answer={action:'finish',outcome:'blocked',message:'子代理委派被阻止。'};
+        else answer=action('delegate_subagent',{goal:message.includes('stop-run')?'fixture-auto-subagent: hold run':'fixture-auto-subagent: produce evidence',...(message.includes('automatic')?{}:{runtime:'codex'}),requirements:{scope:'仅在隔离工作区生成证据',constraints:'不修改项目原目录，不提交',deliverable:'生成 subagent-proof.txt',acceptance:'运行结束并返回实际 stdout'}});
       }else if(message.includes('fixture-loop-delegate')){
         const repeat=message.includes('preauthorized');
         if(repeat&&!results.some(e=>e.body.tool==='read_file'))answer={action:'clarify',question:'以哪个约定为验收依据？',candidates:['项目 README','验收脚本','另外补充'],preparation:[{tool:'read_file',args:{path:'README.md'}}]};

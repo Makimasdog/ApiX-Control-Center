@@ -21,7 +21,7 @@ import {projectBaseline,projectSourceVersion} from './project-baseline.mjs';
 import {projectFingerprint,skillsFor,projectInstructions,fileTool,projectPath} from '../../dist/src/assistant/assistant-tools.js';
 import {sourceBuffer,fileSha} from '../../dist/src/assistant/coding-files.js';
 import {existsSync} from 'node:fs';
-import {executableOnPath} from '../infrastructure/executable.mjs';
+import {codexDesktopExecutable,executableOnPath} from '../infrastructure/executable.mjs';
 import {verificationContract,contractCurrent,verificationFingerprint} from '../../dist/src/assistant/assistant-verification.js';
 import {reviewSnapshot} from '../../dist/src/assistant/assistant-delivery.js';
 import {sourceManifest,treeEvidence,diagnoseNodeProject,boundedJson} from '../../dist/src/validation/node-project.js';
@@ -53,9 +53,14 @@ function codingRecovery(root,paths){for(const path of paths){const file=projectP
  * executablesOnPath - 批量检查指定可执行程序是否存在于 PATH 中
  * @param names - 程序名称列表
  * @param path - 要搜索的 PATH 环境变量值
- * @returns [程序名, 是否找到] 的元组数组
+ * @param localAppData - Windows 用户应用目录
+ * @returns [程序名, 绝对路径或 null] 的元组数组
  */
-function executablesOnPath(names,path){return names.map(name=>[name,executableOnPath(name,{PATH:path})]);}
+function executablesOnPath(names,path,localAppData){
+  const entries=names.map(name=>[name,executableOnPath(name,{PATH:path})]);
+  if(process.platform==='win32')entries.push(['codex:desktop',codexDesktopExecutable(localAppData)]);
+  return entries;
+}
 /** 操作映射表：将主线程发来的操作名称映射到实际函数 */
 const operations={projectBaseline,projectSourceVersion,projectFingerprint,projectInstructions,skillsFor,readProjectTool,codingHashes,codingRecovery,executablesOnPath,verificationContract,contractCurrent,verificationFingerprint,reviewSnapshot,sourceManifest,treeEvidence,diagnoseNodeProject,boundedJson,prepareNpmWorkspace,npmDependencies};
 // 消息处理：接收 {operation, args} 指令，执行后将结果或错误回传给主线程

@@ -13,6 +13,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { createTaskScheduler } from '../src/coordination/task-scheduler.mjs';
 import { createRuntimeAdapters } from '../dist/src/agents/runtime-adapters.js';
+import {codexDesktopExecutable} from '../src/infrastructure/executable.mjs';
 import { BUILTIN_PROVIDERS } from '../dist/src/models/model-providers.js';
 import { createCodeHandoffs } from '../src/projects/code-handoffs.mjs';
 import {startModelFixture} from './fake-model-http.mjs';
@@ -163,7 +164,7 @@ test('adapter registration distinguishes invalid IDs from builtins without repla
     for(const id of ['Pi','Claude Code','qoder_cli','1-worker','worker.cli'])assert.throws(()=>adapters.register({...input,id}),/以小写英文字母开头/);
     for(const id of ['pi','codex','claude','gemini','opencode','kimi']){
       const before=adapters.command(id);
-      assert.throws(()=>adapters.register({id}),error=>error.message.includes('已有内置适配器')&&error.message.includes('注册员工')&&error.message.includes('重新扫描'));
+      assert.throws(()=>adapters.register({id}),error=>error.message.includes('已有内置适配器')&&error.message.includes('子代理与任务')&&error.message.includes('重新扫描'));
       assert.deepEqual(adapters.command(id),before);
     }
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM apix_adapters').get().n,0);
@@ -221,6 +222,114 @@ test('Assistant HTTP choice survives refresh and default permission asks before 
   assert.equal(write.pending.tool,'write_file');await assert.rejects(()=>readFile(join(h.project,'a.txt')));
   await h.request(`/api/assistant/sessions/${write.id}/stop`,{});
 }));
+
+test('Main assistant dispatches discovered subagents with only its own scoped authorization',async()=>harness(async h=>{
+  const snapshot=await h.request('/api/snapshot');
+  assert.equal(snapshot.employees.length,0);
+  assert(snapshot.runtimes.some(runtime=>runtime.id==='codex'&&runtime.available&&runtime.managed));
+  const projectId=(await h.request('/api/projects',{name:'scoped delegation',path:h.project})).id;
+  for(const [version,mode] of ['ask_approval','full_access','read_only'].entries()){
+    if(version)await h.request('/api/permissions',{projectId,subject:'apix',mode,version:version-1});
+    const initial=await h.request('/api/permissions?projectId='+projectId);
+    const before=(await h.request('/api/snapshot')).runs.length;
+    const parent=await h.request('/api/assistant/sessions',{projectId});
+    const path='/api/assistant/sessions/'+parent.id;
+    await h.request(path+'/messages',{content:'fixture-auto-subagent'+(mode==='full_access'?' automatic':'')});
+    if(mode==='ask_approval'){
+      const waiting=await waitFor(async()=>{const s=await h.request(path);return s.pending?s:null;});
+      assert.equal(waiting.pending.tool,'delegate_subagent');
+      assert.equal((await h.request('/api/snapshot')).runs.length,before);
+      await h.request(path+'/reply',{version:waiting.version,requestId:waiting.pending.id,approved:true});
+    }
+    const final=await waitFor(async()=>{const s=await h.request(path);
+      assert.equal(s.pending,null,JSON.stringify(s.events.slice(-4)));
+      if(s.status==='attention'){assert.equal(mode,'read_only',JSON.stringify(s.events.slice(-5)));return s;}
+      return ['completed','blocked'].includes(s.status)?s:null;
+    });
+    assert.equal(final.events.filter(e=>e.kind==='request'&&e.body.tool==='delegate_subagent').length,mode==='ask_approval'?1:0);
+    const prompt=h.model.calls.find(call=>call.body.messages?.at(-1)?.content?.includes('fixture-auto-subagent'))?.body.messages.at(-1).content;
+    assert.match(prompt,/"subagents":\[\{"runtime":"codex","name":"Codex CLI"\}\]/);
+    assert.match(prompt,/"name":"delegate_subagent"/);
+    assert.doesNotMatch(prompt,/"name":"(?:configure_agents|delegate)"/);
+    const latest=await h.request('/api/snapshot');
+    assert.equal(latest.employees.length,0);
+    assert.deepEqual(await h.request('/api/permissions?projectId='+projectId),initial);
+    if(mode==='read_only'){
+      assert(!final.events.some(e=>e.kind==='tool_started'&&e.body.tool==='delegate_subagent'));
+      assert.equal(latest.runs.length,before);
+      continue;
+    }
+    assert.equal(final.status,'completed',JSON.stringify(final.events.slice(-6)));
+    assert.equal(final.child_session_id,null);
+    assert.equal(latest.runs.length,before+1);
+    const result=final.events.find(e=>e.kind==='delegation_result').body;
+    const [task]=result.tasks;
+    assert.equal(task.runtime,'codex');
+    assert.equal(task.status,'completed',JSON.stringify(task));
+    assert.equal(task.run.exit_code,0);
+    assert(task.artifactId);
+    assert.equal(task.output.trim(),'actual scoped CLI output');
+    assert.equal(task.deliveryCommit,null);
+    assert.notEqual(resolve(task.workspacePath),resolve(h.project));
+    assert.equal(resolve(await readFile(join(task.workspacePath,'subagent-proof.txt'),'utf8')),resolve(task.workspacePath));
+    await assert.rejects(readFile(join(h.project,'subagent-proof.txt')), {code:'ENOENT'});
+    const child=await h.request('/api/coordination/sessions/'+result.id);
+    assert.equal(child.tasks.length,1);
+    await h.request('/api/permissions',{projectId,subject:child.tasks[0].employee_id,mode:'full_access',version:0},400);
+    const audit=new DatabaseSync(join(h.dir,'data','apix.sqlite'),{readOnly:true});
+    try{
+      assert.equal(audit.prepare('SELECT source FROM apix_grants WHERE task_id=?').get(task.id).source,'assistant');
+      const grant=audit.prepare("SELECT payload FROM apix_ledger WHERE aggregate_id=? AND kind='execution.authorized'").get(task.id);
+      const scope=JSON.parse(grant.payload).assistant;
+      assert.equal(scope.sessionId,parent.id);
+      assert.equal(scope.approved,mode==='ask_approval');
+      assert.equal(scope.toolEventId,final.events.find(e=>e.kind==='tool_started'&&e.body.tool==='delegate_subagent').id);
+    }finally{audit.close();}
+    assert(result.reports.some(report=>report.payload.includes('fixture mailbox evidence')));
+  }
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:2});
+  const parent=await h.request('/api/assistant/sessions',{projectId});
+  const path='/api/assistant/sessions/'+parent.id;
+  await h.request(path+'/messages',{content:'fixture-auto-subagent stop-run'});
+  const active=await waitFor(async()=>{
+    const s=await h.request(path);
+    if(s.status==='attention')throw new Error(JSON.stringify(s.events.slice(-5)));
+    if(s.status!=='waiting_agents')return null;
+    const child=await h.request('/api/coordination/sessions/'+s.child_session_id);
+    const task=child.tasks[0];
+    return task.status==='running'?task:null;
+  });
+  await h.request(path+'/stop',{});
+  const stopped=await waitFor(async()=>{
+    const detail=await h.request('/api/tasks/'+active.id+'/details');
+    return detail.task.status==='cancelled'?detail:null;
+  });
+  assert.equal((await h.request(path)).status,'stopped');
+  assert(stopped.runs.every(run=>run.status==='cancelled'));
+
+  const executionPath=`/api/projects/${projectId}/execution`;
+  await h.request(executionPath,{version:0,paused:true});
+  const queuedParent=await h.request('/api/assistant/sessions',{projectId});
+  const queuedPath='/api/assistant/sessions/'+queuedParent.id;
+  await h.request(queuedPath+'/messages',{content:'fixture-auto-subagent'});
+  const queuedTask=await waitFor(async()=>{
+    const s=await h.request(queuedPath);
+    if(!s.child_session_id)return null;
+    const child=await h.request('/api/coordination/sessions/'+s.child_session_id);
+    return child.tasks[0].status==='queued'?child.tasks[0]:null;
+  });
+  const beforeRevocation=await h.request('/api/tasks/'+queuedTask.id+'/details');
+  assert.equal(beforeRevocation.runs.length,0);
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:3});
+  await h.request(executionPath,{version:1,paused:false});
+  const revoked=await waitFor(async()=>{
+    const s=await h.request(queuedPath);
+    return s.events.find(e=>e.kind==='delegation_result');
+  });
+  assert.equal(revoked.body.tasks[0].status,'cancelled');
+  const afterRevocation=await h.request('/api/tasks/'+queuedTask.id+'/details');
+  assert.equal(afterRevocation.runs.length,0);
+},Object.fromEntries(['PI','CLAUDE','GEMINI','OPENCODE','KIMI'].map(id=>[`APIX_${id}_ENTRY`,join(root,'test/missing-subagent-fixture.mjs')]))));
 
 test('Assistant loop approves setup, delegates through frozen contracts and resumes after repair and integrated acceptance',async()=>harness(async h=>{
   await writeFile(join(h.project,'verify.mjs'),"import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';assert.equal(readFileSync('a.txt','utf8'),'good');console.log('actual child check passed');");
@@ -432,9 +541,17 @@ test('Windows npm shims resolve package bin entries without a shell', {skip:proc
       await writeFile(join(packageDir,entry),'fixture');
       await writeFile(join(dir,`${runtime}.cmd`),'fixture');
     }
+    const nativeCodex=join(dir,'OpenAI','Codex','bin','current','codex.exe');
+    await mkdir(dirname(nativeCodex),{recursive:true});
+    await writeFile(nativeCodex,'fixture');
+    const codexShim=join(dir,'codex.cmd');
+    await writeFile(codexShim,'fixture');
     const row=(sql,...params)=>db.prepare(sql).get(...params);
     const rows=(sql,...params)=>db.prepare(sql).all(...params);
-    const adapters=createRuntimeAdapters({db,row,rows,now:()=>new Date().toISOString()},name=>['gemini','opencode'].includes(name)?join(dir,`${name}.cmd`):null);
+    const entries={gemini:join(dir,'gemini.cmd'),opencode:join(dir,'opencode.cmd'),codex:codexShim,'codex:desktop':codexDesktopExecutable(dir)};
+    const adapters=createRuntimeAdapters({db,row,rows,now:()=>new Date().toISOString()},name=>entries[name]??null);
+    assert.deepEqual(adapters.command('codex'),{executable:nativeCodex,prefix:[]});
+    assert(adapters.catalog().find(item=>item.id==='codex').available);
     assert.equal(adapters.command('gemini').executable,process.execPath);
     assert.equal(adapters.command('gemini').prefix[0],join(dir,'node_modules','@google','gemini-cli','bundle','gemini.js'));
     assert.equal(adapters.command('opencode').executable,join(dir,'node_modules','opencode-ai','bin','opencode.exe'));

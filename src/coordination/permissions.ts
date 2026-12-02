@@ -20,6 +20,9 @@ import type { Memory } from './memory.js';
 
 import {ensureModuleSchema} from '../infrastructure/schema.js';
 
+export const isSubagent = (id: string | null | undefined) => id?.startsWith('subagent:') === true;
+export interface AssistantGrant { sessionId: string; toolEventId: number; policyVersion: number; approved: boolean }
+
 /**
  * createPermissions - 创建权限管理实例
  * @param store - 数据库存储层
@@ -53,7 +56,7 @@ export function createPermissions(store: Store, memory: Memory) {
   function save(projectId: string, subject: string, mode: PermissionMode, expectedVersion: number, source: 'user' | 'workflow' = 'user'): Policy {
     if (!['full_access', 'ask_approval', 'read_only'].includes(mode)) throw new Error('权限模式无效');
     if (!row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('项目不存在');
-    if (subject !== 'apix' && !row('SELECT id FROM employees WHERE id=? AND deleted_at IS NULL', subject)) throw new Error('员工不存在');
+    if (subject !== 'apix' && (isSubagent(subject) || !row('SELECT id FROM employees WHERE id=? AND deleted_at IS NULL', subject))) throw new Error('员工不存在');
     const old = get(projectId, subject);
     if (old.version !== expectedVersion) throw new Error('权限已更新，请刷新后重试'); // 乐观锁冲突
     db.prepare('INSERT INTO apix_policies(project_id,subject,mode,version,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(project_id,subject) DO UPDATE SET mode=excluded.mode,version=excluded.version,updated_at=excluded.updated_at').run(projectId, subject, mode, old.version + 1, now());
@@ -71,6 +74,7 @@ export function createPermissions(store: Store, memory: Memory) {
    *   两者都为 full_access 才 allow；其余情况 ask。
    */
   function decision(projectId: string, employeeId: string): 'allow' | 'ask' | 'deny' {
+    if (isSubagent(employeeId)) return 'deny';
     const modes = [get(projectId).mode, get(projectId, employeeId).mode];
     return modes.includes('read_only') ? 'deny' : modes.every(m => m === 'full_access') ? 'allow' : 'ask';
   }
@@ -84,11 +88,18 @@ export function createPermissions(store: Store, memory: Memory) {
    * 设计意图：记录授权时的 manager 和 employee 版本号，
    *   后续 assertGranted() 会比对版本号，实现权限收紧穿透。
    */
-  function grant(taskId: string, projectId: string, employeeId: string, source: 'user' | 'policy') {
+  function grant(taskId: string, projectId: string, employeeId: string, authorization: 'user' | 'policy' | AssistantGrant) {
+    const manager = get(projectId);
+    const employee = get(projectId, employeeId);
+    const scoped = typeof authorization === 'object';
+    const source = scoped ? 'assistant' : authorization;
     const result = decision(projectId, employeeId);
-    if (result === 'deny' || (source === 'policy' && result !== 'allow')) throw new Error('当前权限不允许执行；请检查 ApiX 与员工权限');
-    db.prepare('INSERT OR REPLACE INTO apix_grants(task_id,project_id,employee_id,manager_version,employee_version,source,created_at) VALUES (?,?,?,?,?,?,?)').run(taskId, projectId, employeeId, get(projectId).version, get(projectId, employeeId).version, source, now());
-    memory.append(projectId, taskId, 'execution.authorized', { employeeId, source, manager: get(projectId), employee: get(projectId, employeeId) }, source === 'user' ? 'user' : 'apix');
+    const allowed = scoped
+      ? isSubagent(employeeId) && manager.version === authorization.policyVersion && (manager.mode === 'full_access' || manager.mode === 'ask_approval' && authorization.approved)
+      : result !== 'deny' && (source !== 'policy' || result === 'allow');
+    if (!allowed) throw new Error('当前权限不允许执行；请检查 ApiX 与员工权限');
+    db.prepare('INSERT OR REPLACE INTO apix_grants(task_id,project_id,employee_id,manager_version,employee_version,source,created_at) VALUES (?,?,?,?,?,?,?)').run(taskId, projectId, employeeId, manager.version, employee.version, source, now());
+    memory.append(projectId, taskId, 'execution.authorized', { employeeId, source, manager, employee, ...(scoped ? {assistant:authorization} : {}) }, source === 'user' ? 'user' : 'apix');
   }
 
   /**
@@ -100,8 +111,10 @@ export function createPermissions(store: Store, memory: Memory) {
    * 设计意图：每次执行前调用，确保授权令牌未被权限变更穿透。
    */
   function assertGranted(taskId: string, projectId: string, employeeId: string) {
-    const g = row<{manager_version: number; employee_version: number;project_id:string;employee_id:string}>('SELECT * FROM apix_grants WHERE task_id=?', taskId);
-    if (!g || g.project_id!==projectId || g.employee_id!==employeeId || g.manager_version !== get(projectId).version || g.employee_version !== get(projectId, employeeId).version || decision(projectId, employeeId) === 'deny') throw new Error('执行授权缺失或已失效，请重新审查计划');
+    const g = row<{manager_version: number; employee_version: number;project_id:string;employee_id:string;source:string}>('SELECT * FROM apix_grants WHERE task_id=?', taskId);
+    const manager = get(projectId);
+    const denied = isSubagent(employeeId) ? g?.source !== 'assistant' || manager.mode === 'read_only' : decision(projectId, employeeId) === 'deny';
+    if (!g || g.project_id!==projectId || g.employee_id!==employeeId || g.manager_version !== manager.version || g.employee_version !== get(projectId, employeeId).version || denied) throw new Error('执行授权缺失或已失效，请重新审查计划');
   }
   return { get, save, decision, grant, assertGranted };
 }

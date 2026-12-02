@@ -15,6 +15,25 @@ process.stdin.on("end", async () => {
   if (prompt.startsWith("hold-codex:")) await delay(2000);
   const modelIndex=process.argv.indexOf('--model');process.stdout.write(JSON.stringify({type:'thread.started',thread_id:'fake',...(modelIndex>=0?{model:process.argv[modelIndex+1]}:{})})+'\n');
   const task=prompt.split('\n',1)[0];
+  if(task.startsWith('fixture-auto-subagent:')){
+    const sandbox=process.argv.indexOf('--sandbox');
+    if(sandbox<0||process.argv[sandbox+1]!=='workspace-write'||process.argv.some(arg=>arg.startsWith('--dangerously')))throw new Error('expected native workspace-write sandbox');
+    const response=await fetch(process.env.APIX_MAILBOX_URL+'/messages',{
+      method:'POST',headers:{Authorization:'Bearer '+process.env.APIX_AGENT_TOKEN,'Content-Type':'application/json'},
+      body:JSON.stringify({to:'apix-director',type:'event',idempotencyKey:'scoped-evidence',payload:{kind:'progress_update',summary:'fixture mailbox evidence',blocked:false}}),
+    });
+    if(!response.ok)throw new Error('scoped mailbox failed: '+await response.text());
+    writeFileSync('subagent-proof.txt',process.cwd());
+    const evidence=await fetch(process.env.APIX_MAILBOX_URL+'/tools/read_file',{
+      method:'POST',headers:{Authorization:'Bearer '+process.env.APIX_AGENT_TOKEN,'Content-Type':'application/json'},
+      body:JSON.stringify({path:'subagent-proof.txt'}),
+    });
+    if(!evidence.ok)throw new Error('scoped workspace read failed: '+await evidence.text());
+    if(task.endsWith('hold run'))await delay(20000);
+    process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'actual scoped CLI output'}})+'\n');
+    process.stdout.write('{"type":"turn.completed"}\n');
+    return;
+  }
   if(task.includes('terminal-question')){
     const answer=prompt.match(/ApiX 已答复终端提问：([^\n]+)/)?.[1];
     if(!answer){

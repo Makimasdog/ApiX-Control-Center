@@ -137,7 +137,7 @@ function go(page) {
   // 设置页有自己的分区导航，收起侧栏的对话历史，聚焦当前分区。
   const sidebarHistory = $("#sidebar-history");
   if (sidebarHistory) sidebarHistory.hidden = page === "settings";
-  const pageTitle = { assistant: "对话", settings: "应用与协作设置", overview: "管理总览", coordinator: "协作进度", workspace: "工作台", director: "Director", missions: "任务与员工", employee: "员工详情", memory: "项目记忆", knowledge:"知识库与工具安全", projects: "项目管理", resources: "Skills 与 MCP" }[page] ?? "工作区";
+  const pageTitle = { assistant: "对话", settings: "应用与协作设置", overview: "管理总览", coordinator: "协作进度", workspace: "工作台", director: "Director", missions: "子代理与任务", employee: "员工详情", memory: "项目记忆", knowledge:"知识库与工具安全", projects: "项目管理", resources: "Skills 与 MCP" }[page] ?? "工作区";
   $("#breadcrumb-page").textContent = pageTitle;
   document.title = `${pageTitle} · ApiX`;
   document.dispatchEvent(new CustomEvent("apix:page", { detail: page }));
@@ -224,17 +224,18 @@ function renderProjects() {
 function renderAgents() {
   $("#runtime-grid").innerHTML = data.runtimes.map((item) => {
     const active = data.runs.filter((run) => run.runtime === item.id && ["running", "stopping"].includes(run.status)).length;
-    return html`<article class="resource-card"><div class="item-card-top"><span class="item-icon model">` + (icon("terminal")) + html`</span><span class="${item.available ? "selected-label" : "type-label"}">${item.available ? item.managed ? active ? `${active} 个运行中` : "可托管" : "已发现" : "未发现"}</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.stateSource} · ${item.managed ? "ApiX 可启动、观察与请求停止托管 Run" : item.available ? "桌面应用已发现；暂无经过验证的会话/执行适配器" : "未检测到本机应用；暂无托管适配器"}</p><div class="item-card-bottom">` + (item.managed && item.available ? html`<button class="text-action" data-register-runtime="${item.id}">注册为员工</button>` : html`<span class="type-label">${item.available ? "仅发现" : "未安装"}</span>`) + html`</div></article>`;
+    return html`<article class="resource-card"><div class="item-card-top"><span class="item-icon model">` + (icon("terminal")) + html`</span><span class="${item.available ? "selected-label" : "type-label"}">${item.available ? item.managed ? active ? `${active} 个运行中` : "可委派" : "已发现" : "未发现"}</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.stateSource} · ${item.managed ? "通过主对话委派，在任务中查看运行和停止" : item.available ? "桌面应用已发现；暂无经过验证的会话/执行适配器" : "未检测到本机应用；暂无托管适配器"}</p></article>`;
   }).join("");
+  $("#legacy-employees").hidden = data.employees.length === 0;
   $("#agent-grid").innerHTML = data.employees.map((item) => {
     const runtime = data.runtimes.find((entry) => entry.id === item.runtime);
     const available = !!item.enabled && !!runtime?.available;
     const active = data.tasks.filter((task) => task.employee_id === item.id && ["running", "stopping"].includes(task.status)).length;
     return html`<article class="resource-card ${item.enabled ? "" : "off"}"><div class="item-card-top"><span class="item-icon skill">` + (icon("spark")) + html`</span><span class="${available ? "selected-label" : "type-label"}">${!item.enabled ? "已停用" : !runtime?.available ? "Runtime 不可用" : active ? `${active} 个任务运行中` : "待命"}</span></div><h3 class="item-card-title"><button class="employee-link" data-open-employee="${item.id}">${item.name}</button></h3><p class="item-card-description">${item.role} · ${item.department || "未分组"} · ${runtime?.name ?? item.runtime}</p><div class="item-card-bottom"><button class="text-action" data-open-employee="${item.id}">查看详情</button><div><button class="text-action" data-edit-employee="${item.id}">编辑</button> <button class="text-action danger" data-delete-employee="${item.id}">删除</button></div></div></article>`;
-  }).join("") || html`<div class="empty-card">还没有员工。先从已发现的 Runtime 注册一个岗位。</div>`;
+  }).join("");
   const select = $("#employee-select"); const current = select.value;
   const availableEmployees = data.employees.filter((item) => item.enabled && data.runtimes.some((runtime) => runtime.id === item.runtime && runtime.available && runtime.managed));
-  select.innerHTML = html`<option value="">${availableEmployees.length ? "选择员工" : "请先注册可用员工"}</option>` + availableEmployees.map((item) => html`<option value="${item.id}">${item.name} · ${item.role}</option>`).join("");
+  select.innerHTML = html`<option value="">${availableEmployees.length ? "选择员工" : "暂无可用的历史员工"}</option>` + availableEmployees.map((item) => html`<option value="${item.id}">${item.name} · ${item.role}</option>`).join("");
   if (availableEmployees.some((item) => item.id === current)) select.value = current;
 }
 function renderTasks() {
@@ -313,10 +314,9 @@ function openEditor(kind, id = null) {
   }
   const existing = kind === "employee" ? data.employees.find((item) => item.id === id) : kind === "department" ? data.departments.find((item) => item.id === id) : kind === "resume" ? data.tasks.find((item) => item.id === id) : kind === "memory" ? data.memories.find((item) => item.id === id) : kind === "conversation" ? data.conversations.find((item) => item.id === id) : data.projects.find((item) => item.id === id);
   if (existing) { $("#dialog-kicker").textContent = "编辑配置"; $("#dialog-title").textContent = { employee: "编辑员工", department: "更换部门经理", resume: "继续未完成任务", project: "编辑项目", memory: "编辑记忆", conversation: "重命名对话" }[kind]; }
-  else $("#dialog-title").textContent = { project: "添加项目", employee: "注册员工", skill: "添加 Skill", mcp: "添加 MCP 服务" }[kind];
+  else $("#dialog-title").textContent = { project: "添加项目", skill: "添加 Skill", mcp: "添加 MCP 服务" }[kind];
   const field = (label, name, placeholder = "", value = "") => html`<label>${label}<input name="${name}" required maxlength="500" placeholder="${placeholder}" value="${value}" /></label>`;
   $("#dialog-fields").innerHTML = kind === "project" ? field("项目名称", "name", "ApiX 开发", existing?.name) + field("项目文件夹绝对路径", "path", "E:\\Projects\\ApiX", existing?.path) + html`<button type="button" class="outline-button" data-choose-project-folder>选择文件夹</button>` + (existing ? "" : '<label><input type="checkbox" name="createDirectory">目录不存在时创建目录</label>') + html`<p id="project-editor-error" role="alert"></p><label>描述<input name="description" maxlength="500" value="${existing?.description}" /></label>` : kind === "employee" ? html`<label>Runtime<select name="runtime" ${existing ? "disabled" : ""}>` + (data.runtimes.map((item) => html`<option value="${item.id}" ${item.id === (existing?.runtime ?? id) ? "selected" : ""}>${item.name}${item.available ? "" : "（未安装）"}</option>`).join("")) + html`</select></label>` + field("员工名称", "name", "例如：代码审查员", existing?.name) + field("岗位", "role", "例如：代码审查", existing?.role) + html`<label>部门<input name="department" maxlength="100" value="${existing?.department}" placeholder="例如：研发部" /></label><label>状态<select name="enabled"><option value="true" ${existing?.enabled === 0 ? "" : "selected"}>启用</option><option value="false" ${existing?.enabled === 0 ? "selected" : ""}>停用</option></select></label>` : kind === "department" ? field("部门名称", "name", "例如：研发部", existing?.name) + html`<label>经理员工<select name="managerId" required>` + (data.employees.filter((item) => item.enabled).map((item) => html`<option value="${item.id}" ${item.id === existing.manager_id ? "selected" : ""}>${item.name}</option>`).join("")) + html`</select></label>` : kind === "resume" ? html`<p class="form-note">旧进程可能仍有副作用。继续操作会创建一条新的待审批任务，请先核对项目当前状态。</p><label>执行员工<select name="employeeId" required>` + (data.employees.filter((item) => item.enabled).map((item) => html`<option value="${item.id}" ${item.id === existing.employee_id ? "selected" : ""}>${item.name}</option>`).join("")) + html`</select></label><label>补充要求<textarea name="instruction" maxlength="4000" placeholder="例如：先检查已修改文件和测试结果，再继续"></textarea></label>` : kind === "memory" ? field("标题", "title", "", existing?.title) + html`<label>内容<textarea name="content" required maxlength="10000">${existing?.content}</textarea></label>` : kind === "conversation" ? field("对话标题", "title", "", existing?.title) : kind === "skill" ? field("Skill 名称", "name") + field("用途描述", "description") + html`<label>简要指令<textarea name="instructions" maxlength="1000"></textarea></label>` : field("服务名称", "name") + field("用途描述", "description") + html`<label>传输<select name="transport"><option>stdio</option><option>http</option></select></label>` + field("命令或 URL", "target");
-  if (kind === "employee" && !existing) for (const option of $$("#dialog-fields select[name=runtime] option")) if (!data.runtimes.some((item) => item.id === option.value && item.available && item.managed)) option.remove();
   $("#editor-dialog").showModal();
 }
 async function mutate(path, body) { try { await api(path, body); await refresh(); } catch (error) { toast(error.message); } }
@@ -344,7 +344,7 @@ $(".resource-tabs").addEventListener("keydown", event => {
 });
 
 document.addEventListener("click", async (event) => {
-  const target = event.target.closest("[data-page-target],[data-select-project],[data-edit-project],[data-register-runtime],[data-open-employee],[data-edit-employee],[data-delete-employee],[data-open-task],[data-view-task],[data-select-conversation],[data-rename-conversation],[data-resume-task],[data-edit-memory],[data-delete-memory],[data-edit-department],[data-edit-plan-task],[data-approve-plan],[data-cancel-plan],[data-plan-approve],[data-approve],[data-reject],[data-stop],[data-accept],[data-revise],[data-toggle-skill],[data-toggle-mcp],[data-remove-skill],[data-remove-mcp],[data-resource-tab],[data-apply-integration]");
+  const target = event.target.closest("[data-page-target],[data-select-project],[data-edit-project],[data-open-employee],[data-edit-employee],[data-delete-employee],[data-open-task],[data-view-task],[data-select-conversation],[data-rename-conversation],[data-resume-task],[data-edit-memory],[data-delete-memory],[data-edit-department],[data-edit-plan-task],[data-approve-plan],[data-cancel-plan],[data-plan-approve],[data-approve],[data-reject],[data-stop],[data-accept],[data-revise],[data-toggle-skill],[data-toggle-mcp],[data-remove-skill],[data-remove-mcp],[data-resource-tab],[data-apply-integration]");
   if (!target) return;
   const d = target.dataset;
   if (d.pageTarget) go(d.pageTarget);
@@ -355,7 +355,6 @@ document.addEventListener("click", async (event) => {
   }
   else if (d.selectProject) { selectedProjectId = d.selectProject; localStorage.setItem("apix.selectedProject", selectedProjectId); selectedConversationId = data.conversations.find((item) => item.project_id === selectedProjectId)?.id ?? null; selectedTaskId = null; selectedDetails = null; profileLoadedProjectId = null; renderedProposalKey = null; memoryResults = null; $("#memory-search-input").value = ""; await refresh(); go("assistant"); }
   else if (d.editProject) openEditor("project", d.editProject);
-  else if (d.registerRuntime) openEditor("employee", d.registerRuntime);
   else if (d.openEmployee) { go('employee'); document.dispatchEvent(new CustomEvent('apix:open-employee',{detail:d.openEmployee})); }
   else if (d.editEmployee) openEditor("employee", d.editEmployee);
   else if (d.deleteEmployee) { const employee = data.employees.find((item) => item.id === d.deleteEmployee); if (employee && await confirmAction("删除员工", `删除 ${employee.name} 后，历史任务和运行审计仍保留姓名。若该员工是部门经理或有活动任务，请先处理。`)) { await mutate(`/api/employees/${employee.id}/delete`, {}); } }
@@ -409,7 +408,7 @@ document.addEventListener("click", async (event) => {
 async function submitChat(parallel) {
   if (!selectedProjectId) { toast("请先添加并选择项目"); go("projects"); return; }
   const prompt = $("#chat-input").value.trim(); const employeeId = $("#employee-select").value;
-  if (!employeeId) { toast("请先在任务与员工页注册可用员工"); go("missions"); return; }
+  if (!employeeId) { toast("可在对话中让 ApiX 委派本机子代理"); go("assistant"); return; }
   if (!prompt) return;
   try { const created = await api("/api/tasks", { projectId: selectedProjectId, conversationId: parallel ? null : selectedConversationId, employeeId, prompt }); $("#chat-input").value = ""; selectedConversationId = created.conversationId; selectedTaskId = created.taskId; await refresh(); go("workspace"); toast(parallel ? "已在独立对话创建并行任务，请审查启动审批" : "任务已创建，请审查启动审批"); } catch (error) { toast(error.message); }
 }
@@ -485,7 +484,7 @@ $("#editor-form").addEventListener("submit", (event) => {
   void withFormBusy(form, async () => {
   const values = Object.fromEntries(new FormData(form));
   if (editing.kind === "project") { values.createDirectory = values.createDirectory === "on"; values.path=values.path.trim(); $("#project-editor-error").textContent=""; try { const created = await api(editing.id ? `/api/projects/${editing.id}` : "/api/projects", values); snapshotETag='';await refresh();if (created.id) { selectedProjectId = created.id; localStorage.setItem("apix.selectedProject", created.id);await refresh(); } toast('项目已保存'); } catch (error) { $("#project-editor-error").textContent=error.message; return; } }
-  else if (editing.kind === "employee") { try { values.enabled = values.enabled === "true"; if (!values.runtime) values.runtime = data.employees.find((item) => item.id === editing.id)?.runtime ?? editing.id; await api(data.employees.some((item) => item.id === editing.id) ? `/api/employees/${editing.id}` : "/api/employees", values); await refresh(); } catch (error) { toast(error.message); return; } }
+  else if (editing.kind === "employee") { try { values.enabled = values.enabled === "true"; if (!values.runtime) values.runtime = data.employees.find((item) => item.id === editing.id)?.runtime ?? editing.id; await api(`/api/employees/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "department") { try { await api(`/api/departments/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "plan-task") { try { await api(`/api/tasks/${editing.id}/revise`, values); await refresh(); toast("步骤已修改，请重新审批"); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "conversation") { try { await api(`/api/conversations/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
@@ -499,7 +498,6 @@ $("#sidebar-add-project").addEventListener("click", () => openEditor("project"))
 $("#add-project").addEventListener("click", () => openEditor("project"));
 $("#add-skill").addEventListener("click", () => openEditor("skill"));
 $("#add-mcp").addEventListener("click", () => document.dispatchEvent(new CustomEvent("apix:configure-mcp")));
-$("#add-employee").addEventListener("click", () => openEditor("employee"));
 $("#scan-agents").addEventListener("click", async () => { try { await api("/api/runtimes/scan", {}); await refresh(); toast("已重新扫描本机 Agent"); } catch (error) { toast(error.message); } });
 $("#dialog-close").addEventListener("click", () => $("#editor-dialog").close());
 $("#task-details-close").addEventListener("click", () => $("#task-details-dialog").close());

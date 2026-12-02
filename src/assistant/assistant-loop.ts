@@ -156,11 +156,12 @@ export function createAssistantLoop(deps:Dependencies){
   const usage=createTokenUsage(deps);
   ensureModuleSchema(db, "assistant-assistant-loop-4");
   const saving=(id:string)=>row<{mode:string}>('SELECT mode FROM assistant_optimization WHERE session_id=?',id)?.mode==='saving';
-  // 模型看到的目录可以精简，但实际执行仍使用完整 registry 做参数和权限检查。
-  function catalog(s:AssistantSession){return optimizedCatalog(registry(s).catalog(),saving(s.id),rows<{name:string}>('SELECT name FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>t.name));}
+  // 默认模型目录只提供子代理委派，历史请求继续由完整工具表校验。
+  function modelTools(s:AssistantSession){return registry(s).catalog().filter(tool=>tool.name!=='configure_agents'&&tool.name!=='delegate');}
+  function catalog(s:AssistantSession){return optimizedCatalog(modelTools(s),saving(s.id),rows<{name:string}>('SELECT name FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>t.name));}
   const outputs=createContextOutputs(deps),projection=createPromptProjection(deps,outputs),compaction=createContextCompaction(deps);let cachedRegistry=createToolRegistry(),registryKey='';
   const stable=(id:string)=>projection.settings(id).promptStrategy==='stable-prefix-v1';
-  function stableCatalog(s:AssistantSession){return optimizedCatalog(registry(s).catalog().filter(t=>builtinTools.some(b=>b.name===t.name)).sort((a,b)=>a.name.localeCompare(b.name,'en')),saving(s.id),[]);}
+  function stableCatalog(s:AssistantSession){return optimizedCatalog(modelTools(s).filter(t=>builtinTools.some(b=>b.name===t.name)).sort((a,b)=>a.name.localeCompare(b.name,'en')),saving(s.id),[]);}
   function discoveredCatalog(s:AssistantSession){const names=new Set(rows<{name:string}>('SELECT name FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>t.name));return registry(s).catalog().filter(t=>names.has(t.name));}
   function registry(s:AssistantSession){const found=new Map(rows<{name:string;version:string}>('SELECT name,version FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>[t.name,t.version]));const extra=[...(deps.skillTools?.(s.project_id)??[]),...(deps.toolDefinitions?.(s.project_id)??[]).filter(t=>found.get(t.name)===t.version)],available=commandCapabilities().managedCommands.available;const key=JSON.stringify([extra,available]);if(key!==registryKey){cachedRegistry=createToolRegistry(extra,available);registryKey=key;}return cachedRegistry;}
   historyColumns(deps,'assistant');
@@ -447,7 +448,7 @@ export function createAssistantLoop(deps:Dependencies){
     try{
       const result=await dispatchToolCall({
         id,session:s,tool,args,approved,definition,readonly,controller,policy,deps,db,now,event,update,getSession:()=>get(id),projectJob,currentFingerprint,contract,assertSession,
-        catalog:()=>registry(s).catalog(),saving,outputs,memory,remember,memoryEvidence,safeError,
+        catalog:()=>modelTools(s),saving,outputs,memory,remember,memoryEvidence,safeError,
         governanceCheck:(projectId,item,values)=>governance.check(projectId,'apix',item,values),
       });
       if(diagnosticBefore&&!controller.signal.aborted&&get(id).status==='running'){
