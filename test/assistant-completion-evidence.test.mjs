@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {openSync,closeSync,ftruncateSync} from 'node:fs';
+import {join} from 'node:path';
 import {codingFixture, finish, action} from './coding-harness.mjs';
 
 /**
@@ -31,6 +33,25 @@ test('没有可核对基线时，完成声明不能直接通过', () => {
     assert(s.events.some((e) => e.kind === 'completion_unobserved'), '应记录无法观察的原因');
     assert(s.events.some((e) => e.kind === 'completion_rejected'), '应拒绝缺少证据的完成声明');
   }, {idleMs: 15000});
+});
+
+test('基线扫描超限只报告交付证据不足，停止后仍进入恢复流程', () => {
+  return codingFixture(async h=>{
+    const file=openSync(join(h.root,'large.bin'),'w');
+    try{ftruncateSync(file,256*1024*1024+1);}finally{closeSync(file);}
+    h.queue(finish);
+    await h.service.message(h.id,{content:'核对项目'});
+    const blocked=await h.idle();
+    assert.equal(blocked.status,'attention');
+    assert.equal(blocked.verificationStatus,'needs_review');
+    assert.match(blocked.completionReview,/项目超过 256 MiB 完整扫描范围/);
+    assert.equal(blocked.pending,null);
+    assert.equal(blocked.child_session_id,null);
+    h.queue({action:'finish',outcome:'blocked',message:'需要补充项目范围'});
+    await h.service.message(h.id,{content:'补充项目范围'});
+    assert.equal((await h.idle()).completionReview,null);
+    assert.equal((await h.service.stop(h.id)).completionReview,null);
+  });
 });
 
 test('能核对且确实没有改动时，普通问答仍可正常完成', () => {

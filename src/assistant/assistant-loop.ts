@@ -218,12 +218,26 @@ export function createAssistantLoop(deps:Dependencies){
     if((marks.rejected??0)>(marks.resumed??0))return 'check_failed';
     return null;
   }
+  function completionReview(s:AssistantSession){
+    if(s.status!=='attention'||s.pending||s.child_session_id||unsavedSafety.has(s.id)||effects.pending(s.id)||unconfirmedRecovery(s.id))return null;
+    const latest=row<{id:number;kind:string;body:string}>(`SELECT id,kind,body FROM assistant_events WHERE session_id=?
+      AND kind IN ('completion_rejected','delivery_summary','message','resumed','model_retry_requested','tool_result','tool_loop_stopped','knowledge_scope_changed','error','delegation_blocked')
+      ORDER BY id DESC LIMIT 1`,s.id);
+    if(latest?.kind!=='completion_rejected')return null;
+    const failure=JSON.parse(latest.body);
+    if(failure.verificationStatus==='unknown')return null;
+    const baseline=row<{reason:string}>(`SELECT json_extract(body,'$.reason') AS reason FROM assistant_events WHERE session_id=? AND kind='task_baseline_limited'
+      AND id>(SELECT COALESCE(MAX(id),0) FROM assistant_events WHERE session_id=? AND kind IN ('message','resumed','model_retry_requested'))
+      AND EXISTS(SELECT 1 FROM assistant_events e WHERE e.session_id=? AND e.kind='completion_unobserved' AND e.id>assistant_events.id AND e.id<?)
+      ORDER BY id DESC LIMIT 1`,s.id,s.id,s.id,latest.id);
+    return baseline?.reason ?? failure.reason ?? failure.error ?? '缺少可信检查证据';
+  }
   async function details(id:string){
     for(let attempt=0;attempt<2;attempt++){
     const wasBusy=busy.has(id);let s=get(id),verification=await verificationState(s),review=await deliveries.state(s,verification);const fresh=get(id),changed=fresh.version!==s.version||wasBusy!==busy.has(id);
     if(changed&&!attempt)continue;
     if(changed){s=fresh;verification={verificationStatus:s.needs_verification?'not_run':'not_required',contract:contract(s),checks:[]};review={...review,task:deliveries.current(id),latestDelivery:null,baselineReady:false};}
-    return {...s,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    return {...s,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
