@@ -17,10 +17,14 @@ const defaults={project:{id:'p',path:'/fixture'},employees:[],runtimes:[],settin
 test('readiness never treats entry discovery as verified auth, and provides precise missing steps',async()=>{
   const missing=await projectReadiness({...defaults,project:null});
   assert.equal(missing.canPlan,false);assert.equal(missing.canExecute,false);assert.equal(missing.authenticationVerified,false);
-  assert.deepEqual(missing.checks.filter(c=>c.state==='missing').map(c=>c.id),['project','manager','employees']);
+  assert.deepEqual(missing.checks.filter(c=>c.state==='missing').map(c=>c.id),['project','manager']);
   assert.match(missing.checks.find(c=>c.id==='manager').message,/配置 ApiX 的模型 API/);
-  const ready=await projectReadiness({...defaults,managerAvailable:true,employees:[{runtime:'codex',enabled:1}],runtimes:[{id:'codex',available:true,managed:true}]});
+  const standalone=await projectReadiness({...defaults,managerAvailable:true,runtimes:[{id:'desktop',available:true,managed:false}]});
+  assert.equal(standalone.canPlan,true);assert.equal(standalone.canExecute,false);
+  assert.equal(standalone.checks.find(c=>c.id==='subagents').state,'check');
+  const ready=await projectReadiness({...defaults,managerAvailable:true,runtimes:[{id:'codex',available:true,managed:true}]});
   assert.equal(ready.canExecute,true);assert.equal(ready.checks.find(c=>c.id==='model').state,'check');
+  assert.equal(ready.checks.find(c=>c.id==='subagents').state,'ready');
   assert.equal((await projectReadiness({...defaults,inspect:async()=>{throw new Error('failure')}})).checks[0].state,'missing');
 });
 test('missing credentials, strict budget and read-only permission remain explicit blockers',async()=>{

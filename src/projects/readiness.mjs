@@ -1,11 +1,11 @@
 /**
- * 就绪检查 - 验证项目、模型、员工、预算等是否满足规划和执行条件
+ * 就绪检查 - 验证项目、模型、运行时和预算是否支持规划与委派
  *
  * 所属层级：项目层
  * 核心功能：
  *   - 检查项目目录是否存在且可用（Git 或快照模式）
  *   - 检查模型 API 配置和密钥是否就绪
- *   - 检查可用员工（Agent）数量和状态
+ *   - 检查可托管运行时数量与状态
  *   - 检查预算账户额度是否充足
  *   - 检查权限策略（只读 / 完全访问）
  *   - 输出 canPlan（能否创建计划）和 canExecute（能否执行任务）两个综合判定
@@ -19,7 +19,6 @@ const exec=promisify(execFile);
 /**
  * projectReadiness - 执行全面的就绪状态检查
  * @param project - 当前项目对象（含 id、path）
- * @param employees - 员工列表
  * @param runtimes - 运行时列表
  * @param settings - 模型设置（apiKeyEnv、model 等）
  * @param managerAvailable - 模型 API 是否可用
@@ -28,7 +27,7 @@ const exec=promisify(execFile);
  * @param inspect - 自定义项目检查函数，默认检查目录和 Git 状态
  * @returns 就绪检查结果对象，包含 checks 数组、canPlan、canExecute 等
  */
-export async function projectReadiness({project,employees,runtimes,settings,managerAvailable,policy,budget,inspect=async path=>{
+export async function projectReadiness({project,runtimes,settings,managerAvailable,policy,budget,inspect=async path=>{
   // 默认检查函数：验证项目是目录，并尝试检测 Git 状态
   if(!(await stat(path)).isDirectory())throw new Error('项目不是目录');
   try{await exec('git',['rev-parse','--verify','HEAD'],{cwd:path,timeout:5000,windowsHide:true});return 'git';}catch(error){if(['ENOENT','EACCES','EPERM'].includes(error.code) || error.killed)throw error;return 'snapshot';}
@@ -42,9 +41,8 @@ export async function projectReadiness({project,employees,runtimes,settings,mana
   // 检查 3：模型密钥环境变量
   const keyMissing=settings.apiKeyEnv&&!process.env[settings.apiKeyEnv];
   add('model',keyMissing?'missing':'check',keyMissing?'模型密钥环境变量未设置，请设置后重启服务':settings.model?'已保存模型 '+settings.model+'，请进行连接测试':'尚未配置模型 API，请保存后进行连接测试','model');
-  // 检查 4：可用员工（Agent）
-  const usable=employees.filter(e=>e.enabled && !e.deleted_at && runtimes.some(r=>r.id===e.runtime && r.available && r.managed));
-  add('employees',usable.length?'ready':'missing',usable.length?`${usable.length} 位员工入口可用；登录、额度和能力需分别核对`:'没有可执行员工，请在任务与员工中注册并验证 CLI','missions');
+  const usable=runtimes.filter(runtime=>runtime.available&&runtime.managed);
+  add('subagents',usable.length?'ready':'check',usable.length?`已发现 ${usable.length} 个可委派的本机子代理入口`:'安装并登录可托管 CLI 后即可委派，也可以直接与 ApiX 对话','missions');
   // 检查 5：预算账户
   const account=budget?.accounts.find(a=>a.id===budget.policy.managerAccountId);
   const strict=budget && (budget.policy.limitMinor!==null || budget.policy.requireFreshQuota);
@@ -52,7 +50,7 @@ export async function projectReadiness({project,employees,runtimes,settings,mana
   else if(account?.quotaState==='insufficient' || budget?.policy.requireFreshQuota && account?.quotaState!=='known')add('budget','missing','管理者额度不足、未知或已过期，请更新额度快照','budget');
   else if(account && (budget.policy.limitMinor!==null || account.limitMinor!==null) && (account.type!=='api' || budget.policy.managerEstimateMinor===null || budget.policy.limitMinor!==null && account.currency!==budget.policy.currency))add('budget','missing','费用预算需要匹配币种的 API 账户及每次推理费用上界','budget');
   // 检查 6：权限策略
-  if(policy)add('permission',policy.mode==='read_only'?'check':'ready',policy.mode==='full_access'?'工具已授权，成果仍需审查':policy.mode==='read_only'?'当前只读，不能派发员工任务':'按计划请求批准；需要项目工具时另行授权','permissions');
-  // 综合判定：canPlan 要求项目/管理器/模型/预算都不缺失；canExecute 额外要求有可用员工且非只读
+  if(policy)add('permission',policy.mode==='read_only'?'check':'ready',policy.mode==='full_access'?'工具已授权，成果仍需审查':policy.mode==='read_only'?'当前只读，委派不可用':'需要委派时在主对话确认本次操作','permissions');
+  // canExecute 补充判断可托管运行时和项目权限，供委派就绪状态使用。
   return {projectId:project?.id??null,checkedAt:new Date().toISOString(),checks,canPlan:checks.filter(c=>['project','manager','model','budget'].includes(c.id)).every(c=>c.state!=='missing'),canExecute:usable.length>0&&policy?.mode!=='read_only'&&checks.every(c=>c.state!=='missing'),authenticationVerified:false};
 }

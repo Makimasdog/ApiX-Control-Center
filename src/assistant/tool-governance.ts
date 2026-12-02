@@ -65,22 +65,22 @@ export function safeArguments(value:unknown,depth=0){
 /** Access - 工具访问策略：角色 + 允许列表 + 拒绝列表 */
 interface Access {role:string;allow:string[];deny:string[];version:number}
 const roles=['planner','executor','coordinator'];
-const coordinatorOnly=new Set(['configure_agents','configure_verification','delegate','send_agent_message']);
+const coordinatorOnly=new Set(['configure_agents','configure_verification','delegate','delegate_subagent','send_agent_message']);
 /**
  * 创建工具权限治理器
  * @param store - 数据库 Store
  * @returns 包含 get / save / check / audit / list 方法的治理器
  */
-export function createToolGovernance(store:Store){
+export function createToolGovernance(store:Store, scopedReader:(projectId:string,id:string)=>boolean=()=>false){
   const {db,row,rows,now}=store;
   ensureModuleSchema(db, "assistant-tool-governance");
   /** subject - 校验项目或员工存在性 */
   function subject(projectId:string,id:string){if(!row('SELECT id FROM projects WHERE id=?',projectId)||id!=='apix'&&!row('SELECT id FROM employees WHERE id=? AND deleted_at IS NULL',id))throw new ToolError('SUBJECT_NOT_FOUND','项目或员工不存在');}
   /** get - 获取指定主体的工具访问策略（默认 apix=coordinator，其他=planner） */
-  function get(projectId:string,id='apix'):Access {subject(projectId,id);const p=row<{role:string;allow_json:string;deny_json:string;version:number}>('SELECT * FROM tool_access WHERE project_id=? AND subject=?',projectId,id);return p?{role:p.role,allow:JSON.parse(p.allow_json),deny:JSON.parse(p.deny_json),version:p.version}:{role:id==='apix'?'coordinator':'planner',allow:[],deny:[],version:0};}
+  function get(projectId:string,id='apix'):Access {if(scopedReader(projectId,id))return {role:'planner',allow:[],deny:[],version:0};subject(projectId,id);const p=row<{role:string;allow_json:string;deny_json:string;version:number}>('SELECT * FROM tool_access WHERE project_id=? AND subject=?',projectId,id);return p?{role:p.role,allow:JSON.parse(p.allow_json),deny:JSON.parse(p.deny_json),version:p.version}:{role:id==='apix'?'coordinator':'planner',allow:[],deny:[],version:0};}
   /** save - 保存工具访问策略（带版本乐观锁和审计记录） */
   function save(projectId:string,input:Record<string,unknown>){
-    const id=String(input.subject??'apix'),old=get(projectId,id);if(input.version!==old.version)throw new ToolError('VERSION_CONFLICT','工具策略已变化','refresh',{},409);
+    const id=String(input.subject??'apix');subject(projectId,id);const old=get(projectId,id);if(input.version!==old.version)throw new ToolError('VERSION_CONFLICT','工具策略已变化','refresh',{},409);
     if(!roles.includes(String(input.role)))throw new ToolError('INVALID_ARGUMENTS','安全角色无效');
     const names=(value:unknown)=>{if(!Array.isArray(value)||value.length>100||value.some(v=>typeof v!=='string'||!/^[a-zA-Z][\w]{0,119}$/.test(v)))throw new ToolError('INVALID_ARGUMENTS','工具清单无效');return [...new Set(value as string[])];};
     db.exec('SAVEPOINT tool_access_save');try{db.prepare('INSERT INTO tool_access VALUES (?,?,?,?,?,?) ON CONFLICT(project_id,subject) DO UPDATE SET role=excluded.role,allow_json=excluded.allow_json,deny_json=excluded.deny_json,version=excluded.version').run(projectId,id,String(input.role),JSON.stringify(names(input.allow)),JSON.stringify(names(input.deny)),old.version+1);audit(projectId,id,'set_tool_access',{role:input.role,allow:input.allow,deny:input.deny},'updated');db.exec('RELEASE tool_access_save');return get(projectId,id);}catch(error){db.exec('ROLLBACK TO tool_access_save;RELEASE tool_access_save');throw error;}

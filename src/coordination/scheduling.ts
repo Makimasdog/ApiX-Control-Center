@@ -136,6 +136,7 @@ export function overlaps(a: string[], b: string[]) { if(process.platform==='win3
  *   通过 dependencies 注入外部状态，保证可测试性和关注点分离。
  */
 export function createScheduling(store: Store, dependencies: {
+  scopedEmployee?(id: string): Employee | undefined;
   employees(): Employee[];           // 获取所有员工
   available(runtime: string, employeeId?: string): boolean; // 运行时是否可用；ACP 员工不依赖本机旧 CLI
   denied(projectId: string, employeeId: string, drafting?:boolean): boolean; // 是否被拒绝
@@ -232,9 +233,10 @@ export function createScheduling(store: Store, dependencies: {
    * @param drafting - 是否为草案模式（草案时费用缺失仅警告不拒绝）
    * @returns reasons=拒绝原因列表, warnings=警告列表, account=关联账户
    */
+  const employee = (id: string) => dependencies.scopedEmployee?.(id) ?? dependencies.employees().find(e=>e.id===id);
   function check(projectId: string, employeeId: string, spec: TaskProfile, drafting=false): {reasons:string[];warnings:string[];account:Account|undefined} {
     spec=forEmployee(spec,employeeId);
-    const p=policy(projectId);const e=dependencies.employees().find(e=>e.id===employeeId);const profileValue=profile(employeeId);const account=accounts().find(a=>a.id===profileValue.accountId);
+    const p=policy(projectId);const e=employee(employeeId);const profileValue=profile(employeeId);const account=accounts().find(a=>a.id===profileValue.accountId);
     const reasons:string[]=[];const warnings:string[]=[];
     if(account && row('SELECT account_id FROM scheduling_account_pauses WHERE account_id=?',account.id))reasons.push('共享账户因额度或速率错误暂停，需明确恢复');
     if(!e || !e.enabled || !dependencies.available(e.runtime,e.id))reasons.push('员工停用或运行时不可用');
@@ -273,8 +275,11 @@ export function createScheduling(store: Store, dependencies: {
    * @returns 按综合打分排序的候选列表（eligible 优先，然后按费用、历史、熟悉度等排序）
    * 设计意图：多维度排序确保选择最合适的员工，而不是最简单的匹配。
    */
-  function candidates(projectId: string, spec: TaskProfile, preferred: string | null = null) {
-    const items=dependencies.employees().map(e=>{
+  function candidates(projectId: string, spec: TaskProfile, preferred: string | null = null, allowedEmployees?: ReadonlySet<string>) {
+    const candidates = allowedEmployees
+      ? [...allowedEmployees].flatMap(id=>{const candidate=employee(id);return candidate?[candidate]:[];})
+      : dependencies.employees();
+    const items=candidates.map(e=>{
       const p=profile(e.id);const gate=check(projectId,e.id,spec,true);const stats=history(e.id,p.model,spec.kind);
       const wait=dependencies.waiting({id:'',project_id:projectId,employee_id:e.id,runtime:e.runtime});
       const tasks=row<{count:number}>("SELECT COUNT(*) AS count FROM tasks WHERE employee_id=? AND status IN ('running','stopping','queued','unknown')",e.id)!.count;
@@ -301,9 +306,9 @@ export function createScheduling(store: Store, dependencies: {
    * @returns 分配完成的步骤列表（含调度决策记录）
    * 设计意图：校验并行任务的文件范围不重叠，审查步骤尽量分配独立员工。
    */
-  function assign(projectId: string, steps: PlanStep[], reselect: boolean, allowedEmployees?: ReadonlySet<string>) {
+  function assign(projectId: string, steps: PlanStep[], reselect: boolean, allowedEmployees?: ReadonlySet<string>, scopedEmployees?: ReadonlySet<string>) {
     if(steps.some((s,i)=>s.dependsOn.some(n=>!Number.isInteger(n) || n<0 || n>=i)))throw new Error('依赖只能引用前序步骤');
-    const selected=steps.map(step=>{const spec=taskProfile(step.scheduling);const options=candidates(projectId,spec,step.employeeId).filter(e=>!allowedEmployees||allowedEmployees.has(e.employeeId));const chosen=reselect?options.find(e=>e.eligible):options.find(e=>e.employeeId===step.employeeId && e.eligible);
+    const selected=steps.map(step=>{const spec=taskProfile(step.scheduling);const options=candidates(projectId,spec,step.employeeId,scopedEmployees).filter(e=>!allowedEmployees||allowedEmployees.has(e.employeeId));const chosen=reselect?options.find(e=>e.eligible):options.find(e=>e.employeeId===step.employeeId && e.eligible);
       if(!chosen)throw new Error('没有满足任务能力、权限及预算约束的员工，请检查候选原因');
       return {...step,employeeId:chosen.employeeId,scheduling:spec,decision:{strategy:'balanced',selectedEmployeeId:chosen.employeeId,candidates:options,estimateSource:'user_approved_upper_bound'}};
     });
@@ -424,7 +429,7 @@ export function createScheduling(store: Store, dependencies: {
    * @param employeeIds - 相关员工 ID 列表（可选）
    * @returns SHA-256 哈希值
    */
-  function fingerprint(projectId:string,employeeIds?:string[]) {const p=policy(projectId);const employees=dependencies.employees().filter(e=>!employeeIds || employeeIds.includes(e.id)).map(e=>({id:e.id,enabled:e.enabled,runtime:e.runtime,denied:dependencies.denied(projectId,e.id),available:dependencies.available(e.runtime,e.id),profile:profile(e.id)}));const accountIds=employees.map(e=>e.profile.accountId).concat(p.managerAccountId);return createHash('sha256').update(JSON.stringify({policy:p,accounts:accounts().filter(a=>accountIds.includes(a.id)),employees})).digest('hex');}
+  function fingerprint(projectId:string,employeeIds?:string[]) {const p=policy(projectId);const employees=[...dependencies.employees().filter(e=>!employeeIds||employeeIds.includes(e.id)),...(employeeIds??[]).flatMap(id=>{const item=dependencies.scopedEmployee?.(id);return item?[item]:[];})].map(e=>({id:e.id,enabled:e.enabled,runtime:e.runtime,denied:dependencies.denied(projectId,e.id),available:dependencies.available(e.runtime,e.id),profile:profile(e.id)}));const accountIds=employees.map(e=>e.profile.accountId).concat(p.managerAccountId);return createHash('sha256').update(JSON.stringify({policy:p,accounts:accounts().filter(a=>accountIds.includes(a.id)),employees})).digest('hex');}
   return {profile,saveProfile,accounts,saveAccount,pauseAccount,pauseAccountId,resumeAccount,policy,savePolicy,candidates,assign,bind,approveBinding,taskSpec,assertBinding,admission,reserve,reserveManager,settle,settleReported,attempt,observeModel,view,reports,fingerprint};
 }
 export type Scheduling = ReturnType<typeof createScheduling>;

@@ -24,7 +24,7 @@ import { type Store, type Session, type Requirements, type Task, type Employee, 
 import { assess, emptyRequirements, nextQuestion, normalizeAnswer, requirementBrief } from './requirement-engine.js';
 import type { ApiXAgent } from './apix-agent.js';
 import type { Memory } from './memory.js';
-import type { Permissions } from './permissions.js';
+import { isSubagent, type AssistantGrant, type Permissions } from './permissions.js';
 import { coordinationStatus, progressSummary } from './task-tracker.js';
 import { validateModelConfig } from '../models/model-providers.js';
 import { taskProfile, type Scheduling } from './scheduling.js';
@@ -47,6 +47,7 @@ interface Dependencies extends Store {
   agent: ApiXAgent;         // LLM Agent（[→ 见 apix-agent.ts]）
   memory: Memory;           // 事件溯源账本（[→ 见 memory.ts]）
   permissions: Permissions; // 权限管理（[→ 见 permissions.ts]）
+  scopedEmployee?(id: string): Employee | undefined;
   employees(): Employee[];  // 获取员工列表
   capabilities(): AgentCapabilities[]; // 获取 Agent 能力列表
   scheduling: Scheduling;   // 调度引擎（[→ 见 scheduling.ts]）
@@ -57,7 +58,7 @@ interface Dependencies extends Store {
   nativeDelivery?(messageId:string,runId:string):string|undefined;
   workerInteractions?:ReturnType<typeof createRuntimeInteractions>['forCoordination'];
   sendMessage(input: Record<string, unknown>): { id: string; status: string; duplicate?: boolean; chainCapped?: boolean; hop?: number }; // 发送邮箱消息（含消息链熔断结果）
-  resolveApproval(id: string, approved: boolean): unknown; // 处理审批
+  resolveApproval(id: string, approved: boolean, scoped?: boolean): unknown; // 处理审批
   stopRun(id: string): void; // 停止运行
   reviewTask(id:string,accepted:boolean,fingerprint:string):void|Promise<void>; // 验收任务
   onCreated?(id:string):void; // 会话创建回调
@@ -460,13 +461,13 @@ export function createCoordinator(deps: Dependencies) {
    * @returns 计划 ID
    * 状态转换：会话 → plan_review，任务 → awaiting_approval
    */
-  function writePlan(s: Session, steps: PlanStep[],architecture?:Architecture) {
-    const assigned=deps.scheduling.assign(s.project_id,steps,false);
+  function writePlan(s: Session, steps: PlanStep[],architecture?:Architecture, scopedEmployees?: ReadonlySet<string>) {
+    const assigned=deps.scheduling.assign(s.project_id,steps,false,undefined,scopedEmployees);
     const planId = randomUUID(); const taskIds = steps.map(() => randomUUID());
     const project = row<{path: string}>('SELECT path FROM projects WHERE id=?', s.project_id)!;
     db.prepare('INSERT INTO plans(id,project_id,goal,status,created_at,updated_at,mode) VALUES (?,?,?,?,?,?,?)').run(planId, s.project_id, requirementsOf(s).goal, 'planned', now(), now(), 'coordinator');
     for (const [i, step] of assigned.entries()) {
-      const e = deps.employees().find(e => e.id === step.employeeId)!; const taskId = taskIds[i]!;
+      const e = (scopedEmployees ? deps.scopedEmployee?.(step.employeeId) : deps.employees().find(e => e.id === step.employeeId))!; const taskId = taskIds[i]!;
       db.prepare('INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,plan_id) VALUES (?,?,?,?,?,?,?,?,?)').run(taskId,s.project_id,e.runtime,step.prompt,'awaiting_approval',now(),now(),e.id,planId);
       deps.scheduling.bind(taskId,step.scheduling,step.decision,s.project_id);
       db.prepare('INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)').run(randomUUID(),taskId,'start-agent-in-project','pending',now(),project.path,createHash('sha256').update(step.prompt).digest('hex'));
@@ -522,6 +523,25 @@ export function createCoordinator(deps: Dependencies) {
     if (mode === 'api' && (autonomousDispatch || (input.workflowVersion===undefined || automation.enabled) && (!automation.enabled || ready.tasks.every(t=>automation.employeeIds.includes(t.employee_id))) && ready.scheduling.policy.limitMinor===null && !ready.scheduling.policy.requireFreshQuota && ready.tasks.every(t => permissions.decision(s.project_id,t.employee_id) === 'allow' && deps.scheduling.profile(t.employee_id).accountId===null))) return dispatchSession(id,{ planVersion: ready.planVersion },'policy',shouldContinue);
     return details(id);
   }
+  function delegateSubagent(projectId: string, goal: string, requirements: Omit<Requirements,'goal'>, candidates: ReadonlySet<string>, scope: AssistantGrant, shouldContinue: () => boolean) {
+    const prepared = transaction(() => {
+      if (!shouldContinue()) throw new Error('上层 Agent 已停止，未派发任务');
+      const scheduling = taskProfile(undefined);
+      const selected = deps.scheduling.candidates(projectId, scheduling, null, candidates).find(item => item.eligible);
+      const employee = selected && deps.scopedEmployee?.(selected.employeeId);
+      if (!employee) throw new Error('没有满足可用性、权限、预算或配额约束的子代理');
+      // This FK row is internal. The legacy employee APIs only expose active registrations.
+      db.prepare("INSERT OR IGNORE INTO employees(id,name,runtime,role,created_at,updated_at,deleted_at) VALUES (?,?,?,?,?,?,?)").run(employee.id,employee.name,employee.runtime,'子代理',now(),now(),'runtime-managed');
+      let child = createSession({projectId,goal,interactionMode:'structured'});
+      for (const field of ['scope','constraints','deliverable','acceptance'] as const) child = answerSession(child.id,{revision:child.revision,field,value:text(requirements[field],4000)});
+      writePlan(session(child.id),[{employeeId:employee.id,prompt:goal,dependsOn:[],scheduling}],undefined,candidates);
+      const planVersion = details(child.id).planVersion;
+      const linked = db.prepare("UPDATE assistant_sessions SET child_session_id=? WHERE id=? AND project_id=? AND status='running' AND child_session_id IS NULL").run(child.id,scope.sessionId,projectId);
+      if (linked.changes !== 1) throw new Error('上层会话已变化，未派发任务');
+      return {id:child.id,tasks:authorizeDispatch(child.id,{planVersion},scope,shouldContinue)};
+    });
+    return launchDispatch(prepared.id,prepared.tasks,true);
+  }
   /**
    * dispatchSession - 派发计划（plan_review → running）
    * @param id - 会话 ID
@@ -530,6 +550,11 @@ export function createCoordinator(deps: Dependencies) {
    * 设计意图：授予版本绑定授权令牌，启动员工进程。
    */
   async function dispatchSession(id: string, input: Record<string, unknown>, source: 'user' | 'policy' = 'user', shouldContinue:()=>boolean=()=>true) {
+    return launchDispatch(id,authorizeDispatch(id,input,source,shouldContinue),false);
+  }
+  function authorizeDispatch(id: string, input: Record<string, unknown>, authorization: 'user' | 'policy' | AssistantGrant, shouldContinue:()=>boolean) {
+    const scoped = typeof authorization === 'object';
+    const source = scoped ? 'assistant' : authorization;
     const s = session(id); if (busy.has(id)) throw new Error('ApiX 正在处理此目标');
     if (s.status !== 'plan_review' || s.confirmed_revision !== s.revision || !s.plan_id) throw new Error('请先确认最新需求并检查计划');
     deps.autonomy.assertPlan(s.plan_id,s.project_id);
@@ -538,14 +563,17 @@ export function createCoordinator(deps: Dependencies) {
     if (!tasks.length || tasks.length !== d.tasks.length || tasks.some(t => t.status !== 'awaiting_approval')) throw new Error('计划已派发或部分任务已变化');
     if (!shouldContinue()) throw new Error('上层 Agent 已停止，未派发任务');
     if (source==='policy'&&d.workflow.enabled&&tasks.some(t=>!d.workflow.employeeIds.includes(t.employee_id))) throw new Error('计划包含未授权的员工');
-    if (tasks.some(t => permissions.decision(s.project_id,t.employee_id) === 'deny')) throw new Error('只读权限不允许启动员工');
+    if (!scoped && tasks.some(t => permissions.decision(s.project_id,t.employee_id) === 'deny')) throw new Error('只读权限不允许启动员工');
     for(const task of tasks){const reason=deps.scheduling.admission(task);if(reason)throw new Error(reason);}
     transaction(() => {
-      for (const task of tasks) permissions.grant(task.id,s.project_id,task.employee_id,source);
+      for (const task of tasks) permissions.grant(task.id,s.project_id,task.employee_id,authorization);
       db.prepare("UPDATE coordination_sessions SET status='running',updated_at=? WHERE id=?").run(now(),id);
       memory.append(s.project_id,id,'plan.dispatched',{ planId:s.plan_id,source }); checkpoint(id);
     });
-    const results=await Promise.allSettled(tasks.map(async task=>deps.resolveApproval(task.approval_id,true)));
+    return tasks;
+  }
+  async function launchDispatch(id: string, tasks: (Task & {approval_id:string})[], scoped: boolean) {
+    const results=await Promise.allSettled(tasks.map(async task=>deps.resolveApproval(task.approval_id,true,scoped)));
     const failures=results.flatMap((result,index)=>result.status==='rejected'?[{taskId:tasks[index]!.id,error:String(result.reason instanceof Error?result.reason.message:result.reason)}]:[]);
     checkpoint(id);
     return { ...details(id), failures };
@@ -621,11 +649,19 @@ export function createCoordinator(deps: Dependencies) {
     const affected = rows<Task>('SELECT t.* FROM tasks t JOIN coordination_plan_briefs b ON b.plan_id=t.plan_id WHERE t.project_id=? AND (?=\'apix\' OR t.employee_id=?)',projectId,subject,subject);
     const stopErrors: string[] = [];
     for (const t of affected) {
-      if (['queued','awaiting_approval'].includes(t.status)) {
+      const scoped = isSubagent(t.employee_id);
+      if (scoped && ['queued','awaiting_approval'].includes(t.status)) {
+        transaction(() => {
+          db.prepare("UPDATE tasks SET status='cancelled',updated_at=? WHERE id=?").run(now(),t.id);
+          db.prepare("UPDATE approvals SET status='revoked',resolved_at=? WHERE task_id=? AND status IN ('pending','approved')").run(now(),t.id);
+          db.prepare('DELETE FROM apix_grants WHERE task_id=?').run(t.id);
+          recordTask(t.id,'task.status_changed',{status:'cancelled',reason:'主助手委派的项目权限已变化'});
+        });
+      } else if (['queued','awaiting_approval'].includes(t.status)) {
         db.prepare("UPDATE tasks SET status='awaiting_approval',updated_at=? WHERE id=?").run(now(),t.id);
         db.prepare("UPDATE approvals SET status='pending',resolved_at=NULL WHERE task_id=? AND status='approved'").run(t.id);
       }
-      if (['running','stopping'].includes(t.status) && input.mode !== 'full_access') {
+      if (['running','stopping'].includes(t.status) && (scoped || input.mode !== 'full_access')) {
         for (const r of rows<{id: string}>('SELECT id FROM runs WHERE task_id=? AND status IN (\'running\',\'starting\',\'stopping\')',t.id)) try { deps.stopRun(r.id); } catch(e) { stopErrors.push(String(e)); }
       }
     }
@@ -647,6 +683,7 @@ export function createCoordinator(deps: Dependencies) {
     const bound = row<{session_id: string; revision: number}>('SELECT session_id,revision FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id);
     if (!bound) {
       // 无计划任务只允许专门校验放行（当前仅 ACP 历史续跑）；不适用时仍按默认拒绝，不放开 legacy。
+      if(isSubagent(task.employee_id))throw new Error('子代理缺少主助手委派计划');
       if (process.env.APIX_LEGACY_API === '1') return;
       if(deps.assertDirectExecution&&deps.assertDirectExecution(task))return;
       throw new Error('此任务没有 ApiX 已确认的需求，请在目标工作台重新安排');
@@ -655,7 +692,7 @@ export function createCoordinator(deps: Dependencies) {
     if (s.status !== 'running' || s.plan_id !== task.plan_id || s.revision !== bound.revision || s.confirmed_revision !== bound.revision) throw new Error('需求或计划已失效');
     permissions.assertGranted(task.id,task.project_id,task.employee_id);
     if(task.plan_id)deps.autonomy.assertPlan(task.plan_id,task.project_id);
-    if (!allowUnavailableEmployee && !deps.employees().some(e => e.id === task.employee_id)) throw new Error('员工已停用或运行时不可用');
+    if (!allowUnavailableEmployee && !(isSubagent(task.employee_id) ? deps.scopedEmployee?.(task.employee_id) : deps.employees().some(e => e.id === task.employee_id))) throw new Error('员工已停用或运行时不可用');
   }
   function workerQuestionScope(task:Task){
     if(!task.plan_id||task.status!=='running')return null;
@@ -801,6 +838,7 @@ export function createCoordinator(deps: Dependencies) {
     const task=row<Task>('SELECT * FROM tasks WHERE id=?',taskId);
     const bound=task?.plan_id ? row<{session_id:string;revision:number}>('SELECT * FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id) : null;
     if(!task || !bound || !['queued','failed','cancelled','unknown','needs_revision','blocked'].includes(task.status))throw new Error('只能恢复当前 ApiX 计划中的排队、失败、中断或待修改任务');
+    if(isSubagent(task.employee_id))throw new Error('子代理任务只能通过主助手重新委派');
     const s=editable(bound.session_id,input.revision);
     if(s.status!=='running' || s.plan_id!==task.plan_id || s.revision!==bound.revision || s.confirmed_revision!==bound.revision)throw new Error('原需求或计划已失效，请重新安排');
     const employeeId=input.employeeId===undefined?task.employee_id:text(input.employeeId,100);
@@ -809,7 +847,7 @@ export function createCoordinator(deps: Dependencies) {
     return {s,task,employee};
   }
   /** 自动重新分配排队任务到替代员工（自主交付模式下） */
-  function reassignPending(taskId:string,employeeId:string){const task=row<Task>('SELECT * FROM tasks WHERE id=?',taskId);if(!task || task.status!=='queued' || row('SELECT id FROM runs WHERE task_id=? LIMIT 1',taskId))throw new Error('仅允许自动调整尚未运行的排队任务');assertExecution(task,true);const approved=workflow.get(task.project_id);const employee=deps.employees().find(e=>e.id===employeeId);if(!employee || !approved.employeeIds.includes(employeeId)||permissions.decision(task.project_id,employeeId)!=='allow'||!deps.scheduling.candidates(task.project_id,deps.scheduling.taskSpec(taskId)).some(c=>c.employeeId===employeeId&&c.eligible&&!c.waiting))throw new Error('替代员工不满足当前授权和调度条件');transaction(()=>{permissions.grant(taskId,task.project_id,employeeId,'policy');deps.scheduling.approveBinding(taskId,task.project_id,employeeId);db.prepare('UPDATE tasks SET employee_id=?,runtime=?,queue_reason=NULL,updated_at=? WHERE id=?').run(employeeId,employee.runtime,now(),taskId);recordTask(taskId,'autonomy.pending_replanned',{previousEmployeeId:task.employee_id,employeeId,scope:'原模块、接口和依赖保持一致'});});}
+  function reassignPending(taskId:string,employeeId:string){const task=row<Task>('SELECT * FROM tasks WHERE id=?',taskId);if(!task || isSubagent(task.employee_id) || task.status!=='queued' || row('SELECT id FROM runs WHERE task_id=? LIMIT 1',taskId))throw new Error('仅允许自动调整尚未运行的排队任务');assertExecution(task,true);const approved=workflow.get(task.project_id);const employee=deps.employees().find(e=>e.id===employeeId);if(!employee || !approved.employeeIds.includes(employeeId)||permissions.decision(task.project_id,employeeId)!=='allow'||!deps.scheduling.candidates(task.project_id,deps.scheduling.taskSpec(taskId)).some(c=>c.employeeId===employeeId&&c.eligible&&!c.waiting))throw new Error('替代员工不满足当前授权和调度条件');transaction(()=>{permissions.grant(taskId,task.project_id,employeeId,'policy');deps.scheduling.approveBinding(taskId,task.project_id,employeeId);db.prepare('UPDATE tasks SET employee_id=?,runtime=?,queue_reason=NULL,updated_at=? WHERE id=?').run(employeeId,employee.runtime,now(),taskId);recordTask(taskId,'autonomy.pending_replanned',{previousEmployeeId:task.employee_id,employeeId,scope:'原模块、接口和依赖保持一致'});});}
   /**
    * authorizeRetry - 授权任务重试/修复
    * @param taskId - 任务 ID
@@ -875,7 +913,7 @@ export function createCoordinator(deps: Dependencies) {
    * 前置条件：所有任务已 accepted，自主交付计划已 completed
    */
   function delivered(sessionId:string,planId:string){const s=session(sessionId);if(s.plan_id!==planId || !tasksOf(s).every(t=>t.status==='accepted') || row<{state:string}>('SELECT state FROM autonomy_plans WHERE plan_id=?',planId)?.state!=='completed')throw new Error('当前目标尚未完成系统验收');transaction(()=>{db.prepare("UPDATE coordination_sessions SET status='completed',updated_at=? WHERE id=?").run(now(),sessionId);turn(session(sessionId),'apix','delivery_completed','全部模块和系统集成已通过实际检查与 ApiX 自审，交付版本已冻结。成果保存在托管工作区，代码差异、验收证据和修复记录见工作详情。');checkpoint(sessionId);});}
-  return {collaborationActivity,delivered,reassignPending,qualityReview,testModelConnection,workerQuestionScope,resolveWorkerQuestion, workflowSettings:workflow.get,saveWorkflow:workflow.save,stopSession,createSession, answerSession, discuss, setInteractionMode, confirmSession, dispatchSession, reviseSession, editPlan, runPlanningMeeting,applyPlanningMeeting,changePolicy, assertExecution, recordTask, instructEmployee, superviseWorkerMessage, superviseActiveRuns,assertRetry,authorizeRetry,
+  return {collaborationActivity,delivered,reassignPending,qualityReview,testModelConnection,workerQuestionScope,resolveWorkerQuestion, workflowSettings:workflow.get,saveWorkflow:workflow.save,stopSession,createSession, answerSession, discuss, setInteractionMode, confirmSession, dispatchSession, delegateSubagent, reviseSession, editPlan, runPlanningMeeting,applyPlanningMeeting,changePolicy, assertExecution, recordTask, instructEmployee, superviseWorkerMessage, superviseActiveRuns,assertRetry,authorizeRetry,
     listSessions: (projectId: string, summary = false) => rows<Session>('SELECT * FROM coordination_sessions WHERE project_id=? AND archived_at IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC,rowid DESC',projectId).map(s=>summary ? {id:s.id,title:s.title,project_id:s.project_id,plan_id:s.plan_id,status:s.status,derivedStatus:derivedStatus(s,tasksOf(s)),discussionIssue:discussionIssue(s)} : details(s.id)),
     sessionDetails: details, timeline, getSettings, saveSettings };
 }

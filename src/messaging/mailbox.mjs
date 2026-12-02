@@ -22,7 +22,7 @@ import { createHash, randomUUID } from "node:crypto";
  */
 // Project-scoped message state, permissions, delivery and resource leases.
 // notify:事件落库后回调(P11 事件驱动 SSE),由注入方连接进程内 changeBus;缺省为空操作。
-export function createMailboxService({ db, row, rows, now, recordEvent = () => {}, notify = () => {} }) {
+export function createMailboxService({ db, row, rows, now, recordEvent = () => {}, notify = () => {}, scopedActor = () => false }) {
   // 消息大小与重试的常量限制
   const MESSAGE_MAX_BYTES = 24000;
   const MESSAGE_DEFAULT_TIMEOUT_MS = 120000;
@@ -55,7 +55,7 @@ export function createMailboxService({ db, row, rows, now, recordEvent = () => {
     if (agentId === "system") return "system";
     if (agentId === "user") return "user";
     const employee = row("SELECT role FROM employees WHERE id=? AND deleted_at IS NULL", agentId);
-    if (!employee) return null;
+    if (!employee) return scopedActor(projectId, agentId) ? "employee" : null;
     return /review|审查|评审|reviewer/i.test(employee.role) ? "reviewer" : "employee";
   }
   /** ensureMailbox - 确保邮箱存在，不存在则自动创建 */
@@ -96,7 +96,7 @@ export function createMailboxService({ db, row, rows, now, recordEvent = () => {
   function assertActor(projectId, agentId, allowedRoles = null) {
     const mailbox = row("SELECT * FROM agent_mailboxes WHERE project_id=? AND agent_id=? AND enabled=1", projectId, agentId);
     if (!mailbox) throw new Error("Agent 未注册到该项目的 mailbox");
-    if (["employee", "reviewer"].includes(mailbox.role) && !row("SELECT id FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", agentId)) throw new Error("员工已停用或删除");
+    if (["employee", "reviewer"].includes(mailbox.role) && !scopedActor(projectId, agentId) && !row("SELECT id FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", agentId)) throw new Error("员工已停用或删除");
     if (allowedRoles && !allowedRoles.includes(mailbox.role)) throw new Error("Agent 没有执行该操作的权限");
     return mailbox;
   }
