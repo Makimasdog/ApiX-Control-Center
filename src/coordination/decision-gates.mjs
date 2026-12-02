@@ -233,9 +233,10 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
         db.prepare('UPDATE decision_gates SET next_notify_at=NULL,updated_at=? WHERE id=?').run(at, gate.id);
         continue;
       }
-      // 停机后补投：跳过错过的槽位，只取「下一个仍晚于现在」的提醒点，避免把整张表压成 1 分钟一发
+      // 停机后补投：跳过错过的槽位，只取「下一个仍晚于现在且在 57 分钟窗口内」的提醒点，
+      // 避免把整张表压成 1 分钟一发，也避免窗口外补发
       const createdAt = ms(gate.created_at);
-      const nextIndex = RESEND_AT_MINUTES.findIndex((minutes, index) => index > sent && createdAt + minutes * 60_000 > ms(at));
+      const nextIndex = RESEND_AT_MINUTES.findIndex((minutes, index) => index > sent && minutes * 60_000 <= RESEND_WINDOW_MS && createdAt + minutes * 60_000 > ms(at));
       const nextAt = nextIndex === -1
         ? null
         : new Date(Math.max(createdAt + RESEND_AT_MINUTES[nextIndex] * 60_000, ms(at) + MIN_RESEND_GAP_MS)).toISOString();
@@ -278,8 +279,9 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
       const lastSeen = ms(health?.last_activity_at ?? run.started_at);
       const silent = ms(at) - lastSeen;
       const attempt = (kind, threshold) => {
-        // 分桶按「这张运行已关掉多少张同类卡」：默认只有一张，人处理掉才会再开下一张
-        const closed = row("SELECT COUNT(*) AS n FROM decision_gates WHERE project_id=? AND gate_key LIKE ? AND state<>'open'", run.project_id, `${kind}:${run.id}:%`)?.n ?? 0;
+        // 分桶按「这张运行已结掉多少张同类卡」：默认只有一张；回答过的不算结掉，
+        // 只有人明确关闭或过期后才会再开下一张，避免答一次就再弹一次
+        const closed = row("SELECT COUNT(*) AS n FROM decision_gates WHERE project_id=? AND gate_key LIKE ? AND state IN ('closed','expired')", run.project_id, `${kind}:${run.id}:%`)?.n ?? 0;
         const gate = open({
           projectId: run.project_id, key: `${kind}:${run.id}:${closed}`, kind: 'stalled', source: 'agent-health',
           title: `运行 ${run.id.slice(0, 12)} 已 ${Math.round(silent / 60_000)} 分钟无响应`,
