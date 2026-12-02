@@ -2,6 +2,31 @@ import {html} from './html.js';
 import {providerCenter} from './provider-center.js';
 
 export type SettingsSectionId='providers'|'routing'|'execution'|'scheduling';
+export type ThemePreference='system'|'dark'|'light';
+const THEME_STORAGE_KEY='apix.theme';
+function normalizeTheme(value:unknown):ThemePreference{
+  return value==='dark'||value==='light'?value:'system';
+}
+export function applyThemePreference(mode:ThemePreference){
+  const root=document.documentElement;
+  if(mode==='system')delete root.dataset.theme;
+  else root.dataset.theme=mode;
+}
+function bindThemeControl(){
+  const saved=normalizeTheme(localStorage.getItem(THEME_STORAGE_KEY));
+  applyThemePreference(saved);
+  const select=document.querySelector<HTMLSelectElement>('#settings-theme');
+  if(!select)return;
+  select.value=saved;
+  if(select.dataset.themeBound)return;
+  select.dataset.themeBound='true';
+  select.addEventListener('change',()=>{
+    const next=normalizeTheme(select.value);
+    localStorage.setItem(THEME_STORAGE_KEY,next);
+    applyThemePreference(next);
+  });
+}
+if(typeof document!=='undefined'&&typeof localStorage!=='undefined')bindThemeControl();
 export type SettingsExtras={workflow?:HTMLElement;execution?:HTMLElement;scheduling?:HTMLElement;autonomy?:HTMLElement};
 type FieldState={t:string;v:string;c:boolean};
 type FormState=FieldState[];
@@ -31,6 +56,7 @@ function applyState(form:HTMLFormElement,fields:FormState){
 }
 
 export function applicationModelSettings(container:HTMLElement,project:()=>string,extras:SettingsExtras={}){
+  bindThemeControl();
   const saved=localStorage.getItem('apix.settings.section') as SettingsSectionId|null;
   const active:SettingsSectionId=sectionOrder.includes(saved!)?saved!:'providers';
   container.innerHTML=html`<div class="settings-shell">

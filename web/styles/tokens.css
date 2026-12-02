@@ -142,9 +142,56 @@
   --z-skip: 100;
 }
 
-/* 深色：T3 Code 纯黑无界画布（#000000 侧栏与主画布，仅浮层/输入区/用户气泡轻度抬升） */
+/* 深色：T3 Code 纯黑无界画布（显式 data-theme="dark" 或跟随系统 prefers-color-scheme: dark） */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --app-bg: #000000;
+  --sidebar-bg: #000000;
+  --surface: #111113;
+  --surface-hover: #1a1a1d;
+  --surface-inset: #0a0a0c;
+  --surface-raised: #141416;
+  --control-bg: #111113;
+  --nav-active: #161618;
+
+  --text-primary: #ececef;
+  --text-secondary: #9c9ca6;
+  --text-muted: #7c7c86;
+
+  --border: #18181b;
+  --border-control: #242428;
+
+  --accent: #346bf1;
+  --accent-hover: #3061d9;
+  --accent-subtle: #121b34;
+  --accent-alt: #34d399;
+  --accent-alt-text: #4ade80;
+  --on-accent: #ffffff;
+
+  --success: #4ade80;
+  --success-subtle: #0f2317;
+  --warning: #ffb900;
+  --warning-subtle: #2c1e07;
+  --danger: #ff6467;
+  --danger-subtle: #2d1113;
+
+  --chat-user-bg: #1d1d20;
+  --chat-user-fg: #ececef;
+  --chat-agent-bg: #000000;
+  --code-bg: #111113;
+  --code-fg: #ececef;
+
+  --focus-ring: #346bf1;
+  --overlay-backdrop: rgba(0, 0, 0, 0.78);
+
+  --shadow-1: none;
+  --shadow-2: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
+  --shadow-3: 0 28px 72px -16px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
 
     --app-bg: #000000;
