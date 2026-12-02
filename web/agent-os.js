@@ -145,6 +145,8 @@ function go(page) {
   const pageTitle = { assistant: "对话", settings: "应用与协作设置", overview: "管理总览", coordinator: "协作进度", workspace: "工作台", director: "Director", missions: "任务与员工", employee: "员工详情", memory: "项目记忆", knowledge:"知识库与工具安全", projects: "项目管理", resources: "Skills 与 MCP" }[page] ?? "工作区";
   $("#breadcrumb-page").textContent = pageTitle;
   document.title = `${pageTitle} · ApiX`;
+  const popover = $("#sidebar-more-popover");
+  if (popover && popover.open) popover.open = false;
   document.dispatchEvent(new CustomEvent("apix:page", { detail: page }));
 }
 let refreshing=false;let snapshotETag='';let refreshPending=Promise.resolve();
@@ -230,6 +232,8 @@ function renderProjects() {
   }).join("") || html`<div class="activity-empty">暂无项目</div>`;
   $("#project-grid").innerHTML = data.projects.map((item) => html`<article class="project-card ${item.id === selectedProjectId ? "selected" : ""}"><div class="item-card-top"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="type-label">已验证目录</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.description}</p><div class="project-meta">` + (icon("folder")) + html`${item.path}</div><div class="item-card-bottom"><button class="text-action" data-select-project="${item.id}">选择项目</button><button class="text-action" data-edit-project="${item.id}">编辑</button></div></article>`).join("") || html`<div class="empty-card">添加一个已有目录，开始管理任务。</div>`;
   $("#workspace-project-name").textContent = project()?.name ?? "选择项目";
+  const footerProject = $("#sidebar-project-pill-name");
+  if (footerProject) footerProject.textContent = project()?.name ?? "ApiX";
 }
 function renderAgents() {
   $("#runtime-grid").innerHTML = data.runtimes.map((item) => {
@@ -672,3 +676,47 @@ for (const btn of $$("[data-mode-jump]")) {
     if (target) go(target);
   });
 }
+
+// 左下角「...」气泡菜单：侧边栏模式切换、外部点击/Esc 关闭、对话记录快捷跳转
+const sidebarNav = $("#main-navigation");
+const sidebarPopover = $("#sidebar-more-popover");
+function applySidebarMode(mode) {
+  const normalized = ["compact", "projects", "all"].includes(mode) ? mode : "projects";
+  if (sidebarNav) sidebarNav.dataset.sidebarMode = normalized;
+  for (const btn of $$("[data-sidebar-mode]")) {
+    const active = btn.dataset.sidebarMode === normalized;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  try { localStorage.setItem("apix.sidebarMode", normalized); } catch { /* ignore */ }
+}
+try { applySidebarMode(localStorage.getItem("apix.sidebarMode") || "projects"); } catch { applySidebarMode("projects"); }
+for (const btn of $$("[data-sidebar-mode]")) {
+  btn.addEventListener("click", () => applySidebarMode(btn.dataset.sidebarMode));
+}
+for (const btn of $$("[data-history-jump]")) {
+  btn.addEventListener("click", () => {
+    const targetView = btn.dataset.historyJump;
+    const filter = $("#assistant-thread-list select");
+    if (filter && targetView) {
+      filter.value = btn.id === "sidebar-archived-pill" && filter.value === "archived" ? "active" : targetView;
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+      const archivedPill = $("#sidebar-archived-pill");
+      if (archivedPill) archivedPill.classList.toggle("is-active", filter.value === "archived");
+    }
+    if (sidebarPopover) sidebarPopover.open = false;
+    $("#sidebar-history")?.scrollIntoView({ block: "nearest" });
+  });
+}
+$("#sidebar-project-pill")?.addEventListener("click", () => go("projects"));
+document.addEventListener("click", (event) => {
+  if (sidebarPopover && sidebarPopover.open && !sidebarPopover.contains(event.target)) {
+    sidebarPopover.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && sidebarPopover && sidebarPopover.open) {
+    sidebarPopover.open = false;
+    sidebarPopover.querySelector("summary")?.focus();
+  }
+});
