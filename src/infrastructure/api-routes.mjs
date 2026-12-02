@@ -33,7 +33,7 @@ import {changeBus} from './change-bus.mjs';
 import {browseFolders} from '../projects/project-folders.mjs';
 // ── 控制面业务函数导入（来自 control-plane.mjs）──
 // 项目记忆与助手上下文
-import {projectMemoryState,saveProjectMemorySettings,assistantContext,assistantCompact,assistantOptimization} from '../../control-plane.mjs';
+import {projectMemoryState,saveProjectMemorySettings,assistantContext,assistantCompact,assistantOptimization,projectFileTree,projectFileContent} from '../../control-plane.mjs';
 // 项目诊断与 npm 管理
 import {assistantProjectDiagnosis,assistantNpmProposal,assistantApproveNpm} from '../../control-plane.mjs';
 // 对话模型配置
@@ -163,6 +163,9 @@ export const apiRoutes=[
   get(/^\/api\/chat-history$/,({query})=>chatHistory(requiredProject(query),query.get('view')??'active')),
   // 项目目录浏览
   get(/^\/api\/project-folders$/,({query})=>browseFolders(query.get('path'))),
+  // 项目内只读文件树与文件内容预览
+  get(/^\/api\/projects\/([^/]+)\/files\/tree$/,({m,query})=>projectFileTree(m[1],query.get('path')??'',query.get('showHidden')==='1')),
+  get(/^\/api\/projects\/([^/]+)\/files\/content$/,({m,query})=>projectFileContent(m[1],query.get('path')??'')),
   // 项目级 MCP 服务器列表
   get(/^\/api\/projects\/([^/]+)\/mcp$/,({m})=>mcpServers(m[1])),
   // 助手会话事件历史（支持 before 游标分页）

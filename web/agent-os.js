@@ -133,6 +133,11 @@ function go(page) {
   $$(".page").forEach((item) => item.classList.toggle("active-page", item.id === `page-${page}`));
   $$(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.pageTarget === page));
   $$(".nav-item").forEach(item => { if (item.dataset.pageTarget === page) item.setAttribute("aria-current", "page"); else item.removeAttribute("aria-current"); });
+  $$("[data-mode-jump]").forEach(btn => {
+    const active = btn.dataset.modeJump === page;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
   if (document.body.hasAttribute("data-navigation-open")) { setNavigation(false); $("#main-content").focus(); }
   // 设置页有自己的分区导航，收起侧栏的对话历史，聚焦当前分区。
   const sidebarHistory = $("#sidebar-history");
@@ -140,6 +145,8 @@ function go(page) {
   const pageTitle = { assistant: "对话", settings: "应用与协作设置", overview: "管理总览", coordinator: "协作进度", workspace: "工作台", director: "Director", missions: "子代理与任务", employee: "员工详情", memory: "项目记忆", knowledge:"知识库与工具安全", projects: "项目管理", resources: "Skills 与 MCP" }[page] ?? "工作区";
   $("#breadcrumb-page").textContent = pageTitle;
   document.title = `${pageTitle} · ApiX`;
+  const popover = $("#sidebar-more-popover");
+  if (popover && popover.open) popover.open = false;
   document.dispatchEvent(new CustomEvent("apix:page", { detail: page }));
 }
 let refreshing=false;let snapshotETag='';let refreshPending=Promise.resolve();
@@ -217,9 +224,16 @@ function directorProposalValues() {
   return { id: form.dataset.proposalId, version: Number(form.dataset.version), goal: form.elements.goal.value.trim(), steps };
 }
 function renderProjects() {
-  $("#sidebar-projects").innerHTML = data.projects.map((item) => html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="sidebar-project-name">${item.name}</span></button>`).join("") || html`<div class="activity-empty">暂无项目</div>`;
+  const countNode = $("#sidebar-project-count");
+  if (countNode) countNode.textContent = String(data.projects.length);
+  $("#sidebar-projects").innerHTML = data.projects.map((item) => {
+    const initial = (item.name || "P").trim().charAt(0).toUpperCase();
+    return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}"><span class="project-initial" aria-hidden="true">${initial}</span><span class="sidebar-project-name">${item.name}</span></button>`;
+  }).join("") || html`<div class="activity-empty">暂无项目</div>`;
   $("#project-grid").innerHTML = data.projects.map((item) => html`<article class="project-card ${item.id === selectedProjectId ? "selected" : ""}"><div class="item-card-top"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="type-label">已验证目录</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.description}</p><div class="project-meta">` + (icon("folder")) + html`${item.path}</div><div class="item-card-bottom"><button class="text-action" data-select-project="${item.id}">选择项目</button><button class="text-action" data-edit-project="${item.id}">编辑</button></div></article>`).join("") || html`<div class="empty-card">添加一个已有目录，开始管理任务。</div>`;
   $("#workspace-project-name").textContent = project()?.name ?? "选择项目";
+  const footerProject = $("#sidebar-project-pill-name");
+  if (footerProject) footerProject.textContent = project()?.name ?? "ApiX";
 }
 function renderAgents() {
   $("#runtime-grid").innerHTML = data.runtimes.map((item) => {
@@ -645,3 +659,87 @@ document.addEventListener('apix:snapshot',()=>{if(memoryStateProject!==selectedP
 $('#memory-controls').addEventListener('change',event=>{if(event.target.id==='memory-layer-filter')for(const node of $$('#memory-controls [data-instruction-layer]'))node.hidden=!!event.target.value&&node.dataset.instructionLayer!==event.target.value;});
 
 document.addEventListener('apix:open-task',event=>{const button=document.querySelector('[data-open-task="'+CSS.escape(event.detail)+'"],[data-view-task="'+CSS.escape(event.detail)+'"]');button?.click();});
+
+$("#sidebar-quick-search")?.addEventListener("click", () => {
+  const input = $("#assistant-history-search");
+  if (input) { input.scrollIntoView({ block: "nearest" }); input.focus(); }
+});
+$("#sidebar-quick-new")?.addEventListener("click", () => {
+  go("assistant");
+  $("#assistant-new")?.click();
+});
+for (const btn of $$("[data-mode-jump]")) {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.modeJump;
+    if (target) go(target);
+  });
+}
+
+// 左下角「...」气泡菜单与「已归档」气泡菜单：侧边栏模式切换、互斥打开、外部点击/Esc 关闭
+const sidebarNav = $("#main-navigation");
+const sidebarPopover = $("#sidebar-more-popover");
+const archivedPopover = $("#sidebar-archived-popover");
+$("#sidebar-add-project")?.addEventListener("click", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+function applySidebarMode(mode) {
+  const normalized = ["compact", "projects", "all"].includes(mode) ? mode : "projects";
+  if (sidebarNav) sidebarNav.dataset.sidebarMode = normalized;
+  for (const btn of $$("[data-sidebar-mode]")) {
+    const active = btn.dataset.sidebarMode === normalized;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  try { localStorage.setItem("apix.sidebarMode", normalized); } catch { /* ignore */ }
+}
+try { applySidebarMode(localStorage.getItem("apix.sidebarMode") || "projects"); } catch { applySidebarMode("projects"); }
+for (const btn of $$("[data-sidebar-mode]")) {
+  btn.addEventListener("click", () => applySidebarMode(btn.dataset.sidebarMode));
+}
+sidebarPopover?.addEventListener("toggle", () => {
+  if (sidebarPopover.open && archivedPopover?.open) archivedPopover.open = false;
+});
+archivedPopover?.addEventListener("toggle", () => {
+  if (archivedPopover.open && sidebarPopover?.open) sidebarPopover.open = false;
+});
+for (const btn of $$("[data-open-archived-popover]")) {
+  btn.addEventListener("click", () => {
+    if (sidebarPopover) sidebarPopover.open = false;
+    if (archivedPopover) archivedPopover.open = true;
+  });
+}
+for (const btn of $$("[data-history-jump]")) {
+  btn.addEventListener("click", () => {
+    const targetView = btn.dataset.historyJump;
+    const filter = $("#assistant-thread-list select");
+    const historyDetails = $("#sidebar-history");
+    if (historyDetails && !historyDetails.open) historyDetails.open = true;
+    if (filter && targetView) {
+      filter.value = targetView;
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (sidebarPopover) sidebarPopover.open = false;
+    $("#sidebar-history")?.scrollIntoView({ block: "nearest" });
+  });
+}
+$("#sidebar-project-pill")?.addEventListener("click", () => go("projects"));
+document.addEventListener("click", (event) => {
+  if (sidebarPopover && sidebarPopover.open && !sidebarPopover.contains(event.target)) {
+    sidebarPopover.open = false;
+  }
+  if (archivedPopover && archivedPopover.open && !archivedPopover.contains(event.target)) {
+    archivedPopover.open = false;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (sidebarPopover && sidebarPopover.open) {
+    sidebarPopover.open = false;
+    sidebarPopover.querySelector("summary")?.focus();
+  }
+  if (archivedPopover && archivedPopover.open) {
+    archivedPopover.open = false;
+    archivedPopover.querySelector("summary")?.focus();
+  }
+});

@@ -1,21 +1,22 @@
 /* ApiX 设计令牌 · 唯一色值来源
  *
- * 视觉语言参考 T3 Code（现代深色中性碳黑分层 + 极简建筑感浅色锌灰）：
- * 深色下以近黑碳灰构建清晰层次（侧栏 #0c0c0e → 画布 #111114 → 卡片 #17171b → 浮起输入区 #1c1c21），
- * 搭配低饱和细描边与高对比电光蓝主色；浅色下保持纯净白画布与中性锌灰侧栏、1px 细边框与钴蓝主色。
+ * 直接参照 T3 Code 实机界面与源码色板：
+ * - 深色：纯黑无界画布（侧栏 #000000 / 画布 #000000，仅一道 #18181b 细竖线），
+ *   仅抬升三个核心表面：右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#141416）、用户消息胶囊（#1d1d20）；
+ * - 浅色：纯白画布 #ffffff、柔灰侧栏 #fafafa、无描边轻底激活项 #f0f0f2 与细描边 #ebebee。
  *
- * 命名沿用项目既有语义令牌，其余样式文件不得出现十六进制色值；所有语义文本对比度均满足 WCAG AA ≥ 4.5:1。 */
+ * 命名沿用项目既有语义令牌，其余样式文件不得出现十六进制色值；亮暗双主题 7 组语义对比度均 ≥ 4.5:1。 */
 :root {
   color-scheme: light;
 
-  --font-sans: "Inter", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", ui-monospace, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
 
-  /* 字号：13px 桌面开发工具密度 */
-  --fs-display: 26px;
-  --lh-display: 32px;
-  --fs-h1: 20px;
-  --lh-h1: 28px;
+  /* 字号：紧凑桌面开发工具密度 */
+  --fs-display: 24px;
+  --lh-display: 30px;
+  --fs-h1: 19px;
+  --lh-h1: 26px;
   --fs-h2: 15px;
   --lh-h2: 22px;
   --fs-h3: 14px;
@@ -43,53 +44,53 @@
   --w-narrow: 640px;
   --w-default: 880px;
   --w-wide: 1120px;
-  --gutter: 28px;
+  --gutter: 24px;
   --gap-grid: 14px;
-  --sidebar-width: 240px;
-  --topbar-height: 50px;
+  --sidebar-width: 248px;
+  --topbar-height: 44px;
 
   --r-xs: 4px;
   --r-sm: 6px;
   --r-control: 8px;
-  --r-mark: 9px;
-  --r-card: 12px;
-  --r-dialog: 14px;
+  --r-mark: 8px;
+  --r-card: 14px;
+  --r-dialog: 16px;
   --r-pill: 999px;
 
   --h-control-sm: 28px;
   --h-control: 32px;
-  --h-control-lg: 36px;
+  --h-control-lg: 34px;
   --h-row: 30px;
-  --h-list-row: 34px;
-  --h-attention: 46px;
-  --h-bottombar: 54px;
+  --h-list-row: 32px;
+  --h-attention: 44px;
+  --h-bottombar: 52px;
   --icon-sm: 14px;
   --icon: 16px;
   --icon-lg: 24px;
 
-  /* ---- 表面（浅色：中性锌灰分层） ---- */
+  /* ---- 表面（浅色：柔和暖灰侧栏 + 纯白画布） ---- */
   --app-bg: #ffffff;
-  --sidebar-bg: #fafafa;
+  --sidebar-bg: #f7f7f4;
   --surface: #ffffff;
-  --surface-hover: #f4f4f5;
-  --surface-inset: #f4f4f5;
-  --surface-raised: #ffffff;
+  --surface-hover: #f1f1ed;
+  --surface-inset: #f2f2ee;
+  --surface-raised: #f7f7f4;
   --control-bg: #ffffff;
-  --nav-active: #ececef;
+  --nav-active: #ebebea;
 
   /* ---- 文本 ---- */
-  --text-primary: #111113;
+  --text-primary: #18181b;
   --text-secondary: #52525b;
-  --text-muted: #63636e;
+  --text-muted: #666670;
 
   /* ---- 描边 ---- */
-  --border: #e4e4e7;
-  --border-control: #a1a1aa;
+  --border: #eaeae5;
+  --border-control: #d8d8d2;
 
-  /* ---- 主色（T3 Code 浅色钴蓝） ---- */
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-subtle: #eff4ff;
+  /* ---- 主色 ---- */
+  --accent: #1b4ed8;
+  --accent-hover: #3160db;
+  --accent-subtle: #e0e6f7;
   --accent-alt: #0d9488;
   --accent-alt-text: #0f766e;
   --on-accent: #ffffff;
@@ -99,32 +100,32 @@
   /* ---- 状态 ---- */
   --success: #15803d;
   --success-subtle: #ecfdf3;
-  --warning: #9a5b00;
-  --warning-subtle: #fef7e6;
-  --danger: #b91c1c;
-  --danger-subtle: #fef2f2;
+  --warning: #a14800;
+  --warning-subtle: #fcf4e8;
+  --danger: #c10007;
+  --danger-subtle: #fcebec;
 
   /* ---- 对话气泡与代码 ---- */
-  --chat-user-bg: #18181b;
-  --chat-user-fg: #fafafa;
+  --chat-user-bg: #f1f1f4;
+  --chat-user-fg: #18181b;
   --chat-agent-bg: #ffffff;
-  --code-bg: #f4f4f5;
-  --code-fg: #27272a;
+  --code-bg: #f7f7f9;
+  --code-fg: #18181b;
 
-  --focus-ring: #2563eb;
+  --focus-ring: #1b4ed8;
   --focus-width: 2px;
   --focus-offset: 2px;
-  --overlay-backdrop: rgba(9, 9, 11, 0.36);
+  --overlay-backdrop: rgba(0, 0, 0, 0.34);
 
-  --shadow-1: 0 1px 2px rgba(9, 9, 11, 0.05);
-  --shadow-2: 0 6px 20px -6px rgba(9, 9, 11, 0.12), 0 1px 3px rgba(9, 9, 11, 0.06);
-  --shadow-3: 0 24px 64px -16px rgba(9, 9, 11, 0.24), 0 0 0 1px rgba(9, 9, 11, 0.05);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-2: 0 4px 16px -6px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-3: 0 20px 56px -14px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.04);
 
   --dur-1: 120ms;
   --dur-2: 160ms;
   --dur-3: 200ms;
   --dur-4: 260ms;
-  --ease-in: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-out: cubic-bezier(0.4, 0, 1, 1);
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
 
@@ -141,53 +142,100 @@
   --z-skip: 100;
 }
 
-/* 深色：T3 Code 碳黑中性分层（obsidian rail → near-black canvas → elevated zinc surfaces） */
+/* 深色：T3 Code 纯黑无界画布（显式 data-theme="dark" 或跟随系统 prefers-color-scheme: dark） */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --app-bg: #000000;
+  --sidebar-bg: #000000;
+  --surface: #111113;
+  --surface-hover: #1a1a1d;
+  --surface-inset: #0a0a0c;
+  --surface-raised: #141416;
+  --control-bg: #111113;
+  --nav-active: #161618;
+
+  --text-primary: #ececef;
+  --text-secondary: #9c9ca6;
+  --text-muted: #7c7c86;
+
+  --border: #18181b;
+  --border-control: #242428;
+
+  --accent: #346bf1;
+  --accent-hover: #3061d9;
+  --accent-subtle: #121b34;
+  --accent-alt: #34d399;
+  --accent-alt-text: #4ade80;
+  --on-accent: #ffffff;
+
+  --success: #4ade80;
+  --success-subtle: #0f2317;
+  --warning: #ffb900;
+  --warning-subtle: #2c1e07;
+  --danger: #ff6467;
+  --danger-subtle: #2d1113;
+
+  --chat-user-bg: #1d1d20;
+  --chat-user-fg: #ececef;
+  --chat-agent-bg: #000000;
+  --code-bg: #111113;
+  --code-fg: #ececef;
+
+  --focus-ring: #346bf1;
+  --overlay-backdrop: rgba(0, 0, 0, 0.78);
+
+  --shadow-1: none;
+  --shadow-2: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
+  --shadow-3: 0 28px 72px -16px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
 
-    --app-bg: #111114;
-    --sidebar-bg: #0c0c0e;
-    --surface: #17171b;
-    --surface-hover: #202026;
-    --surface-inset: #0e0e11;
-    --surface-raised: #1c1c21;
-    --control-bg: #141418;
-    --nav-active: #222229;
+    --app-bg: #000000;
+    --sidebar-bg: #000000;
+    --surface: #111113;
+    --surface-hover: #1a1a1d;
+    --surface-inset: #0a0a0c;
+    --surface-raised: #141416;
+    --control-bg: #111113;
+    --nav-active: #161618;
 
-    --text-primary: #f4f4f6;
-    --text-secondary: #a1a1ad;
-    --text-muted: #888896;
+    --text-primary: #ececef;
+    --text-secondary: #9c9ca6;
+    --text-muted: #7c7c86;
 
-    --border: #26262e;
-    --border-control: #3a3a46;
+    --border: #18181b;
+    --border-control: #242428;
 
-    --accent: #7c9cff;
-    --accent-hover: #96b0ff;
-    --accent-subtle: #1b2238;
+    --accent: #346bf1;
+    --accent-hover: #3061d9;
+    --accent-subtle: #121b34;
     --accent-alt: #34d399;
     --accent-alt-text: #4ade80;
-    --on-accent: #0b0d14;
+    --on-accent: #ffffff;
 
     --success: #4ade80;
-    --success-subtle: #12241a;
-    --warning: #fbbf24;
-    --warning-subtle: #261e0e;
-    --danger: #f87171;
-    --danger-subtle: #291416;
+    --success-subtle: #0f2317;
+    --warning: #ffb900;
+    --warning-subtle: #2c1e07;
+    --danger: #ff6467;
+    --danger-subtle: #2d1113;
 
-    --chat-user-bg: #23232c;
-    --chat-user-fg: #f4f4f6;
-    --chat-agent-bg: #141418;
-    --code-bg: #0c0c0f;
-    --code-fg: #d4d4dc;
+    --chat-user-bg: #1d1d20;
+    --chat-user-fg: #ececef;
+    --chat-agent-bg: #000000;
+    --code-bg: #111113;
+    --code-fg: #ececef;
 
-    --focus-ring: #7c9cff;
-    --overlay-backdrop: rgba(0, 0, 0, 0.64);
+    --focus-ring: #346bf1;
+    --overlay-backdrop: rgba(0, 0, 0, 0.78);
 
-    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
-    --shadow-2: 0 10px 28px -8px rgba(0, 0, 0, 0.6), 0 1px 2px rgba(0, 0, 0, 0.45);
-    --shadow-3: 0 30px 80px -16px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-1: none;
+    --shadow-2: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
+    --shadow-3: 0 28px 72px -16px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.04);
   }
 }
 

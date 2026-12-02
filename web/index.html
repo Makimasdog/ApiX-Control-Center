@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111114" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <title>ApiX · 智能工作区</title>
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./phase4.css" />
@@ -52,51 +52,93 @@
       <symbol id="icon-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0"/><path d="M16.5 5.6a3 3 0 0 1 0 5.8M18 20a5.6 5.6 0 0 0-1.6-3.9"/></symbol>
       <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.3 2.9 7.7 7 9.5 4.1-1.8 7-5.2 7-9.5V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
       <symbol id="icon-bookmark" viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1Z"/></symbol>
+      <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5v-8Z"/></symbol>
     </svg>
 
     <div class="app-shell">
       <button class="navigation-backdrop" id="navigation-backdrop" aria-label="关闭导航" hidden tabindex="-1"></button>
       <aside class="sidebar" id="main-navigation" aria-label="工作区导航">
-        <button class="brand" id="brand-home" aria-label="ApiX 工作台">
-          <span class="brand-mark"><svg class="icon"><use href="#icon-spark"/></svg></span>
-          <span class="brand-copy"><strong>ApiX</strong><small>你的 Agent 工作空间</small></span>
-        </button>
-
-        <div class="sidebar-section nav-section">
-          <div class="section-caption">工作空间</div>
-          <nav class="nav-list" aria-label="主导航">
-            <button class="nav-item nav-primary" data-page-target="assistant" aria-label="与 ApiX 对话"><svg class="icon"><use href="#icon-spark"/></svg><span>与 ApiX 对话</span></button>
-            <button class="nav-item" data-page-target="overview" aria-label="管理总览"><svg class="icon"><use href="#icon-grid"/></svg><span>管理总览</span></button>
-            <button class="nav-item" data-page-target="coordinator" aria-label="协作进度"><svg class="icon"><use href="#icon-activity"/></svg><span>协作进度</span></button>
-            <button class="nav-item" data-page-target="missions" aria-label="子代理与任务"><svg class="icon"><use href="#icon-users"/></svg><span>子代理与任务</span></button>
-          </nav>
-        </div>
-
-        <div class="sidebar-section nav-section">
-          <div class="section-caption">设置</div>
-          <nav class="nav-list" aria-label="设置导航">
-            <button class="nav-item" data-page-target="settings" aria-label="应用与协作设置"><svg class="icon"><use href="#icon-settings"/></svg><span>协作设置</span></button>
-            <button class="nav-item" data-page-target="knowledge" aria-label="知识库与工具安全"><svg class="icon"><use href="#icon-shield"/></svg><span>知识库与工具安全</span></button>
-            <details class="assistant-more"><summary>更多设置</summary>
-            <button class="nav-item" data-page-target="memory" aria-label="项目记忆"><svg class="icon"><use href="#icon-bookmark"/></svg><span>项目记忆</span></button>
-            <button class="nav-item" data-page-target="projects" aria-label="项目管理"><svg class="icon"><use href="#icon-folder"/></svg><span>项目管理</span></button>
-            <button class="nav-item" data-page-target="resources" aria-label="Skills 与 MCP"><svg class="icon"><use href="#icon-layers"/></svg><span>Skills 与 MCP</span></button></details>
-          </nav>
-        </div>
-
-        <div class="sidebar-section project-section">
-          <div class="section-heading"><span class="section-caption">我的项目</span><button class="icon-button tiny" id="sidebar-add-project" title="添加项目" aria-label="添加项目"><svg class="icon"><use href="#icon-plus"/></svg></button></div>
-          <div id="sidebar-projects" class="sidebar-projects"></div>
-        </div>
-
-        <div class="sidebar-section" id="sidebar-history"><div class="section-caption">对话</div><div id="assistant-thread-list"></div></div>
-        <div class="sidebar-bottom">
-          <div class="local-badge"><span class="status-pulse"></span><span>本地工作台</span><span class="badge-meta">真实运行</span></div>
-          <button class="profile-card" id="open-about">
-            <span class="avatar">A</span>
-            <span class="profile-copy"><strong>ApiX Studio</strong><small>个人工作空间</small></span>
-            <svg class="icon"><use href="#icon-dots"/></svg>
+        <div class="sidebar-top-tools">
+          <button class="brand" id="brand-home" aria-label="ApiX 工作台">
+            <span class="brand-mark"><svg class="icon"><use href="#icon-spark"/></svg></span>
+            <span class="brand-copy"><strong>ApiX</strong><small>本地工作台</small></span>
           </button>
+          <div class="sidebar-quick-actions">
+            <button type="button" class="icon-button tiny" id="sidebar-quick-search" title="搜索对话" aria-label="搜索对话"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg></button>
+            <button type="button" class="icon-button tiny" id="sidebar-quick-new" title="新建对话" aria-label="新建对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
+          </div>
+        </div>
+
+        <div class="sidebar-mode-switch" role="group" aria-label="工作视图切换">
+          <button type="button" class="sidebar-mode-btn nav-item nav-primary is-active" data-page-target="assistant" data-mode-jump="assistant" aria-pressed="true" aria-label="主对话"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>主对话</span></button>
+          <button type="button" class="sidebar-mode-btn" data-mode-jump="coordinator" aria-pressed="false" aria-label="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><span>协作进度</span></button>
+        </div>
+
+        <details class="sidebar-section sidebar-group sidebar-group-projects project-section" id="sidebar-projects-section" open>
+          <summary class="sidebar-group-summary">
+            <span class="sidebar-group-title"><svg class="icon group-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg><span>项目</span></span>
+            <span class="section-heading-right"><span id="sidebar-project-count" class="sidebar-project-count">0</span><button type="button" class="icon-button tiny" id="sidebar-add-project" title="添加项目" aria-label="添加项目"><svg class="icon"><use href="#icon-plus"/></svg></button></span>
+          </summary>
+          <div id="sidebar-projects" class="sidebar-projects"></div>
+        </details>
+
+        <details class="sidebar-section sidebar-group sidebar-group-threads" id="sidebar-history" open>
+          <summary class="sidebar-group-summary">
+            <span class="sidebar-group-title"><svg class="icon group-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg><span>对话</span></span>
+            <span class="section-heading-right"><span id="sidebar-thread-count" class="sidebar-project-count">0</span></span>
+          </summary>
+          <div id="assistant-thread-list"></div>
+        </details>
+        <div class="sidebar-bottom">
+          <div class="sidebar-bottom-bar">
+            <details class="assistant-more sidebar-more-popover" id="sidebar-more-popover">
+              <summary class="sidebar-more-trigger" aria-label="打开设置与更多页面" title="设置与更多页面"><svg class="icon" aria-hidden="true"><use href="#icon-dots"/></svg></summary>
+              <div class="sidebar-popover-panel" role="menu" aria-label="二级页面与设置">
+                <div class="popover-section">
+                  <div class="popover-section-label">侧边栏模式</div>
+                  <div class="popover-mode-group" role="group" aria-label="侧边栏模式">
+                    <button type="button" class="popover-mode-btn" data-sidebar-mode="compact" aria-pressed="false">简洁</button>
+                    <button type="button" class="popover-mode-btn is-active" data-sidebar-mode="projects" aria-pressed="true">项目</button>
+                    <button type="button" class="popover-mode-btn" data-sidebar-mode="all" aria-pressed="false">全部</button>
+                  </div>
+                </div>
+                <hr class="popover-divider" />
+                <nav class="popover-nav-group" aria-label="能力扩展">
+                  <button type="button" class="nav-item popover-item" data-page-target="resources" aria-label="Skills 与 MCP"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Skills 与 MCP</span></button>
+                </nav>
+                <hr class="popover-divider" />
+                <nav class="popover-nav-group" aria-label="二级界面与设置">
+                  <button type="button" class="nav-item popover-item" data-page-target="overview" aria-label="管理总览"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>管理总览</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="coordinator" aria-label="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span>协作进度</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="missions" aria-label="子代理与任务"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><span>子代理与任务</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="projects" aria-label="项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>项目管理</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="memory" aria-label="项目记忆"><svg class="icon" aria-hidden="true"><use href="#icon-bookmark"/></svg><span>项目记忆</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="knowledge" aria-label="知识库与工具安全"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>知识库与工具安全</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="settings" aria-label="应用与协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>设置</span></button>
+                </nav>
+                <hr class="popover-divider" />
+                <div class="popover-nav-group" role="group" aria-label="对话记录视图">
+                  <button type="button" class="popover-item" data-history-jump="deleted" aria-label="查看最近删除的对话"><svg class="icon" aria-hidden="true"><use href="#icon-trash"/></svg><span>最近删除</span></button>
+                  <button type="button" class="popover-item" data-open-archived-popover aria-label="查看已归档的对话"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg><span>已归档对话</span></button>
+                </div>
+              </div>
+            </details>
+            <details class="sidebar-archived-popover" id="sidebar-archived-popover">
+              <summary class="sidebar-footer-pill" id="sidebar-archived-pill" aria-label="查看已归档对话" title="查看已归档对话"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg><span>已归档</span><span id="sidebar-archived-count" class="sidebar-pill-count">0</span></summary>
+              <div class="sidebar-popover-panel sidebar-archived-panel" role="dialog" aria-label="已归档对话列表">
+                <header class="archived-popover-head">
+                  <strong>已归档对话</strong>
+                  <button type="button" class="icon-button tiny" id="sidebar-archived-refresh" aria-label="刷新已归档对话" title="刷新"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg></button>
+                </header>
+                <p id="sidebar-archived-status" class="archived-popover-status" role="status" hidden></p>
+                <div id="sidebar-archived-list" class="archived-popover-list">
+                  <p class="archived-popover-empty">选择项目后查看已归档对话</p>
+                </div>
+              </div>
+            </details>
+            <button type="button" class="sidebar-footer-pill is-project" id="sidebar-project-pill" aria-label="当前项目" title="进入项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="sidebar-project-pill-name">ApiX</span></button>
+            <button type="button" class="sidebar-footer-icon" id="open-about" aria-label="关于 ApiX 本地工作台" title="ApiX 本地工作台 · 真实运行"><span class="status-pulse" aria-hidden="true"></span></button>
+          </div>
         </div>
       </aside>
 
@@ -109,7 +151,7 @@
 
         <main id="page-overview" class="page settings-page"></main>
         <main id="page-assistant" class="page"></main>
-        <main id="page-settings" class="page settings-page"><div class="page-intro"><h1>应用与协作设置</h1><p>在供应商中心统一配置 ApiX、Codex 与 Claude Code 的模型通道，并管理当前项目的执行方式。开始工作请回到“与 ApiX 对话”。</p><label>当前项目<select id="settings-project" aria-label="设置所属项目"></select></label><p id="settings-notice" role="status" aria-live="polite"></p></div><div id="application-settings" class="application-settings"></div></main>
+        <main id="page-settings" class="page settings-page"><div class="page-intro"><h1>应用与协作设置</h1><p>在供应商中心统一配置 ApiX、Codex 与 Claude Code 的模型通道，并管理当前项目的执行方式。开始工作请回到“与 ApiX 对话”。</p><label>当前项目<select id="settings-project" aria-label="设置所属项目"></select></label><label>界面主题<select id="settings-theme" aria-label="界面主题"><option value="system">跟随系统</option><option value="dark">深色</option><option value="light">浅色</option></select></label><p id="settings-notice" role="status" aria-live="polite"></p></div><div id="application-settings" class="application-settings"></div></main>
         <main id="page-coordinator" class="page settings-page"></main>
         <main id="page-workspace" class="page workspace-page active-page">
           <section class="conversation-area">
