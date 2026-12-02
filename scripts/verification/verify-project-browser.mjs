@@ -36,6 +36,16 @@ try{
    const current=async()=>{const sessions=await h.request('/api/assistant/sessions?projectId='+h.projectId);return h.request('/api/assistant/sessions/'+sessions[0].id);};
    let s=await current();assert.equal(s.verificationStatus,'verified');assert.equal(s.review.latestDelivery.version,1);
    assert((await page.locator('[data-reviewed-delivery]').innerText()).includes('src/add.cjs'));
+   if(kind==='delivery'){
+    // The real frozen diff carries @@ line N @@ and + - ' ' prefixes; rows are decorated and stay copyable.
+    const frozen=s.review.latestDelivery.netChanges.find(f=>f.path==='src/add.cjs').diff,pre=page.locator('[data-reviewed-delivery] pre.delivery-diff');
+    assert.match(frozen,/^@@ line \d+ @@\n/);
+    await page.evaluate(()=>document.querySelector('[data-reviewed-delivery] details').open=true);
+    await pre.waitFor({state:'visible'});
+    assert.equal(await pre.textContent(),frozen);
+    const kinds=await pre.locator('.delivery-diff-line').evaluateAll(elements=>elements.map(element=>element.classList.contains('delivery-diff-add')?'add':element.classList.contains('delivery-diff-del')?'del':'context'));
+    assert.equal(kinds[0],'context');assert.deepEqual([...new Set(kinds)].sort(),['add','context','del']);
+   }
    if(kind==='npm'){
     assert(s.events.some(e=>e.kind==='tool_result'&&e.body.tool==='read_output'));
     assert.equal(s.review.latestDelivery.verification.checks[0].npmValidation.status,'passed');
@@ -52,7 +62,7 @@ try{
    if(kind==='delivery'){
     await page.locator('#assistant-input').fill('下一任务：仅新增说明');
     const [submitted]=await Promise.all([
-      page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/messages')),
+      page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/channel-messages')),
       page.locator('#assistant-form button[type=submit]').click(),
     ]);
     assert.equal(submitted.status(),200,await submitted.text());
@@ -63,6 +73,14 @@ try{
     s=await current();assert.deepEqual(s.review.latestDelivery.netChanges.map(f=>f.path),['src/note.md']);
     const history=page.locator('[data-delivery-history="'+acceptedId+'"]');await page.locator('#assistant-delivery details').filter({has:history}).locator('summary').first().click();
     await history.click();await page.waitForFunction(()=>document.querySelector('#delivery-history-view')?.textContent.includes('验收'));
+    // The read-only historical version renders the same decorated diff; review actions are removed while frozen-file reads stay.
+    await page.locator('#delivery-history-view details summary').first().click();
+    const historicalDiff=page.locator('#delivery-history-view pre.delivery-diff');
+    assert.equal(await historicalDiff.locator('.delivery-diff-line.delivery-diff-del, .delivery-diff-line.delivery-diff-add').count()>0,true);
+    const frozenVersion=await h.request('/api/assistant/sessions/'+s.id+'/deliveries/'+acceptedId);
+    assert.equal(await historicalDiff.textContent(),frozenVersion.netChanges[0].diff);
+    assert.equal(await page.locator('#delivery-history-view [data-delivery-action], #delivery-history-view #delivery-continue, #delivery-history-view label').count(),0);
+    assert.equal(await page.locator('#delivery-history-view [data-delivery-file]').count(),2);
    }
    for(const width of [1440,390]){await page.setViewportSize({width,height:1000});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));await page.screenshot({path:join(output,kind+'-'+width+'.png'),animations:'disabled'});}
    assert.deepEqual(errors,[]);reports.push({kind,passed:true,checks:['real-browser-submit','verified-delivery','feedback','revision-v2','accept','reload','responsive',...(kind==='delivery'?['second-task-net-diff','historical-acceptance']:['offline-npm-approval','failed-check-log-read','npm-copy-verification'])],paidModelCalls:0,localProtocolCalls:h.calls.length});
