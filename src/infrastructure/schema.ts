@@ -162,6 +162,18 @@ export const moduleSchemas: Record<string, string> = {
   "coordination-scheduling-2": `CREATE TABLE IF NOT EXISTS scheduling_account_pauses(account_id TEXT PRIMARY KEY,reason TEXT NOT NULL,source_id TEXT NOT NULL,created_at TEXT NOT NULL)`,
   // 来源：src/coordination/workflow-recovery.mjs
   "coordination-workflow-recovery": `CREATE TABLE IF NOT EXISTS workflow_recoveries(task_id TEXT PRIMARY KEY REFERENCES tasks(id),original_prompt TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,started_at TEXT NOT NULL,last_run_id TEXT,state TEXT NOT NULL,reason TEXT)`,
+  // 来源：src/coordination/decision-gates.mjs
+  "coordination-decision-gates": `CREATE TABLE IF NOT EXISTS decision_gates(
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), gate_key TEXT NOT NULL,
+      kind TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '{}',
+      options TEXT NOT NULL DEFAULT '[]', recommend TEXT, task_id TEXT, run_id TEXT, state TEXT NOT NULL,
+      answer TEXT, answered_by TEXT, answer_note TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+      notify_attempts INTEGER NOT NULL DEFAULT 0, next_notify_at TEXT, expires_at TEXT,
+      version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, decided_at TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS decision_gates_active ON decision_gates(project_id,gate_key) WHERE state IN ('open','answering');
+    CREATE INDEX IF NOT EXISTS decision_gates_project ON decision_gates(project_id,state,created_at);
+    CREATE TABLE IF NOT EXISTS decision_gate_policies(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS decision_gate_failures(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,project_id TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at TEXT NOT NULL)`,
   // 来源：src/coordination/workflow.ts
   "coordination-workflow": `CREATE TABLE IF NOT EXISTS apix_workflows(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL)`,
   // 来源：src/messaging/agent-mailbox.ts
