@@ -43,6 +43,7 @@ import {createDelegations,DelegationError} from './dist/src/coordination/delegat
 import {apixMcpServers,acceptsMcp} from './dist/src/agents/mcp-delegation.js';
 import {listAcpSessions} from './dist/src/agents/acp-session-list.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
+import {createDecisionGates} from './src/coordination/decision-gates.mjs';
 import {createProjectMemory,sensitiveMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
 import {createConversationModels} from './dist/src/models/conversation-models.js';
@@ -578,6 +579,25 @@ const agentHealth=createAgentHealth({...store,probeMs:Number(process.env.APIX_AG
   waiting:id=>runtimeController.waiting(id),probe:(taskId,runId,miss)=>{const task=row('SELECT * FROM tasks WHERE id=?',taskId);if(!task?.employee_id)throw new Error('员工身份不可用');const sent=sendMessage({projectId:task.project_id,taskId,from:'apix-director',to:task.employee_id,type:'event',idempotencyKey:`agent-health:${runId}:${miss}`,timeoutMs:60000,payload:{kind:'progress_request',source:'apix',content:'宿主检测到长时间无输出。请报告当前进度、已有检查结果和阻塞；相关文件未变化时无需重跑检查，未阻塞就继续执行，无需等待回复。'}});if(sent.status==='rejected')throw new Error('进度探测消息未能送达');},
   stop:id=>{const active=running.get(id);if(active){active.healthStop=true;stopRun(id,'health');}}
 });
+/**
+ * 决策门：把「agent 停在等人」收敛成可枚举的待办条目
+ *
+ * record 走事件账本（审计可查）；notify 只发变更事件，通知层按需取用；
+ * onAnswer 在回答落库之后触发，恢复失败的记录留在 decision.gate.resume_failed，不回滚答案。
+ */
+const decisionGates=createDecisionGates({...store,
+  record:(projectId,taskId,kind,payload)=>memory.append(projectId,taskId??projectId,kind,payload,'apix'),
+  notify:gate=>changeBus.emit({projectId:gate.projectId,kind:'decision-gate',gateId:gate.id}),
+  onAnswer:gate=>onDecisionGateAnswered(gate)
+});
+function onDecisionGateAnswered(gate){
+  changeBus.emit({projectId:gate.projectId,kind:'decision-gate',gateId:gate.id,state:gate.state});
+  if(!gate.taskId)return;
+  const task=row('SELECT id,status FROM tasks WHERE id=?',gate.taskId);
+  if(!task)return;
+  // 人工拍板后任务可能回到可调度；能否真正重启仍由权限、预算与租约决定，这里只触发重新评估
+  if(['blocked','needs_revision','failed','awaiting_approval'].includes(task.status))pumpTasks();
+}
 const workflowRecovery=createWorkflowRecovery({...store,fault:taskFault,permissions,scheduling,workflow:projectId=>coordinator.workflowSettings(projectId),retry:retryAutomatically,record:(...args)=>coordinator.recordTask(...args)});
 
 const { ensureMailbox, appendMessageEvent, publicMessage, registerMailbox, listMailboxes, sendMessage:mailboxSendMessage, receiveMessages, ackMessage, nackMessage, completeMessage, rejectMessage, messageDetails, messageThread, messageEventsSince, acquireLock, renewLock, releaseLock, listLocks, attachMessageArtifact } = createMailboxService({ db, row, rows, now, scopedActor, notify: change => changeBus.emit(change), recordEvent(projectId, aggregateId, kind, payload, actor) {
@@ -1938,6 +1958,11 @@ setInterval(() => {
 }, supervisionTickMs).unref();
 setInterval(() => {void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
 setInterval(() => {void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
+// 决策门：先投递到期提醒，再做过期回收与失联检测；任一步失败不影响其他监督器
+setInterval(() => {
+  try { decisionGates.claimDue(); decisionGates.tick(); }
+  catch { process.stderr.write('决策门监督发生错误，请检查待办记录。\n'); }
+}, supervisionTickMs).unref();
 function runtimeExecutor(runtime){const command=commandFor(runtime);if(!command)throw new Error('运行时不可用');return [command.executable,...command.prefix].filter(path=>existsSync(path)).map(path=>{const stat=statSync(path);return {path,size:stat.size,mtime:stat.mtimeMs};});}
 /**
  * acpExecutor - ACP 运行的受信执行面指纹：命令、参数与非密钥环境。
@@ -2263,6 +2288,14 @@ export const workflowSettings=projectId=>({...coordinator.workflowSettings(proje
 export const saveWorkflow=coordinator.saveWorkflow;
 export const autonomySettings=autonomy.settings;
 export const saveAutonomySettings=autonomy.save;
+// ── 决策门（待人工拍板的统一入口）──
+export const decisionGateList=(projectId,options)=>decisionGates.list(projectId,options);
+export const answerDecisionGate=(id,input)=>decisionGates.answer(id,input);
+export const resolveDecisionGate=(id,input)=>decisionGates.resolve(id,input);
+export const decisionGateDetails=id=>decisionGates.details(id);
+export const decisionGatePolicy=projectId=>decisionGates.policy(projectId);
+export const saveDecisionGatePolicy=(projectId,input)=>decisionGates.savePolicy(projectId,input);
+export const openDecisionGate=input=>decisionGates.open(input);
 export async function resumeAutonomySession(id,input){const session=coordinator.sessionDetails(id);if(input.revision!==session.revision || !session.plan_id)throw new Error('会话已变化');(await autonomy.resume(session.plan_id,input));return coordinator.sessionDetails(id);}
 export const stopCoordinationSession=coordinator.stopSession;
 export const changePermission = coordinator.changePolicy;

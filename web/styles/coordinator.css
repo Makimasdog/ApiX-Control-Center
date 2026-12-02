@@ -670,3 +670,136 @@
     flex-wrap: wrap;
   }
 }
+
+/* ── 决策门：待你拍板 ─────────────────────────────────────────────── */
+.decision-gates {
+  margin: 0 0 var(--s-4);
+  padding: var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+
+.decision-gates[hidden] {
+  display: none;
+}
+
+.decision-gates-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--s-3);
+}
+
+.decision-gates-head h2 {
+  margin: 0;
+  font-size: var(--fs-h2);
+  line-height: var(--lh-h2);
+}
+
+.decision-gates-head p {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.decision-gates-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--danger-subtle);
+  color: var(--danger);
+  font-size: var(--fs-micro);
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.decision-gate {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+}
+
+.decision-gate + .decision-gate {
+  margin-top: var(--s-2);
+}
+
+.decision-gate-main {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+.decision-gate-main strong {
+  font-size: var(--fs-body);
+}
+
+.decision-gate-main small {
+  flex: 1 1 100%;
+  color: var(--text-secondary);
+  font-size: var(--fs-micro);
+}
+
+.decision-gate-kind {
+  padding: 0 6px;
+  border-radius: var(--r-xs);
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+  font-size: var(--fs-micro);
+  line-height: 18px;
+}
+
+.decision-gate-kind.kind-approval {
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+.decision-gate-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+.decision-gate-free {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex: 1 1 240px;
+}
+
+.decision-gate-free input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.decision-gates-empty,
+.decision-gates-muted {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+}
+
+.decision-gates-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-caption);
+}
+
+.decision-gates-folded summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  padding: var(--s-2) 0;
+}
+
+.decision-gates.is-busy {
+  opacity: 0.7;
+}

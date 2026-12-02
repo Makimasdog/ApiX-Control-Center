@@ -3648,6 +3648,231 @@
       ],
       "migrations": []
     },
+    "decision_gate_failures": {
+      "columns": [
+        {
+          "name": "attempts",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "decision_gate_policies": {
+      "columns": [
+        {
+          "name": "body",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        }
+      ],
+      "migrations": []
+    },
+    "decision_gates": {
+      "columns": [
+        {
+          "name": "answer",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "answer_note",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "answered_by",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "body",
+          "type": "text",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "decided_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "expires_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "gate_key",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "kind",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "next_notify_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "notify_attempts",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "options",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "recommend",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "run_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "source",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "notnull": true,
+          "default": "1",
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "departments": {
       "columns": [
         {
@@ -6269,6 +6494,14 @@
     "coordination_turns_session": {
       "table": "coordination_turns",
       "sql": "CREATE INDEX coordination_turns_session ON coordination_turns(session_id,created_at)"
+    },
+    "decision_gates_active": {
+      "table": "decision_gates",
+      "sql": "CREATE UNIQUE INDEX decision_gates_active ON decision_gates(project_id,gate_key)WHERE state IN('open','answering')"
+    },
+    "decision_gates_project": {
+      "table": "decision_gates",
+      "sql": "CREATE INDEX decision_gates_project ON decision_gates(project_id,state,created_at)"
     },
     "events_run": {
       "table": "events",

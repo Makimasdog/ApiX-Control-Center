@@ -29,6 +29,7 @@
 import {ToolError} from '../../dist/src/assistant/tool-governance.js';
 import {builtinMarket} from '../../dist/src/assistant-core/skills/market.js';
 import {agentSkills,assistantChannels,assistantGateway,personalMemory} from '../../control-plane.mjs';
+import {decisionGateList,decisionGateDetails,answerDecisionGate,resolveDecisionGate,decisionGatePolicy,saveDecisionGatePolicy,openDecisionGate} from '../../control-plane.mjs';
 import {changeBus} from './change-bus.mjs';
 import {browseFolders} from '../projects/project-folders.mjs';
 // ── 控制面业务函数导入（来自 control-plane.mjs）──
@@ -161,6 +162,14 @@ export const apiRoutes=[
   get(/^\/api\/agent-providers\/env$/,()=>({providers:envProviderCandidates()})),
   // 聊天历史（支持 view 参数切换活跃/归档视图）
   get(/^\/api\/chat-history$/,({query})=>chatHistory(requiredProject(query),query.get('view')??'active')),
+  // 决策门：待人工拍板的统一列表（计数 + 折叠 + 打扰策略）
+  get(/^\/api\/projects\/([^/]+)\/decision-gates$/,({m,query})=>decisionGateList(m[1],{foldCap:query.has('foldCap')?Number(query.get('foldCap')):undefined,includeClosed:query.get('includeClosed')==='1'})),
+  get(/^\/api\/decision-gates\/([^/]+)$/,({m})=>decisionGateDetails(m[1])??null),
+  get(/^\/api\/projects\/([^/]+)\/decision-gate-policy$/,({m})=>decisionGatePolicy(m[1])),
+  post(/^\/api\/projects\/([^/]+)\/decision-gates$/,({m,body})=>openDecisionGate({...body,projectId:m[1]}),configLimit),
+  post(/^\/api\/projects\/([^/]+)\/decision-gate-policy$/,({m,body})=>saveDecisionGatePolicy(m[1],body),configLimit),
+  post(/^\/api\/decision-gates\/([^/]+)\/answer$/,({m,body})=>answerDecisionGate(m[1],body),configLimit),
+  post(/^\/api\/decision-gates\/([^/]+)\/resolve$/,({m,body})=>resolveDecisionGate(m[1],body),configLimit),
   // 项目目录浏览
   get(/^\/api\/project-folders$/,({query})=>browseFolders(query.get('path'))),
   // 项目内只读文件树与文件内容预览
