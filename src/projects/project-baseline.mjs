@@ -79,10 +79,11 @@ export function projectBaseline(sourcePath,planId,dataDir,{create=true}={}){
   const saved=join(storage,key),repo=join(saved,'repo');
   // 如果基线已存在，验证其完整性后直接返回
   if(existsSync(saved)){
-    if(realpathSync.native(saved)!==join(realpathSync.native(storage),key) || realpathSync.native(repo)!==join(realpathSync.native(saved),'repo'))throw new Error('托管项目基线路径已变化');
+    const savedPath=realpathSync.native(saved),repoPath=realpathSync.native(repo);
+    if(savedPath!==join(realpathSync.native(storage),key) || repoPath!==join(savedPath,'repo'))throw new Error('托管项目基线路径已变化');
     const manifest=JSON.parse(readFileSync(join(saved,'source.json'),'utf8'));
-    if(manifest.source!==source || manifest.planId!==planId || git(repo,['rev-parse','HEAD'])!==manifest.head || realpathSync.native(git(repo,['rev-parse','--show-toplevel']))!==realpathSync.native(repo))throw new Error('托管项目基线已变化');
-    return repo;
+    if(manifest.source!==source || manifest.planId!==planId || git(repo,['rev-parse','HEAD'])!==manifest.head || realpathSync.native(git(repo,['rev-parse','--show-toplevel']))!==repoPath)throw new Error('托管项目基线已变化');
+    return repoPath;
   }
   // 如果源是 Git 项目，直接返回 Git 仓库根目录
   try{const root=git(source,['rev-parse','--show-toplevel']);git(root,['rev-parse','HEAD']);return realpathSync.native(root);}catch{}
@@ -140,10 +141,10 @@ export function projectBaseline(sourcePath,planId,dataDir,{create=true}={}){
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50*(attempt+1));
       }
     }
-    return repo;
   }catch(error){
     // 失败时清理临时目录（需确认在 storage 范围内，防止误删）
     if(inside(realpathSync.native(storage),realpathSync.native(staging)))rmSync(staging,{recursive:true,force:true,maxRetries:10,retryDelay:100});
     throw new Error(`无法建立非 Git 项目基线：${error.message}`);
   }
+  return realpathSync.native(repo);
 }

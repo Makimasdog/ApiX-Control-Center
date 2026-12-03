@@ -32,8 +32,11 @@ test('non-Git and empty projects get stable plan baselines without touching sour
   const next=projectBaseline(source,'next',data);assert.equal(readFileSync(join(next,'README.md'),'utf8'),'later');
   git(source,['init']);assert.notEqual(projectBaseline(source,'empty-git',data),source);
 }));
-test('existing Git stays in its repository and managed baseline tampering is rejected',()=>fixture(({source,data})=>{
-  const repo=projectBaseline(source,'plan',data);assert(repo.startsWith(realpathSync.native(data)+sep),'篡改操作只能在夹具的托管基线上执行');
+test('existing Git stays in its repository and managed baseline tampering is rejected',()=>fixture(({source,data,dir})=>{
+  mkdirSync(data);const alias=join(dir,'data-alias');symlinkSync(data,alias,process.platform==='win32'?'junction':'dir');
+  const repo=projectBaseline(source,'plan',alias);assert(repo.startsWith(realpathSync.native(data)+sep),'篡改操作只能在夹具的托管基线上执行');
+  assert.equal(projectBaseline(source,'plan',data,{create:false}),repo);
+  assert.equal(projectBaseline(source,'plan',alias,{create:false}),repo);
   writeFileSync(join(repo,'a'),'tamper');git(repo,['add','a']);git(repo,['-c','user.name=Test','-c','user.email=test@local.invalid','commit','-m','tamper']);
   assert.throws(()=>projectBaseline(source,'plan',data),/基线已变化/);
   git(source,['init']);writeFileSync(join(source,'a'),'source');git(source,['add','a']);git(source,['-c','user.name=Test','-c','user.email=test@local.invalid','commit','-m','initial']);
