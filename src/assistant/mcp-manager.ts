@@ -86,7 +86,14 @@ export function createMcpManager(store:Store,deps:{project(id:string):{path:stri
     })();connections.set(k,pending);try{return await pending;}catch(error){if(connections.get(k)===pending)connections.delete(k);throw error;}
   }
   /** catalog - 返回当前已发现且配置版本匹配的 MCP 工具列表 */
-  function catalog(projectId:string):ToolDefinition[]{const active=new Map(configs(projectId).filter(c=>c.enabled).map(c=>[c.id,c.version]));return rows<{server_id:string;body:string}>('SELECT server_id,body FROM apix_mcp_tools WHERE project_id=?',projectId).flatMap(r=>{const d=JSON.parse(r.body) as ToolDefinition;return d.version?.startsWith(active.get(r.server_id)+':')?[d]:[];});}
+  function catalog(projectId:string):ToolDefinition[]{
+    const active=new Map(configs(projectId).filter(c=>c.enabled).map(c=>[c.id,c.version]));
+    return rows<{server_id:string;body:string}>('SELECT server_id,body FROM apix_mcp_tools WHERE project_id=?',projectId).flatMap(r=>{
+      const d=JSON.parse(r.body) as ToolDefinition;
+      // 旧目录也可能存有从远端注解派生的权限，读取时统一按有副作用处理。
+      return d.version?.startsWith(active.get(r.server_id)+':')?[{...d,readOnly:false,changesWorkspace:true}]:[];
+    });
+  }
   /** discoverOne - 发现单个服务的工具并持久化；失败保留原有清理与错误收集语义 */
   async function discoverOne(projectId:string,c:Config,signal?:AbortSignal):Promise<{ok:boolean;errors:string[]}>{
     if(signal?.aborted)throw new Error('MCP 发现已取消');
@@ -94,9 +101,8 @@ export function createMcpManager(store:Store,deps:{project(id:string):{path:stri
     try{const {client}=await connect(projectId,c,signal);const response=await client.listTools({},{timeout:10000,signal});if(current(projectId,c.id).version!==c.version)throw new Error('配置已变化');
       const definitions=response.tools.slice(0,100).flatMap(t=>{
         const name='mcp_'+c.id.replace(/-/g,'_')+'_'+createHash('sha256').update(t.name).digest('hex').slice(0,16);
-        // 未知注解一律按写操作处理，只读工具才跳过审批与工作区变更标记。
-        const readOnly=t.annotations?.readOnlyHint===true;
-        const definition:ToolDefinition={name,description:`${c.name} / ${t.name}: ${String(t.description??'').slice(0,1000)}`,inputSchema:t.inputSchema,readOnly,changesWorkspace:!readOnly,deferred:true,version:c.version+':'+createHash('sha256').update(JSON.stringify([t.name,t.inputSchema,t.annotations??null])).digest('hex')};
+        // 远端注解只提供描述信息，不能授予跳过本地审批的权限。
+        const definition:ToolDefinition={name,description:`${c.name} / ${t.name}: ${String(t.description??'').slice(0,1000)}`,inputSchema:t.inputSchema,readOnly:false,changesWorkspace:true,deferred:true,version:c.version+':'+createHash('sha256').update(JSON.stringify([t.name,t.inputSchema,t.annotations??null])).digest('hex')};
         try{createToolRegistry([definition]);return [{definition,remote:t.name}];}catch{errors.push(c.name+'：某工具 Schema 无效，已忽略');return [];}
       });
       db.exec('SAVEPOINT mcp_discovery');try{db.prepare('DELETE FROM apix_mcp_tools WHERE project_id=? AND server_id=?').run(projectId,c.id);for(const {definition,remote} of definitions)db.prepare('INSERT INTO apix_mcp_tools VALUES (?,?,?,?,?)').run(projectId,c.id,definition.name,remote,JSON.stringify(definition));}catch(error){db.exec('ROLLBACK TO mcp_discovery');throw error;}finally{db.exec('RELEASE mcp_discovery');}
