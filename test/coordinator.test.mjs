@@ -331,6 +331,54 @@ test('Main assistant dispatches discovered subagents with only its own scoped au
   assert.equal(afterRevocation.runs.length,0);
 },Object.fromEntries(['PI','CLAUDE','GEMINI','OPENCODE','KIMI'].map(id=>[`APIX_${id}_ENTRY`,join(root,'test/missing-subagent-fixture.mjs')]))));
 
+test('project Agent sessions run without employee registration and keep their own turn history',async()=>harness(async h=>{
+  const {request}=h;
+  const projectId=(await request('/api/projects',{name:'Agent sessions',path:h.project})).id;
+  const otherPath=join(h.dir,'other-project');await mkdir(otherPath);
+  const otherId=(await request('/api/projects',{name:'Other project',path:otherPath})).id;
+  const connections=await request('/api/snapshot');
+  assert.equal(connections.employees.length,0);
+  assert(connections.agentConnections.some(agent=>agent.id==='runtime:codex'&&agent.available));
+  const agentId='runtime:codex',endpoint='/api/agent-sessions/turns';
+  const create=(prompt,options={})=>request(endpoint,{projectId,agentId,prompt,...options});
+  const details=id=>request(`/api/tasks/${id}/details`);
+  const approve=id=>request(`/api/approvals/${id}`,{approved:true});
+  await request('/api/tasks',{projectId,employeeId:agentId,prompt:'legacy'},409);
+  const first=await create('hold-codex: first session evidence');
+  const second=await create('separate session');
+  assert.notEqual(first.conversationId,second.conversationId);
+  assert.equal((await details(first.taskId)).runs.length,0);
+  const pendingGates=()=>request(`/api/projects/${projectId}/decision-gates`);
+  const initial=(await pendingGates()).visible;
+  assert(initial.some(gate=>gate.taskId===first.taskId&&gate.kind==='approval'));
+  await approve(first.approvalId);
+  const remaining=(await pendingGates()).visible;
+  assert(!remaining.some(gate=>gate.taskId===first.taskId));
+  const gate=remaining.find(gate=>gate.taskId===second.taskId);
+  assert(gate);
+  const executionPath=`/api/projects/${projectId}/execution`;
+  await request(executionPath,{version:0,paused:true});
+  await request(`/api/decision-gates/${gate.id}/answer`,{decision:'allow',answeredBy:'person'});
+  assert.equal((await details(second.taskId)).task.status,'queued');
+  await request(executionPath,{version:1,paused:false});
+  await waitFor(async()=> (await details(second.taskId)).task.status==='completed');
+  const third=await create('continue after restart',{conversationId:first.conversationId});
+  assert.equal(third.conversationId,first.conversationId);
+  await h.restart();
+  await approve(third.approvalId);
+  const continued=await waitFor(async()=>{const result=await details(third.taskId);return result.task.status==='completed'&&result.task.result;});
+  assert.match(continued,/first session evidence/);
+  assert.doesNotMatch(continued,/separate session/);
+  const switched=await request(endpoint,{projectId,conversationId:first.conversationId,agentId:'runtime:pi',prompt:'switch'},400);
+  assert.match(switched.error,/已绑定 Agent/);
+  const wrongProject=await request(endpoint,{projectId:otherId,conversationId:first.conversationId,agentId,prompt:'wrong project'},400);
+  assert.match(wrongProject.error,/不属于当前项目/);
+  const pending=await create('permission rechecked');
+  await request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:0});
+  await request(`/api/approvals/${pending.approvalId}`,{approved:true},400);
+  assert.equal((await details(pending.taskId)).runs.length,0);
+}));
+
 test('Assistant loop approves setup, delegates through frozen contracts and resumes after repair and integrated acceptance',async()=>harness(async h=>{
   await writeFile(join(h.project,'verify.mjs'),"import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';assert.equal(readFileSync('a.txt','utf8'),'good');console.log('actual child check passed');");
   execFileSync('git',['-c','core.autocrlf=false','add','verify.mjs'],{cwd:h.project});execFileSync('git',['-c','core.autocrlf=false','-c','user.name=Test','-c','user.email=test@example.invalid','commit','-m','fixture checks'],{cwd:h.project,stdio:'ignore'});
@@ -351,7 +399,9 @@ test('Assistant loop approves setup, delegates through frozen contracts and resu
   assert(h.model.calls.every(c=>c.body.model==='fixture-parent-model'),'discussion, architecture, repairs and quality review inherit the parent model');
   assert.equal((await h.request(`/api/conversation-models/coordination/${delegated.id}`)).settings.model,'fixture-parent-model');
   assert(delegated.tasks.every(t=>t.status==='accepted'));assert.equal(delegated.autonomy.repairs.length,1);assert(delegated.autonomy.checks.some(c=>c.status==='failed'));assert(delegated.autonomy.checks.some(c=>c.status==='passed'));
-  assert.equal((await h.request('/api/snapshot')).employees.length,1);
+  const snapshot=await h.request('/api/snapshot');
+  assert.equal(snapshot.employees.length,0);
+  assert(delegated.tasks.some(task=>task.employee_id==='runtime:codex'));
 },{APIX_SUPERVISION_TICK_MS:'600000'}));
 
 test('preauthorized work resumes after local clarification, reuses setup and delivers without manual actions',async()=>harness(async h=>{

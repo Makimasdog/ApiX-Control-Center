@@ -66,7 +66,7 @@ export function createTaskScheduler({ db, row, rows, now, launch, recordTask = (
       // 判断是否需要人工验收：collaboration / coordinator 模式的计划或有会议条目的任务
       const requiresAcceptance = ['collaboration','coordinator'].includes(row("SELECT mode FROM plans WHERE id=?", candidate.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", candidate.id);
       // 查询最新的启动审批记录
-      const approval = row("SELECT status FROM approvals WHERE task_id=? AND action='start-agent-in-project' ORDER BY created_at DESC LIMIT 1", candidate.id);
+      const approval = row("SELECT status FROM approvals WHERE task_id=? AND action IN ('start-agent-in-project','start-agent-session-turn') ORDER BY created_at DESC,rowid DESC LIMIT 1", candidate.id);
       // 审批未通过则不推进
       if (approval?.status !== "approved") return;
       let reason=null;

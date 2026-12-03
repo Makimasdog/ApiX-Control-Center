@@ -20,6 +20,7 @@ try{
   page.on('pageerror',e=>errors.push(e.message));
   await fixture.authorize(page);await page.goto(fixture.origin);
 
+  await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('.nav-item[data-page-target="missions"]').click();
   const entry=page.locator('#acp-resume');
   await entry.waitFor({state:'visible'});
@@ -35,8 +36,11 @@ try{
   await page.locator('#acp-resume-form textarea[name=prompt]').fill('浏览器续跑任务');
   await page.locator('#acp-resume-submit').click();
   await page.waitForFunction(()=>!document.querySelector('#acp-resume-dialog')?.open);
-  // 创建后回到任务与员工页，任务出现在列表里并带 ACP 历史续跑标记。
-  await page.waitForFunction(()=>[...document.querySelectorAll('#task-list .mission-card')].some(card=>card.textContent.includes('浏览器续跑任务')));
+  const workspace=page.locator('#page-workspace');
+  await workspace.getByText('已导入 ACP 会话',{exact:true}).waitFor();
+  await workspace.getByRole('button',{name:'批准启动',exact:true}).waitFor();
+  await workspace.getByRole('button',{name:'运行记录',exact:true}).click();
+  assert.match(await page.locator('#task-list').innerText(),/浏览器续跑任务/);
   assert.equal(errors.length,0,errors.join('\n'));
   console.log('ACP 历史续跑浏览器入口验收通过');
 }finally{

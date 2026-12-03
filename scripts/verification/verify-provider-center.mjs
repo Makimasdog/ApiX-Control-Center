@@ -33,7 +33,7 @@ try{
   assert.equal(await routes.locator('[data-test-connection]').isVisible(),true);
   const row=routes.locator('[data-agent="'+employee.id+'"]');await row.locator('select').selectOption(p.id);await page.locator('[data-unsaved-save]').click();
   await page.waitForFunction(async id=>(await (await fetch('/api/agent-providers')).json()).agents.find(a=>a.id===id)?.providerId,employee.id);
-  await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('员工供应商已应用'));
+  await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('Agent供应商已应用'));
   assert.equal((await fixture.request('/api/agent-providers')).agents.find(a=>a.id===employee.id).providerId,p.id);
   await selectTab('providers');await page.locator('[data-provider-refresh]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.startsWith('已刷新'));
   assert.equal(await page.locator('[data-provider-refresh]').isEnabled(),true,'刷新按钮应保持可用');

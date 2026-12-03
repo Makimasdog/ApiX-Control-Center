@@ -229,31 +229,6 @@ async function resolveGate(id: string) {
   }
 }
 
-/** 跳到任务详情：切到「子代理与任务」页，等列表渲染出来再派发打开事件 */
-let jumping = false;
-function jumpToTask(taskId: string) {
-  if (jumping) return;
-  jumping = true;
-  state.notice = null;
-  document.querySelector<HTMLButtonElement>('[data-page-target="missions"]')?.click();
-  let tries = 0;
-  const fire = () => {
-    // 只在任务页里找按钮：决策门面板自己也有 data-open-task，全局查会点回自己形成循环
-    const scope = document.querySelector('#page-missions') ?? document;
-    const target = scope.querySelector(`[data-open-task="${CSS.escape(taskId)}"],[data-view-task="${CSS.escape(taskId)}"]`);
-    if (target) {
-      document.dispatchEvent(new CustomEvent('apix:open-task', {detail: taskId}));
-      jumping = false;
-      return;
-    }
-    if (++tries < 8) { window.setTimeout(fire, 250); return; }
-    jumping = false;
-    state.notice = `任务 ${taskId.slice(0, 8)} 的页面还没准备好，稍后可在「子代理与任务」里查看`;
-    render();
-  };
-  window.setTimeout(fire, 120);
-}
-
 panel.addEventListener('click', event => {
   const target = event.target as Element;
   const answerButton = target.closest<HTMLElement>('[data-gate-answer]');
@@ -264,7 +239,11 @@ panel.addEventListener('click', event => {
   const resolveButton = target.closest<HTMLElement>('[data-gate-resolve]');
   if (resolveButton?.dataset.gateResolve) { void resolveGate(resolveButton.dataset.gateResolve); return; }
   const jump = target.closest<HTMLElement>('[data-open-task]');
-  if (jump?.dataset.openTask) { jumpToTask(jump.dataset.openTask); return; }
+  if (jump?.dataset.openTask) {
+    event.stopPropagation();
+    document.dispatchEvent(new CustomEvent('apix:open-task', {detail: jump.dataset.openTask}));
+    return;
+  }
   if (target.closest('[data-gate-retry]')) { lastSignature = ''; void refresh(true); return; }
   if (target.closest('[data-gate-clear]')) {
     state.filter = {kind: 'all', query: ''};

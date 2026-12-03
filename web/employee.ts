@@ -5,7 +5,7 @@ type Run = {id:string;task_id:string;status:string;started_at:string;ended_at:st
 type Report = {id:string;taskId:string;summary:string;blocked:boolean;createdAt:string};
 type Detail = EmployeeSettings & {employee:{id:string;name:string;role:string;runtime:string;department:string;enabled:number};tasks:Task[];runs:Run[];reports:Report[];usage:{inputTokens:number;outputTokens:number;cachedTokens:number;measuredRuns:number;totalRuns:number}};
 const parent=document.querySelector('#page-missions')!;
-parent.insertAdjacentHTML('afterend',html`<main id="page-employee" class="page settings-page"><div class="page-intro"><button class="text-action" data-page-target="missions">← 返回子代理与任务</button><div class="eyebrow">APIX · EMPLOYEE</div><h1 id="employee-name">员工详情</h1><p id="employee-role"></p></div><section class="employee-metrics"><article class="surface-card"><strong id="employee-state">—</strong><span>当前状态</span></article><article class="surface-card"><strong id="employee-tokens">—</strong><span>已记录 Token</span></article><article class="surface-card"><strong id="employee-task-count">—</strong><span>历史任务</span></article></section><section class="surface-card section-block"><h2>正在进行</h2><div id="employee-active"></div></section><section class="surface-card section-block"><h2>历史任务</h2><div id="employee-history"></div></section></main>`);
+parent.insertAdjacentHTML('afterend',html`<main id="page-employee" class="page settings-page"><div class="page-intro"><button class="text-action" data-page-target="missions">← 返回运行记录</button><h1 id="employee-name">运行时连接</h1><p id="employee-role"></p></div><section class="employee-metrics"><article class="surface-card"><strong id="employee-state">—</strong><span>当前状态</span></article><article class="surface-card"><strong id="employee-tokens">—</strong><span>已记录 Token</span></article><article class="surface-card"><strong id="employee-task-count">—</strong><span>历史任务</span></article></section><section class="surface-card section-block"><h2>正在进行</h2><div id="employee-active"></div></section><section class="surface-card section-block"><h2>历史任务</h2><div id="employee-history"></div></section></main>`);
 const root=document.querySelector<HTMLElement>('#page-employee')!;
 const settings=document.createElement('section');settings.className='surface-card section-block';root.querySelector('.employee-metrics')!.after(settings);
 const find=(selector:string)=>root.querySelector<HTMLElement>(selector)!;
@@ -19,7 +19,7 @@ async function load(){const id=selected;const current=++version;if(!id)return;
 function render(data:Detail){
   if(settingsEmployee!==data.employee.id){settingsEmployee=data.employee.id;refreshSettings=showEmployeeSettings(settings,data);}else refreshSettings?.(data);
   find('#employee-name').textContent=data.employee.name;
-  find('#employee-role').textContent=`${data.employee.role} · ${data.employee.department || '未分组'} · ${data.employee.runtime}`;
+  find('#employee-role').textContent=data.employee.runtime;
   const active=data.tasks.filter(task=>['running','stopping'].includes(task.status));
   find('#employee-state').textContent=!data.employee.enabled?'已停用':active.length?`${active.length} 个任务运行中`:'待命';
   find('#employee-task-count').textContent=String(data.tasks.length);
