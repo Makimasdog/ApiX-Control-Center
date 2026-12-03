@@ -15,3 +15,15 @@
 
 **结论变化**：F1–F6 全部有实现与纯函数/store 测试；浏览器内点击仍未实测。
 **下一步**：独立自检复核 6 条，再交付。
+
+## 轮次 2 · 2026-12-03 08:44 · 按自检结论修六处
+**打回项**：F3 L2 不成立（跳任务自匹配成无限循环）；F1/F5/F4 有运行真值缺陷（展开不可收、成功后不重绘、resolveProject 在 try 外）；双端折叠规则不一致。
+**修了什么**：
+- `jumpToTask` 只在 `#page-missions` 内找按钮 + 一次性 `jumping` 标记 + 失败面板提示；`agent-os.js` 的 `apix:open-task` 监听同样限定 scope
+- 展开态改为只控制 `<details open>`，`folds` 保持，用户可点回收起
+- 无筛选时直接沿用后端 `visible/hidden`（`guardHidden` 只做焦点提升与「只藏一行」保护），有筛选才重折
+- `answer/resolve` 的 `finally` 无条件重绘，成功路径不再停在「处理中」
+- `resolveProject()` 挪进 try，连项目都解析不出也走错误态
+- 行内输入改为按行存 `drafts`，重绘回填；`changed:false` 时把后端 reason 翻成行内提示
+- stale 横幅显示具体错误原因
+**证据**：`node --test` 五文件 → 36 pass / 0 fail；`npm run check` 全绿；新增用例「有筛选才重折」「行内草稿与面板提示」。

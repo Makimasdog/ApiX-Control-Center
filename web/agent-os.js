@@ -658,7 +658,7 @@ document.addEventListener('apix:snapshot',()=>{if(memoryStateProject!==selectedP
 
 $('#memory-controls').addEventListener('change',event=>{if(event.target.id==='memory-layer-filter')for(const node of $$('#memory-controls [data-instruction-layer]'))node.hidden=!!event.target.value&&node.dataset.instructionLayer!==event.target.value;});
 
-document.addEventListener('apix:open-task',event=>{const button=document.querySelector('[data-open-task="'+CSS.escape(event.detail)+'"],[data-view-task="'+CSS.escape(event.detail)+'"]');button?.click();});
+document.addEventListener('apix:open-task',event=>{const scope=document.querySelector('#page-missions')??document;const button=scope.querySelector('[data-open-task="'+CSS.escape(event.detail)+'"],[data-view-task="'+CSS.escape(event.detail)+'"]');button?.click();});
 
 $("#sidebar-quick-search")?.addEventListener("click", () => {
   const input = $("#assistant-history-search");

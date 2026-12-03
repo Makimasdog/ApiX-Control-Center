@@ -128,3 +128,19 @@ test('有任务给入口，没有任务的行不可点并说明去哪看', () =>
   assert.doesNotMatch(without, /data-open-task=/);
   assert.match(without, /在任务页查看/);
 });
+
+test('有筛选才重折，没筛选时沿用后端划分（避免把确认行折进去）', () => {
+  const rows = Array.from({length: 9}, (_, index) => gate({id: `r${index}`}));
+  // 后端已经算好 visible 5 / hidden 4：前端原样呈现
+  const html = decisionGatesView(view({attentionCount: 9, visible: rows.slice(0, 5), hidden: rows.slice(5), folds: 4}));
+  assert.match(html, /还有 4 条已折叠/);
+  // 焦点落在折叠区时提到可见区，折叠数减一
+  const focused = decisionGatesView(view({attentionCount: 9, visible: rows.slice(0, 5), hidden: rows.slice(5), folds: 4}), {focusedKey: 'r7'});
+  assert.match(focused, /还有 3 条已折叠/);
+});
+
+test('行内草稿与面板提示会被渲染出来', () => {
+  const html = decisionGatesView(view({visible: [gate({id: 'g1'})]}), {drafts: {g1: '先用方案 B'}, notice: '任务页还没准备好'});
+  assert.match(html, /value="先用方案 B"/);
+  assert.match(html, /role="status">任务页还没准备好/);
+});

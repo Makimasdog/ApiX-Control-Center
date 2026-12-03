@@ -40,6 +40,10 @@ export interface ViewOptions {
   responding?: string | null;
   /** 行内失败回显，只影响这一行 */
   answerError?: { id: string; message: string } | null;
+  /** 尚未提交的行内输入，重绘时按行回填，避免一提交就被清空 */
+  drafts?: Record<string, string>;
+  /** 面板级提示（例如跳转失败），不针对某一行 */
+  notice?: string | null;
   filter?: GateFilter;
 }
 
@@ -88,6 +92,28 @@ export function foldGates(gates: DecisionGate[], options: { cap?: number; focuse
   return {ordered, visible, hidden, folds: hidden.length};
 }
 
+/**
+ * 后端已经给了 visible/hidden 划分时直接用，只在补两条保护：
+ * 焦点行若落在折叠区就提上来；只剩一行可折叠就并入可见区。
+ * 前端不再按自己的规则重折一次，避免和后端 budget 规则打架。
+ */
+export function guardHidden(visible: DecisionGate[], hidden: DecisionGate[], focusedKey?: string | null) {
+  let nextVisible = [...visible];
+  let nextHidden = [...hidden];
+  if (focusedKey) {
+    const target = nextHidden.find(gate => gate.id === focusedKey);
+    if (target) {
+      nextVisible = [...nextVisible, target];
+      nextHidden = nextHidden.filter(gate => gate.id !== focusedKey);
+    }
+  }
+  if (nextHidden.length === 1) {
+    nextVisible = [...nextVisible, ...nextHidden];
+    nextHidden = [];
+  }
+  return {visible: sortDecisionGates(nextVisible), hidden: sortDecisionGates(nextHidden), folds: nextHidden.length};
+}
+
 /** 搜索词按空白切分；每个词都要命中（AND），而不是任一命中 */
 export function searchTerms(query: string): string[] {
   return String(query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -115,7 +141,7 @@ function gateRow(gate: DecisionGate, now: number, options: ViewOptions): string 
   const actions = answered
     ? html`<button type="button" class="text-action" data-gate-resolve="${gate.id}" ${disabled}>确认并收起</button>`
     : options2 + html`<form class="decision-gate-free" data-gate-free="${gate.id}">
-        <input name="answer" aria-label="自由回答" placeholder="或输入你的决定" maxlength="500" required ${disabled}>
+        <input name="answer" aria-label="自由回答" placeholder="或输入你的决定" maxlength="500" required value="${options.drafts?.[gate.id] ?? ''}" ${disabled}>
         <button type="submit" class="primary-button" ${disabled}>${responding ? '处理中…' : '回答'}</button>
       </form>
       <button type="button" class="text-action" data-gate-resolve="${gate.id}" ${disabled}>已处理</button>`;
@@ -150,13 +176,16 @@ export function decisionGatesView(view: DecisionGateList, optionsOrNow: ViewOpti
   const options: ViewOptions = typeof optionsOrNow === 'number' ? {now: optionsOrNow} : optionsOrNow;
   const now = options.now ?? Date.now();
   const filter: GateFilter = options.filter ?? {kind: 'all', query: ''};
-  const all = filterGates([...view.visible, ...view.hidden], filter);
-  const fold = foldGates(all, {cap: options.cap ?? view.policy?.foldCap, focusedKey: options.focusedKey, expanded: options.expanded});
+  const filtering = filter.kind !== 'all' || searchTerms(filter.query).length > 0;
+  const fold = filtering
+    ? foldGates(filterGates([...view.visible, ...view.hidden], filter), {cap: options.cap ?? view.policy?.foldCap, focusedKey: options.focusedKey})
+    : guardHidden(view.visible, view.hidden, options.focusedKey);
 
   const badge = view.attentionCount
     ? html`<span class="decision-gates-count" aria-label="${view.attentionCount} 条待处理">${view.attentionCount}</span>`
     : '';
-  const head = html`<div class="decision-gates-head"><h2>待你拍板</h2>` + badge + html`<p>员工卡在权限、方案或失败重试时，会集中出现在这里；回答后对应任务会重新评估。</p></div>`;
+  const head = html`<div class="decision-gates-head"><h2>待你拍板</h2>` + badge + html`<p>员工卡在权限、方案或失败重试时，会集中出现在这里；回答后对应任务会重新评估。</p></div>`
+    + (options.notice ? html`<p class="decision-gates-notice" role="status">${options.notice}</p>` : '');
 
   if (options.error && !view.visible.length) {
     return head + html`<div class="decision-gates-error-block" role="alert"><p>读取失败：${options.error}</p><button type="button" class="outline-button" data-gate-retry>重试</button></div>`;
@@ -165,7 +194,7 @@ export function decisionGatesView(view: DecisionGateList, optionsOrNow: ViewOpti
     return head + html`<p class="decision-gates-loading" role="status">正在读取待办…</p>`;
   }
   const stale = options.stale
-    ? html`<div class="decision-gates-stale" role="alert"><span>刷新失败（${timeAgo(options.stale.at, now)}），显示的是上次结果。</span><button type="button" class="outline-button" data-gate-retry>重试</button></div>`
+    ? html`<div class="decision-gates-stale" role="alert"><span>刷新失败（${timeAgo(options.stale.at, now)}）：${options.stale.message}。显示的是上次结果。</span><button type="button" class="outline-button" data-gate-retry>重试</button></div>`
     : '';
   const muted = view.muted
     ? html`<p class="decision-gates-muted">这个项目设置了「不打扰」，决策仍记录在案，可在项目设置里改回。</p>`

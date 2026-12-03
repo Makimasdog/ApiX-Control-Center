@@ -35,6 +35,8 @@ let state = {
   filter: {kind: 'all', query: ''} as GateFilter,
   responding: null as string | null,
   answerError: null as {id: string; message: string} | null,
+  drafts: {} as Record<string, string>,
+  notice: null as string | null,
   lastGood: null as DecisionGateList | null,
   stale: null as {at: string; message: string} | null,
   error: null as string | null,
@@ -87,6 +89,8 @@ function render() {
     loading: state.loading,
     responding: state.responding,
     answerError: state.answerError,
+    drafts: state.drafts,
+    notice: state.notice,
     filter: state.filter,
   });
   if (focusSearch) {
@@ -123,16 +127,18 @@ subscribeGateCount(paintBadge);
 async function refresh(force = false) {
   // 用户操作触发的刷新（force）要能穿过 busy：answer() 里正持有 busy
   if (busy && !force) return;
-  const next = await resolveProject();
-  if (!next) { panel.hidden = true; return; }
-  if (!force && next === projectId && !pageActive()) return;
-  if (next !== projectId) {
-    // 切项目就清掉上一个项目的临时状态，避免把别人的错误/焦点带过来
-    state = {...state, expanded: false, focusedKey: null, responding: null, answerError: null, stale: null, error: null, loading: true, lastGood: null};
-  }
-  projectId = next;
-  localStorage.setItem('apix.decision-gate.project', projectId);
   try {
+    // 连项目都解析不出时也要走错误态，不能让面板静默消失
+    const next = await resolveProject();
+    if (!next) { panel.hidden = true; state.loading = false; return; }
+    if (!force && next === projectId && !pageActive()) return;
+    if (next !== projectId) {
+      // 切项目就清掉上一个项目的临时状态，并让旧项目的计数退场，避免徽标显示别人的数
+      if (projectId) publishGateCount(projectId, publisher, null);
+      state = {...state, expanded: false, focusedKey: null, responding: null, answerError: null, drafts: {}, notice: null, filter: {kind: 'all', query: ''}, stale: null, error: null, loading: true, lastGood: null};
+    }
+    projectId = next;
+    localStorage.setItem('apix.decision-gate.project', projectId);
     const view = await request(`/api/projects/${encodeURIComponent(projectId)}/decision-gates`) as DecisionGateList;
     const signature = JSON.stringify([view.attentionCount, view.folds, view.visible.map(gate => [gate.id, gate.state, gate.version])]);
     state.lastGood = view;
@@ -156,25 +162,40 @@ async function refresh(force = false) {
   }
 }
 
+/** 后端用 200 + reason 表达"业务上没接受"，这里翻译成人话 */
+function reasonText(reason?: string) {
+  switch (reason) {
+    case 'unrecognized': return '这句没能识别成明确结论，请点选项或写明同意 / 拒绝';
+    case 'already-decided': return '这条已经被处理过了，刷新后可见结果';
+    case 'stale': return '内容已变化，请刷新后重试';
+    case 'empty-answer': return '回答不能为空';
+    case 'raced': return '刚好被别人处理了，刷新后可见结果';
+    default: return '这次没有提交成功，请重试';
+  }
+}
+
 async function answer(id: string, decision: string) {
   if (busy) return;
   busy = true;
   state.responding = id;
   state.answerError = null;
+  state.notice = null;
   panel.classList.add('is-busy');
   render();
   try {
-    await request(`/api/decision-gates/${encodeURIComponent(id)}/answer`, {decision, answeredBy: 'person'});
+    const result = await request(`/api/decision-gates/${encodeURIComponent(id)}/answer`, {decision, answeredBy: 'person'}) as {changed?: boolean; reason?: string};
+    if (result && result.changed === false) throw new Error(reasonText(result.reason));
+    delete state.drafts[id];
     lastSignature = '';
     await refresh(true);
   } catch (error) {
     state.answerError = {id, message: error instanceof Error ? error.message : String(error)};
-    render();
   } finally {
     state.responding = null;
     busy = false;
     panel.classList.remove('is-busy');
-    if (state.answerError) render();
+    // 无条件重绘：成功路径也要把「处理中」收回
+    render();
   }
 }
 
@@ -182,33 +203,47 @@ async function resolveGate(id: string) {
   if (busy) return;
   busy = true;
   state.responding = id;
+  state.answerError = null;
+  state.notice = null;
   panel.classList.add('is-busy');
   render();
   try {
-    await request(`/api/decision-gates/${encodeURIComponent(id)}/resolve`, {answeredBy: 'person', note: '已处理'});
+    const result = await request(`/api/decision-gates/${encodeURIComponent(id)}/resolve`, {answeredBy: 'person', note: '已处理'}) as {changed?: boolean; reason?: string};
+    if (result && result.changed === false) throw new Error(reasonText(result.reason));
+    delete state.drafts[id];
     lastSignature = '';
     await refresh(true);
   } catch (error) {
     state.answerError = {id, message: error instanceof Error ? error.message : String(error)};
-    render();
   } finally {
     state.responding = null;
     busy = false;
     panel.classList.remove('is-busy');
+    render();
   }
 }
 
 /** 跳到任务详情：切到「子代理与任务」页，等列表渲染出来再派发打开事件 */
+let jumping = false;
 function jumpToTask(taskId: string) {
+  if (jumping) return;
+  jumping = true;
+  state.notice = null;
   document.querySelector<HTMLButtonElement>('[data-page-target="missions"]')?.click();
   let tries = 0;
   const fire = () => {
-    const target = document.querySelector(`[data-open-task="${CSS.escape(taskId)}"],[data-view-task="${CSS.escape(taskId)}"]`);
+    // 只在任务页里找按钮：决策门面板自己也有 data-open-task，全局查会点回自己形成循环
+    const scope = document.querySelector('#page-missions') ?? document;
+    const target = scope.querySelector(`[data-open-task="${CSS.escape(taskId)}"],[data-view-task="${CSS.escape(taskId)}"]`);
     if (target) {
       document.dispatchEvent(new CustomEvent('apix:open-task', {detail: taskId}));
+      jumping = false;
       return;
     }
-    if (++tries < 8) window.setTimeout(fire, 250);
+    if (++tries < 8) { window.setTimeout(fire, 250); return; }
+    jumping = false;
+    state.notice = `任务 ${taskId.slice(0, 8)} 的页面还没准备好，稍后可在「子代理与任务」里查看`;
+    render();
   };
   window.setTimeout(fire, 120);
 }
@@ -252,6 +287,12 @@ panel.addEventListener('change', event => {
 });
 panel.addEventListener('input', event => {
   const input = event.target as HTMLInputElement;
+  // 行内自由回答：边打边存草稿，重绘（心跳、回答别的行）时按行回填，不会一提交就丢
+  if (input.closest('[data-gate-free]') && input.name === 'answer') {
+    const form = input.closest<HTMLFormElement>('[data-gate-free]');
+    if (form?.dataset.gateFree) state.drafts[form.dataset.gateFree] = input.value;
+    return;
+  }
   if (!input.matches('[data-gate-search]')) return;
   const value = input.value;
   if (searchTimer !== null) window.clearTimeout(searchTimer);
