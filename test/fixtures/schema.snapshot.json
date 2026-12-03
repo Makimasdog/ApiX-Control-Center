@@ -5137,6 +5137,74 @@
       ],
       "migrations": []
     },
+    "model_verifications": {
+      "columns": [
+        {
+          "name": "base_url",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "duration_ms",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "key_version",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "model",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "verified_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "module_schema_versions": {
       "columns": [
         {

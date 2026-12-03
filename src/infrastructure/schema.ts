@@ -181,6 +181,8 @@ export const moduleSchemas: Record<string, string> = {
   // 来源：src/models/agent-providers.mjs
   "models-agent-providers": `CREATE TABLE IF NOT EXISTS agent_providers(id TEXT PRIMARY KEY,version INTEGER NOT NULL,body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_provider_bindings(employee_id TEXT PRIMARY KEY REFERENCES employees(id),provider_id TEXT REFERENCES agent_providers(id),version INTEGER NOT NULL);`,
+  // 来源：src/models/model-verification.mjs
+  "models-model-verification": `CREATE TABLE IF NOT EXISTS model_verifications(id INTEGER PRIMARY KEY CHECK(id=1),model TEXT NOT NULL DEFAULT '',base_url TEXT NOT NULL DEFAULT '',key_version TEXT NOT NULL DEFAULT '',state TEXT NOT NULL,reason TEXT,duration_ms INTEGER,started_at TEXT NOT NULL,verified_at TEXT)`,
   // 来源：src/models/conversation-models.ts
   "models-conversation-models": `CREATE TABLE IF NOT EXISTS conversation_models(kind TEXT NOT NULL,session_id TEXT NOT NULL,settings TEXT NOT NULL,version INTEGER NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(kind,session_id))`,
   // 来源：src/models/conversation-models.ts

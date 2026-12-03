@@ -47,3 +47,22 @@ test('strict manager quota and money requirements are checked without reserving 
   const data=await projectReadiness({...defaults,managerAvailable:true,budget:{policy:{...policy,managerEstimateMinor:1},accounts:[{...account,quotaState:'known'}]}});
   assert.equal(data.canPlan,true);
 });
+
+test('模型自动验证结果决定 model 项与 authenticationVerified',async()=>{
+  const base={...defaults,managerAvailable:true,settings:{model:'deepseek-flash',apiKeyEnv:''}};
+  const verified=await projectReadiness({...base,verification:{state:'verified',duration_ms:1500,reason:null}});
+  assert.equal(verified.checks.find(c=>c.id==='model').state,'ready');
+  assert.match(verified.checks.find(c=>c.id==='model').message,/已自动验证模型 deepseek-flash/);
+  assert.equal(verified.authenticationVerified,true);
+  const failed=await projectReadiness({...base,verification:{state:'failed',reason:'401 unauthorized'}});
+  assert.equal(failed.checks.find(c=>c.id==='model').state,'check');
+  assert.match(failed.checks.find(c=>c.id==='model').message,/401 unauthorized/);
+  assert.equal(failed.authenticationVerified,false);
+  const running=await projectReadiness({...base,verification:{state:'running'}});
+  assert.match(running.checks.find(c=>c.id==='model').message,/正在自动验证/);
+  assert.equal(running.authenticationVerified,false);
+  // 不传 verification（旧调用方）行为不变：仍是 check 且不算已验证
+  const legacy=await projectReadiness(base);
+  assert.equal(legacy.checks.find(c=>c.id==='model').state,'check');
+  assert.equal(legacy.authenticationVerified,false);
+});

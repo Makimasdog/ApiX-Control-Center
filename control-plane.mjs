@@ -85,6 +85,7 @@ import {createScheduling,overlaps} from './dist/src/coordination/scheduling.js';
 import {applyAllModuleSchemas} from './dist/src/infrastructure/schema.js';
 import { consultClaude } from './src/models/consultation.mjs';
 import {projectReadiness} from './src/projects/readiness.mjs';
+import {createModelVerification} from './src/models/model-verification.mjs';
 import {createTaskDelivery} from './src/projects/task-delivery.mjs';
 import {createDeliveryInspection} from './src/projects/delivery-inspection.mjs';
 import {createAutonomy} from './dist/src/coordination/autonomy.js';
@@ -2346,9 +2347,34 @@ export async function resumeAutonomySession(id,input){const session=coordinator.
 export const stopCoordinationSession=coordinator.stopSession;
 export const changePermission = coordinator.changePolicy;
 export const managerSettings = coordinator.getSettings;
-export const saveManagerSettings = coordinator.saveSettings;
+export const saveManagerSettings = input => { const settings=coordinator.saveSettings(input); autoVerifyModel(); return settings; };
 function managerModelAvailable(){try{directModelSettings(coordinator.getSettings());return true;}catch{return false;}}
-export function readiness(projectId){return projectReadiness({project:row('SELECT * FROM projects WHERE id=?',projectId),runtimes:runtimes(),settings:managerSettings(),managerAvailable:managerModelAvailable(),policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null});}
+// ── 模型自动验证：保存配置后自动测一次真实连接，不再等人点「连接测试」──
+const modelVerification=createModelVerification({
+  db,row,now,
+  runTest:async projectId=>coordinator.testModelConnection({approved:true,projectId,settings:coordinator.getSettings()}),
+  record:(projectId,kind,payload)=>{try{memory.append(projectId,projectId,kind,payload,'apix');}catch{/* 审计失败不影响验证 */}}
+});
+function autoVerifyModel(){
+  const settings=coordinator.getSettings();
+  if(!settings.model)return;
+  const project=row('SELECT id FROM projects ORDER BY created_at LIMIT 1');
+  if(!project)return;
+  void modelVerification.verify(settings,project.id).catch(()=>{});
+}
+export function readiness(projectId){
+  const settings=managerSettings(),managerAvailable=managerModelAvailable();
+  let verification=null;
+  if(managerAvailable&&settings.model){
+    const project=row('SELECT * FROM projects WHERE id=?',projectId)??row('SELECT * FROM projects ORDER BY created_at LIMIT 1');
+    if(project){
+      verification=modelVerification.statusFor(settings);
+      // 没测过或配置变了：现在就自动测，界面下一轮刷新会看到「正在自动验证/已验证」
+      if(verification.state==='pending')void modelVerification.verify(settings,project.id).catch(()=>{});
+    }
+  }
+  return projectReadiness({project:row('SELECT * FROM projects WHERE id=?',projectId),runtimes:runtimes(),settings,managerAvailable,policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null,verification});
+}
 export const testManagerConnection = coordinator.testModelConnection;
 export const searchCoordinationMemory = memory.search;
 /**
