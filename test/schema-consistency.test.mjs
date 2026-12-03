@@ -25,7 +25,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  */
 function collectSources(directory, found = []) {
   for (const entry of readdirSync(directory)) {
-    if (['node_modules', 'dist', '.git', '.tmp', '.archify', 'test', 'scripts', 'desktop', '.agents', 'docs', '协作'].includes(entry)) continue;
+    // .tmp-* 是本机打包/预览残留（被 .gitignore 忽略），不是当前源码，和 schema-source 守卫保持一致
+    if (entry.startsWith('.tmp-') || ['node_modules', 'dist', '.git', '.tmp', '.archify', 'test', 'scripts', 'desktop', '.agents', 'docs', '协作'].includes(entry)) continue;
     const path = join(directory, entry);
     const stat = statSync(path);
     if (stat.isDirectory()) collectSources(path, found);
