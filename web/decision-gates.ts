@@ -1,4 +1,5 @@
-import {decisionGatesView, type DecisionGateList} from './decision-gate-view.js';
+import {decisionGatesView, type DecisionGateList, type GateFilter} from './decision-gate-view.js';
+import {publishGateCount, readGateCount, subscribeGateCount} from './decision-gate-store.js';
 
 /**
  * 决策门面板 - 协作进度页的「待你拍板」区块
@@ -6,7 +7,16 @@ import {decisionGatesView, type DecisionGateList} from './decision-gate-view.js'
  * 数据来自 /api/projects/:id/decision-gates（计数 + 折叠 + 策略）。
  * 项目来源优先取协作页自己的项目选择器，其次是上次选择，最后取快照里的第一个项目，
  * 避免复制协作页的内部状态。
+ *
+ * 交互约定：
+ * - 折叠保活焦点行；搜索/筛选不把焦点丢掉
+ * - 刷新失败保留上次列表并提示，不把已有内容换成错误
+ * - 回答进行中禁用该行按钮，失败只回显在那一行
+ * - 计数发布到模块级 store，侧边栏徽标只订阅、不自己拉接口
  */
+const EMPTY: DecisionGateList = {attentionCount: 0, total: 0, visible: [], hidden: [], folds: 0, policy: {tell: 'needed', foldCap: 5}};
+const publisher = Symbol('decision-gate-panel');
+
 const panel = document.createElement('section');
 panel.id = 'decision-gate-panel';
 panel.className = 'decision-gates';
@@ -15,8 +25,21 @@ panel.hidden = true;
 
 let mounted = false;
 let projectId = '';
+let lastPublishedProject = '';
 let busy = false;
 let lastSignature = '';
+let searchTimer: number | null = null;
+let state = {
+  expanded: false,
+  focusedKey: null as string | null,
+  filter: {kind: 'all', query: ''} as GateFilter,
+  responding: null as string | null,
+  answerError: null as {id: string; message: string} | null,
+  lastGood: null as DecisionGateList | null,
+  stale: null as {at: string; message: string} | null,
+  error: null as string | null,
+  loading: true,
+};
 
 function pageActive() {
   return document.querySelector<HTMLElement>('#page-coordinator')?.classList.contains('active-page') === true;
@@ -47,11 +70,55 @@ async function request(path: string, body?: unknown) {
   return data;
 }
 
-function renderError(message: string) {
-  panel.innerHTML = `<div class="decision-gates-head"><h2>待你拍板</h2></div><p class="decision-gates-error" role="status"></p>`;
-  const target = panel.querySelector('.decision-gates-error');
-  if (target) target.textContent = message;
+/** 重绘时尽量把焦点放回原处，搜索框还要把光标停在末尾 */
+function render() {
+  const active = document.activeElement as HTMLElement | null;
+  const searchValue = state.filter.query;
+  const focusSearch = active?.matches?.('[data-gate-search]') === true;
+  const focusKind = active?.matches?.('[data-gate-kind]') === true;
+  const focusedRow = active?.getAttribute?.('data-gate-focus') ?? null;
+  const view = state.lastGood ?? EMPTY;
+  panel.innerHTML = decisionGatesView(view, {
+    now: Date.now(),
+    focusedKey: state.focusedKey,
+    expanded: state.expanded,
+    stale: state.stale,
+    error: state.error,
+    loading: state.loading,
+    responding: state.responding,
+    answerError: state.answerError,
+    filter: state.filter,
+  });
+  if (focusSearch) {
+    const input = panel.querySelector<HTMLInputElement>('[data-gate-search]');
+    if (input) {
+      input.focus();
+      input.value = searchValue;
+      input.setSelectionRange(searchValue.length, searchValue.length);
+    }
+  } else if (focusKind) {
+    panel.querySelector<HTMLSelectElement>('[data-gate-kind]')?.focus();
+  } else if (focusedRow) {
+    panel.querySelector<HTMLElement>(`[data-gate-focus="${CSS.escape(focusedRow)}"]`)?.focus();
+  }
 }
+
+function publish(count: number | null) {
+  if (!projectId) return;
+  lastPublishedProject = projectId;
+  publishGateCount(projectId, publisher, count);
+  paintBadge();
+}
+
+const badge = document.querySelector<HTMLElement>('#decision-gate-badge');
+function paintBadge() {
+  if (!badge) return;
+  const count = lastPublishedProject ? readGateCount(lastPublishedProject) : null;
+  badge.hidden = !count;
+  badge.textContent = count ? String(count) : '';
+  badge.setAttribute('aria-label', count ? `${count} 条待你拍板` : '没有待你拍板');
+}
+subscribeGateCount(paintBadge);
 
 async function refresh(force = false) {
   // 用户操作触发的刷新（force）要能穿过 busy：answer() 里正持有 busy
@@ -59,48 +126,91 @@ async function refresh(force = false) {
   const next = await resolveProject();
   if (!next) { panel.hidden = true; return; }
   if (!force && next === projectId && !pageActive()) return;
+  if (next !== projectId) {
+    // 切项目就清掉上一个项目的临时状态，避免把别人的错误/焦点带过来
+    state = {...state, expanded: false, focusedKey: null, responding: null, answerError: null, stale: null, error: null, loading: true, lastGood: null};
+  }
   projectId = next;
   localStorage.setItem('apix.decision-gate.project', projectId);
   try {
     const view = await request(`/api/projects/${encodeURIComponent(projectId)}/decision-gates`) as DecisionGateList;
     const signature = JSON.stringify([view.attentionCount, view.folds, view.visible.map(gate => [gate.id, gate.state, gate.version])]);
+    state.lastGood = view;
+    state.stale = null;
+    state.error = null;
+    state.loading = false;
+    publish(view.attentionCount);
+    panel.hidden = false;
     // 用户正在面板里输入时不重绘，避免打断
     if (!force && signature === lastSignature && panel.contains(document.activeElement)) return;
     lastSignature = signature;
-    panel.hidden = false;
-    panel.innerHTML = decisionGatesView(view);
+    render();
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (state.lastGood) state.stale = {at: new Date().toISOString(), message};
+    else state.error = message;
+    state.loading = false;
+    // 刷新失败不改变计数：屏幕上还是上次那份列表
     panel.hidden = false;
-    renderError(error instanceof Error ? error.message : String(error));
+    render();
   }
 }
 
 async function answer(id: string, decision: string) {
+  if (busy) return;
   busy = true;
+  state.responding = id;
+  state.answerError = null;
   panel.classList.add('is-busy');
+  render();
   try {
     await request(`/api/decision-gates/${encodeURIComponent(id)}/answer`, {decision, answeredBy: 'person'});
     lastSignature = '';
     await refresh(true);
   } catch (error) {
-    renderError(error instanceof Error ? error.message : String(error));
+    state.answerError = {id, message: error instanceof Error ? error.message : String(error)};
+    render();
   } finally {
+    state.responding = null;
     busy = false;
     panel.classList.remove('is-busy');
+    if (state.answerError) render();
   }
 }
 
 async function resolveGate(id: string) {
+  if (busy) return;
   busy = true;
+  state.responding = id;
+  panel.classList.add('is-busy');
+  render();
   try {
     await request(`/api/decision-gates/${encodeURIComponent(id)}/resolve`, {answeredBy: 'person', note: '已处理'});
     lastSignature = '';
     await refresh(true);
   } catch (error) {
-    renderError(error instanceof Error ? error.message : String(error));
+    state.answerError = {id, message: error instanceof Error ? error.message : String(error)};
+    render();
   } finally {
+    state.responding = null;
     busy = false;
+    panel.classList.remove('is-busy');
   }
+}
+
+/** 跳到任务详情：切到「子代理与任务」页，等列表渲染出来再派发打开事件 */
+function jumpToTask(taskId: string) {
+  document.querySelector<HTMLButtonElement>('[data-page-target="missions"]')?.click();
+  let tries = 0;
+  const fire = () => {
+    const target = document.querySelector(`[data-open-task="${CSS.escape(taskId)}"],[data-view-task="${CSS.escape(taskId)}"]`);
+    if (target) {
+      document.dispatchEvent(new CustomEvent('apix:open-task', {detail: taskId}));
+      return;
+    }
+    if (++tries < 8) window.setTimeout(fire, 250);
+  };
+  window.setTimeout(fire, 120);
 }
 
 panel.addEventListener('click', event => {
@@ -111,7 +221,15 @@ panel.addEventListener('click', event => {
     return;
   }
   const resolveButton = target.closest<HTMLElement>('[data-gate-resolve]');
-  if (resolveButton?.dataset.gateResolve) void resolveGate(resolveButton.dataset.gateResolve);
+  if (resolveButton?.dataset.gateResolve) { void resolveGate(resolveButton.dataset.gateResolve); return; }
+  const jump = target.closest<HTMLElement>('[data-open-task]');
+  if (jump?.dataset.openTask) { jumpToTask(jump.dataset.openTask); return; }
+  if (target.closest('[data-gate-retry]')) { lastSignature = ''; void refresh(true); return; }
+  if (target.closest('[data-gate-clear]')) {
+    state.filter = {kind: 'all', query: ''};
+    state.expanded = false;
+    render();
+  }
 });
 panel.addEventListener('submit', event => {
   const form = event.target as HTMLFormElement;
@@ -121,6 +239,35 @@ panel.addEventListener('submit', event => {
   if (!value) return;
   void answer(form.dataset.gateFree, value);
 });
+panel.addEventListener('focusin', event => {
+  const row = (event.target as Element).closest<HTMLElement>('[data-gate-focus]');
+  state.focusedKey = row?.dataset.gateFocus ?? null;
+});
+panel.addEventListener('change', event => {
+  const select = event.target as HTMLSelectElement;
+  if (!select.matches('[data-gate-kind]')) return;
+  state.filter = {...state.filter, kind: select.value};
+  state.expanded = false;
+  render();
+});
+panel.addEventListener('input', event => {
+  const input = event.target as HTMLInputElement;
+  if (!input.matches('[data-gate-search]')) return;
+  const value = input.value;
+  if (searchTimer !== null) window.clearTimeout(searchTimer);
+  // 输入时不立刻重绘，避免每敲一个字都把焦点挪走
+  searchTimer = window.setTimeout(() => {
+    searchTimer = null;
+    state.filter = {...state.filter, query: value};
+    state.expanded = false;
+    render();
+  }, 150);
+});
+// 折叠区展开/收起走原生 details，这里只记录状态，方便下次重绘保持
+panel.addEventListener('toggle', event => {
+  const details = event.target as HTMLDetailsElement;
+  if (details.classList.contains('decision-gates-folded')) state.expanded = details.open;
+}, true);
 
 function mount() {
   if (mounted) return;
