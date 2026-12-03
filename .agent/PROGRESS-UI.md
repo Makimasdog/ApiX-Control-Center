@@ -27,3 +27,10 @@
 - 行内输入改为按行存 `drafts`，重绘回填；`changed:false` 时把后端 reason 翻成行内提示
 - stale 横幅显示具体错误原因
 **证据**：`node --test` 五文件 → 36 pass / 0 fail；`npm run check` 全绿；新增用例「有筛选才重折」「行内草稿与面板提示」。
+
+## 轮次 3 · 2026-12-03 08:42 · 二次自检后收尾
+**复核结论**：#1/#2/#3/#5/#6 已修；#4 部分修（`/api/snapshot` 非 2xx 时仍静默隐藏）。
+**修了什么**：
+- `resolveProject()` 对非 2xx 抛错，走 stale/error 分支，不再与「确实没有项目」混成空串
+- 门消失后修剪 `drafts`；`responding` 在 `refresh` 前先清，避免新列表闪一帧「处理中」
+**证据**：`node --test` 五文件 → 36 pass / 0 fail；`npm run check` 全绿；静态资源冒烟全 200，页面含 `#decision-gate-badge`，脚本含 `page-missions` scope，CSS 含 stale 样式。

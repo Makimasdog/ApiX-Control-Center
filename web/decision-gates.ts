@@ -56,9 +56,10 @@ function pickProject(): string {
 async function resolveProject(): Promise<string> {
   const direct = pickProject();
   if (direct) return direct;
-  // 快照的 projects 按创建时间倒序，取最新的一个作为默认
+  // 快照的 projects 按创建时间倒序，取最新的一个作为默认。
+  // 读失败要抛出去（进错误态），不能和「确实没有项目」混成同一个空串。
   const response = await fetch('/api/snapshot');
-  if (!response.ok) return '';
+  if (!response.ok) throw new Error(`读取项目列表失败（HTTP ${response.status}）`);
   const data = await response.json() as {projects?: {id: string}[]};
   return data.projects?.[0]?.id ?? '';
 }
@@ -145,6 +146,9 @@ async function refresh(force = false) {
     state.stale = null;
     state.error = null;
     state.loading = false;
+    // 已经消失的门不再留着草稿，避免会话内缓慢堆积
+    const alive = new Set([...view.visible, ...view.hidden].map(gate => gate.id));
+    for (const id of Object.keys(state.drafts)) if (!alive.has(id)) delete state.drafts[id];
     publish(view.attentionCount);
     panel.hidden = false;
     // 用户正在面板里输入时不重绘，避免打断
@@ -186,6 +190,7 @@ async function answer(id: string, decision: string) {
     const result = await request(`/api/decision-gates/${encodeURIComponent(id)}/answer`, {decision, answeredBy: 'person'}) as {changed?: boolean; reason?: string};
     if (result && result.changed === false) throw new Error(reasonText(result.reason));
     delete state.drafts[id];
+    state.responding = null; // 先清，refresh 画新列表时不会闪一帧『处理中』
     lastSignature = '';
     await refresh(true);
   } catch (error) {
@@ -211,6 +216,7 @@ async function resolveGate(id: string) {
     const result = await request(`/api/decision-gates/${encodeURIComponent(id)}/resolve`, {answeredBy: 'person', note: '已处理'}) as {changed?: boolean; reason?: string};
     if (result && result.changed === false) throw new Error(reasonText(result.reason));
     delete state.drafts[id];
+    state.responding = null; // 先清，refresh 画新列表时不会闪一帧『处理中』
     lastSignature = '';
     await refresh(true);
   } catch (error) {
