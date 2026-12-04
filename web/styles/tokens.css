@@ -163,12 +163,15 @@
   --sidebar-width: 248px;
   --topbar-height: 44px;
 
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r-control: 8px;
-  --r-mark: 8px;
-  --r-card: 14px;
-  --r-dialog: 16px;
+  /* 圆角：8px 基准乘法派生。系数选得让算值与改造前的固定 px 逐一相等，像素差 0：
+     0.5→4  0.75→6  1→8  1.75→14  2→16  药丸固定 999px（不跟随缩放）。 */
+  --radius: 8px;
+  --r-xs: calc(var(--radius) * 0.5);
+  --r-sm: calc(var(--radius) * 0.75);
+  --r-control: calc(var(--radius) * 1);
+  --r-mark: calc(var(--radius) * 1);
+  --r-card: calc(var(--radius) * 1.75);
+  --r-dialog: calc(var(--radius) * 2);
   --r-pill: 999px;
 
   --h-control-sm: 28px;
