@@ -238,13 +238,27 @@
   --shadow-2: 0 4px 16px -6px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.03);
   --shadow-3: 0 20px 56px -14px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.04);
 
-  --dur-1: 120ms;
-  --dur-2: 160ms;
-  --dur-3: 200ms;
-  --dur-4: 260ms;
-  --ease-in: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-out: cubic-bezier(0.4, 0, 1, 1);
-  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 动效两轴：时长轴（--motion-*）× 缓动轴（--ease-*）。组件只引用 token，不写裸时长/裸贝塞尔。 */
+  --motion-hover: 120ms;       /* 颜色、描边、焦点这类瞬时反馈 */
+  --motion-row: 160ms;         /* 行状态、阴影、小元素 */
+  --motion-expand: 200ms;      /* 展开、抽屉、横幅、背景切换 */
+  --motion-widget: 260ms;      /* 面板、卡片等大件 */
+  --motion-pulse: 2s;          /* 呼吸点：apix-dot-blink / pulse */
+  --motion-caret: 1150ms;      /* 思考光标：apix-caret-pulse */
+  --motion-shimmer: 2400ms;    /* 流光：apix-text-shimmer / apix-work-glow */
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* 兼容别名：旧名保留（组件里 40+ 处消费），新代码用 --motion-* / --ease-{standard,enter,exit,drawer} */
+  --dur-1: var(--motion-hover);
+  --dur-2: var(--motion-row);
+  --dur-3: var(--motion-expand);
+  --dur-4: var(--motion-widget);
+  --ease-in: var(--ease-drawer);             /* @deprecated 旧名把抽屉曲线叫成了 ease-in */
+  --ease-out: var(--ease-exit);              /* @deprecated 无消费，阶段 3 清理 */
 
   --z-base: 0;
   --z-sticky: 10;
@@ -305,11 +319,12 @@
   :root { --gutter: 12px; --gap-grid: 8px; }
 }
 
+/* 降低动效：只清时长轴。别名 --dur-* 指向 --motion-*，所以一并归零，行为与改造前一致。 */
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --dur-1: 0ms;
-    --dur-2: 0ms;
-    --dur-3: 0ms;
-    --dur-4: 0ms;
+    --motion-hover: 0ms;
+    --motion-row: 0ms;
+    --motion-expand: 0ms;
+    --motion-widget: 0ms;
   }
 }
