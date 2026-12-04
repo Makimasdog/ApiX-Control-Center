@@ -30,7 +30,7 @@
   border-radius: var(--r-card);
   padding: 20px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .plan-card:hover {
@@ -130,7 +130,7 @@
   font-size: 11px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .collab-line:hover {
@@ -160,7 +160,7 @@
   border-radius: var(--r-card);
   padding: 14px;
   background: var(--surface);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .assignment-row:hover {

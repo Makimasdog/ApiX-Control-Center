@@ -160,7 +160,7 @@ svg.icon {
   padding: 0 13px;
   font-size: 13px;
   font-weight: 600;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .nav-item:hover {
@@ -211,7 +211,7 @@ svg.icon {
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-secondary);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .icon-button:hover {
@@ -249,7 +249,7 @@ svg.icon {
   text-align: left;
   font-size: 12px;
   font-weight: 600;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .sidebar-project:hover,
@@ -309,7 +309,7 @@ svg.icon {
   background: var(--accent-subtle);
   border-radius: 50%;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
-  animation: pulse 2s ease-in-out infinite;
+  animation: pulse var(--motion-pulse) ease-in-out infinite;
 }
 
 @keyframes pulse {
@@ -334,7 +334,7 @@ svg.icon {
   border-top: 1px solid var(--border);
   color: var(--text-primary);
   text-align: left;
-  transition: background 0.2s;
+  transition: background var(--motion-expand);
 }
 
 .profile-card:hover {
@@ -451,7 +451,7 @@ svg.icon {
   color: var(--text-primary);
   font-size: 11px;
   font-weight: 700;
-  transition: color 0.2s;
+  transition: color var(--motion-expand);
 }
 
 .top-model-button:hover {
@@ -565,7 +565,7 @@ svg.icon {
   font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .outline-button {
@@ -625,7 +625,7 @@ svg.icon {
   font-weight: 700;
   font-size: 11px;
   padding: 0;
-  transition: color 0.2s;
+  transition: color var(--motion-expand);
 }
 
 .context-project:hover {
@@ -887,7 +887,7 @@ svg.icon {
   border: 1px solid var(--border);
   border-radius: var(--r-card);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .composer:focus-within {
@@ -968,7 +968,7 @@ svg.icon {
   background: var(--warning-subtle);
   color: var(--text-secondary);
   box-shadow: 0 4px 12px rgba(249, 115, 22, 0.4);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .send-button:hover {
@@ -1319,7 +1319,7 @@ svg.icon {
   color: var(--text-primary);
   font-size: 11px;
   outline: none;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .stacked-form textarea {
@@ -1393,7 +1393,7 @@ svg.icon {
 .project-card,
 .resource-card {
   padding: 18px;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .model-card:hover,
@@ -1486,7 +1486,7 @@ svg.icon {
   font-size: 10px;
   font-weight: 700;
   padding: 5px 0;
-  transition: color 0.2s;
+  transition: color var(--motion-expand);
 }
 
 .text-action:hover {
@@ -1567,7 +1567,7 @@ svg.icon {
   padding: 0 2px 13px;
   font-size: 11px;
   font-weight: 700;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .resource-tab:hover {
@@ -1608,7 +1608,7 @@ svg.icon {
   border-radius: var(--r-dialog);
   background: var(--surface);
   padding: 2px;
-  transition: background 0.2s;
+  transition: background var(--motion-expand);
 }
 
 .toggle:after {
@@ -1619,7 +1619,7 @@ svg.icon {
   border-radius: 50%;
   background: var(--surface);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition: transform 0.2s;
+  transition: transform var(--motion-expand);
 }
 
 .toggle.on {
@@ -1680,7 +1680,7 @@ svg.icon {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.2s, transform 0.2s;
+  transition: opacity var(--motion-expand), transform var(--motion-expand);
   z-index: 20;
   border: 1px solid var(--border);
 }
@@ -1880,7 +1880,7 @@ svg.icon {
   border-radius: var(--r-card);
   padding: 18px 20px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .mission-card:hover {
