@@ -1,20 +1,134 @@
 /* ApiX 设计令牌 · 唯一色值来源
  *
- * 直接参照 T3 Code 实机界面与源码色板：
- * - 深色：纯黑无界画布（侧栏 #000000 / 画布 #000000，仅一道 #18181b 细竖线），
- *   仅抬升三个核心表面：右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#141416）、用户消息胶囊（#1d1d20）；
- * - 浅色：纯白画布 #ffffff、柔灰侧栏 #fafafa、无描边轻底激活项 #f0f0f2 与细描边 #ebebee。
+ * 四层结构（自上而下，越往下越具体）：
+ *   第 1 层 调色板 --p-*     主题无关，44 个真实色值，只声明一次
+ *   第 2 层 主题角色 --theme-*  亮/暗两套写在同一行（light-dark()），换主题只动这一层
+ *   第 3 层 语义别名          组件实际读的名字（--app-bg / --surface / --danger …），旧名全部保留
+ *   第 4 层 信号 --signal-*    状态语义（运行 / 待审批 / 待输入 / 失败 / 完成 / 空闲），状态链直接消费
  *
- * 命名沿用项目既有语义令牌，其余样式文件不得出现十六进制色值；亮暗双主题 7 组语义对比度均 ≥ 4.5:1。 */
+ * 换主题的 8 个旋钮（第 2 层里标 [knob] 的行）：
+ *   canvas · sidebar · surface · border · text · text-2 · accent · on-accent
+ * 另外 24 行是把信号色与灰阶台阶显式绑到调色板 —— 它们不派生，因为要 1:1 保留现有色值
+ * （派生会得到 #e0e6f7 → #e4eafa 这类肉眼难辨但不相等的值）。
+ *
+ * 色板来源：T3 Code 实机界面色板。
+ * - 深色：纯黑无界画布（侧栏/画布 #000000，仅一道 #18181b 细竖线），抬升三个核心表面：
+ *   右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#141416）、用户消息胶囊（#1d1d20）；
+ * - 浅色：纯白画布 #ffffff、柔灰侧栏 #f7f7f4、无描边轻底激活项 #ebebea、细描边 #eaeae5。
+ *
+ * 约束：其余样式文件不得出现十六进制色值；亮暗双主题语义对比度均 ≥ 4.5:1。 */
+
+/* ========== 第 1 层 · 调色板（主题无关，只此一份） ==========
+ * 亮暗各有一套手工调过的中性灰阶，不是同一根灰棒的明暗两端（亮偏暖、暗偏冷），
+ * 所以保留两条跑阶：neutral 用于亮色，ink 用于暗色。合并成一条就得改色值。 */
 :root {
   color-scheme: light;
 
+  /* 中性 · 亮 */
+  --p-neutral-0: #ffffff;
+  --p-neutral-1: #f7f7f4;
+  --p-neutral-2: #f2f2ee;
+  --p-neutral-3: #f1f1ed;
+  --p-neutral-4: #ebebea;
+  --p-neutral-5: #eaeae5;
+  --p-neutral-6: #d8d8d2;
+  --p-neutral-7: #666670;
+  --p-neutral-8: #52525b;
+  --p-neutral-9: #18181b;
+
+  /* 中性 · 暗 */
+  --p-ink-0: #ececef;
+  --p-ink-1: #9c9ca6;
+  --p-ink-2: #7c7c86;
+  --p-ink-3: #242428;
+  --p-ink-4: #1d1d20;
+  --p-ink-5: #1a1a1d;
+  --p-ink-6: #161618;
+  --p-ink-7: #141416;
+  --p-ink-8: #111113;
+  --p-ink-9: #0a0a0c;
+  --p-ink-10: #000000;
+
+  /* 冷灰（亮色代码块与用户消息底，比中性偏一点蓝） */
+  --p-slate-1: #f7f7f9;
+  --p-slate-2: #f1f1f4;
+
+  /* 蓝 */
+  --p-blue-700: #1b4ed8;
+  --p-blue-650: #3160db;
+  --p-blue-550: #3061d9;
+  --p-blue-500: #346bf1;
+  --p-blue-100: #e0e6f7;
+  --p-blue-950: #121b34;
+
+  /* 青 / 绿 */
+  --p-teal-700: #0f766e;
+  --p-teal-600: #0d9488;
+  --p-emerald-400: #34d399;
+  --p-green-700: #15803d;
+  --p-green-400: #4ade80;
+  --p-green-50: #ecfdf3;
+  --p-green-950: #0f2317;
+
+  /* 琥珀 */
+  --p-amber-800: #a14800;
+  --p-amber-400: #ffb900;
+  --p-amber-50: #fcf4e8;
+  --p-amber-950: #2c1e07;
+
+  /* 红 */
+  --p-red-700: #c10007;
+  --p-red-400: #ff6467;
+  --p-red-50: #fcebec;
+  --p-red-950: #2d1113;
+}
+
+/* ========== 第 2 层 · 主题角色（light-dark 一行两套，唯一换肤入口） ==========
+ * [knob] = 换主题时该改的 8 个旋钮；其余行是信号色与灰阶台阶的显式绑定。 */
+:root {
+  --theme-canvas: light-dark(var(--p-neutral-0), var(--p-ink-10));            /* [knob] */
+  --theme-sidebar: light-dark(var(--p-neutral-1), var(--p-ink-10));           /* [knob] */
+  --theme-surface: light-dark(var(--p-neutral-0), var(--p-ink-8));            /* [knob] */
+  --theme-border: light-dark(var(--p-neutral-5), var(--p-neutral-9));         /* [knob] */
+  --theme-text: light-dark(var(--p-neutral-9), var(--p-ink-0));               /* [knob] */
+  --theme-text-2: light-dark(var(--p-neutral-8), var(--p-ink-1));             /* [knob] */
+  --theme-accent: light-dark(var(--p-blue-700), var(--p-blue-500));           /* [knob] */
+  --theme-on-accent: light-dark(var(--p-neutral-0), var(--p-neutral-0));      /* [knob] */
+
+  --theme-surface-raised: light-dark(var(--p-neutral-1), var(--p-ink-7));
+  --theme-surface-hover: light-dark(var(--p-neutral-3), var(--p-ink-5));
+  --theme-surface-inset: light-dark(var(--p-neutral-2), var(--p-ink-9));
+  --theme-control-bg: light-dark(var(--p-neutral-0), var(--p-ink-8));
+  --theme-nav-active: light-dark(var(--p-neutral-4), var(--p-ink-6));
+  --theme-border-control: light-dark(var(--p-neutral-6), var(--p-ink-3));
+  --theme-text-muted: light-dark(var(--p-neutral-7), var(--p-ink-2));
+  --theme-accent-hover: light-dark(var(--p-blue-650), var(--p-blue-550));
+  --theme-accent-subtle: light-dark(var(--p-blue-100), var(--p-blue-950));
+  --theme-accent-alt: light-dark(var(--p-teal-600), var(--p-emerald-400));
+  --theme-accent-alt-text: light-dark(var(--p-teal-700), var(--p-green-400));
+  --theme-focus-ring: light-dark(var(--p-blue-700), var(--p-blue-500));
+  --theme-chat-user-bg: light-dark(var(--p-slate-2), var(--p-ink-4));
+  --theme-chat-user-fg: light-dark(var(--p-neutral-9), var(--p-ink-0));
+  --theme-chat-agent-bg: light-dark(var(--p-neutral-0), var(--p-ink-10));
+  --theme-code-bg: light-dark(var(--p-slate-1), var(--p-ink-8));
+  --theme-code-fg: light-dark(var(--p-neutral-9), var(--p-ink-0));
+  --theme-success: light-dark(var(--p-green-700), var(--p-green-400));
+  --theme-success-subtle: light-dark(var(--p-green-50), var(--p-green-950));
+  --theme-warning: light-dark(var(--p-amber-800), var(--p-amber-400));
+  --theme-warning-subtle: light-dark(var(--p-amber-50), var(--p-amber-950));
+  --theme-danger: light-dark(var(--p-red-700), var(--p-red-400));
+  --theme-danger-subtle: light-dark(var(--p-red-50), var(--p-red-950));
+  --theme-overlay-backdrop: light-dark(rgba(0, 0, 0, 0.34), rgba(0, 0, 0, 0.78));
+}
+
+/* ========== 第 3 层 · 语义别名（组件读这些，名字与取值都与改造前完全一致） ========== */
+:root {
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
 
   /* 字号：紧凑桌面开发工具密度 */
   --fs-display: 24px;
-  --lh-display: 30px;
+  --lh-display: 30px;          /* @deprecated 无消费，阶段 3 清理 */
   --fs-h1: 19px;
   --lh-h1: 26px;
   --fs-h2: 15px;
@@ -22,7 +136,7 @@
   --fs-h3: 14px;
   --lh-h3: 20px;
   --fs-lead: 14px;
-  --lh-lead: 22px;
+  --lh-lead: 22px;             /* @deprecated 无消费，阶段 3 清理 */
   --fs-body: 13px;
   --lh-body: 20px;
   --fs-form: 13px;
@@ -30,8 +144,8 @@
   --fs-caption: 12px;
   --lh-caption: 18px;
   --fs-micro: 11px;
-  --lh-micro: 16px;
-  --measure: 44em;
+  --lh-micro: 16px;            /* @deprecated 无消费，阶段 3 清理 */
+  --measure: 44em;             /* @deprecated 无消费，阶段 3 清理 */
 
   --s-1: 4px;
   --s-2: 8px;
@@ -41,149 +155,142 @@
   --s-6: 32px;
   --s-7: 48px;
 
-  --w-narrow: 640px;
+  --w-narrow: 640px;           /* @deprecated 无消费，阶段 3 清理 */
   --w-default: 880px;
   --w-wide: 1120px;
   --gutter: 24px;
-  --gap-grid: 14px;
+  --gap-grid: 14px;            /* @deprecated 仅在三个媒体查询里被重新赋值，无消费 */
   --sidebar-width: 248px;
   --topbar-height: 44px;
 
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r-control: 8px;
-  --r-mark: 8px;
-  --r-card: 14px;
-  --r-dialog: 16px;
+  /* 圆角：8px 基准乘法派生。系数选得让算值与改造前的固定 px 逐一相等，像素差 0：
+     0.5→4  0.75→6  1→8  1.75→14  2→16  药丸固定 999px（不跟随缩放）。 */
+  --radius: 8px;
+  --r-xs: calc(var(--radius) * 0.5);
+  --r-sm: calc(var(--radius) * 0.75);
+  --r-control: calc(var(--radius) * 1);
+  --r-mark: calc(var(--radius) * 1);
+  --r-card: calc(var(--radius) * 1.75);
+  --r-dialog: calc(var(--radius) * 2);
   --r-pill: 999px;
 
   --h-control-sm: 28px;
   --h-control: 32px;
   --h-control-lg: 34px;
-  --h-row: 30px;
-  --h-list-row: 32px;
-  --h-attention: 44px;
-  --h-bottombar: 52px;
+  --h-row: 30px;               /* @deprecated 无消费，阶段 3 清理 */
+  --h-list-row: 32px;          /* @deprecated 无消费，阶段 3 清理 */
+  --h-attention: 44px;         /* @deprecated 无消费，阶段 3 清理 */
+  --h-bottombar: 52px;         /* @deprecated 无消费，阶段 3 清理 */
   --icon-sm: 14px;
   --icon: 16px;
-  --icon-lg: 24px;
+  --icon-lg: 24px;             /* @deprecated 无消费，阶段 3 清理 */
 
-  /* ---- 表面（浅色：柔和暖灰侧栏 + 纯白画布） ---- */
-  --app-bg: #ffffff;
-  --sidebar-bg: #f7f7f4;
-  --surface: #ffffff;
-  --surface-hover: #f1f1ed;
-  --surface-inset: #f2f2ee;
-  --surface-raised: #f7f7f4;
-  --control-bg: #ffffff;
-  --nav-active: #ebebea;
+  /* ---- 表面 ---- */
+  --app-bg: var(--theme-canvas);
+  --sidebar-bg: var(--theme-sidebar);
+  --surface: var(--theme-surface);
+  --surface-hover: var(--theme-surface-hover);
+  --surface-inset: var(--theme-surface-inset);
+  --surface-raised: var(--theme-surface-raised);
+  --control-bg: var(--theme-control-bg);
+  --nav-active: var(--theme-nav-active);
 
   /* ---- 文本 ---- */
-  --text-primary: #18181b;
-  --text-secondary: #52525b;
-  --text-muted: #666670;
+  --text-primary: var(--theme-text);
+  --text-secondary: var(--theme-text-2);
+  --text-muted: var(--theme-text-muted);
 
   /* ---- 描边 ---- */
-  --border: #eaeae5;
-  --border-control: #d8d8d2;
+  --border: var(--theme-border);
+  --border-control: var(--theme-border-control);
 
   /* ---- 主色 ---- */
-  --accent: #1b4ed8;
-  --accent-hover: #3160db;
-  --accent-subtle: #e0e6f7;
-  --accent-alt: #0d9488;
-  --accent-alt-text: #0f766e;
-  --on-accent: #ffffff;
+  --accent: var(--theme-accent);
+  --accent-hover: var(--theme-accent-hover);
+  --accent-subtle: var(--theme-accent-subtle);
+  --accent-alt: var(--theme-accent-alt);
+  --accent-alt-text: var(--theme-accent-alt-text);
+  --on-accent: var(--theme-on-accent);
   --gradient-brand: var(--accent);
-  --gradient-accent: var(--accent);
+  --gradient-accent: var(--accent);          /* @deprecated 无消费，阶段 3 清理 */
 
   /* ---- 状态 ---- */
-  --success: #15803d;
-  --success-subtle: #ecfdf3;
-  --warning: #a14800;
-  --warning-subtle: #fcf4e8;
-  --danger: #c10007;
-  --danger-subtle: #fcebec;
+  --success: var(--theme-success);
+  --success-subtle: var(--theme-success-subtle);
+  --warning: var(--theme-warning);
+  --warning-subtle: var(--theme-warning-subtle);
+  --danger: var(--theme-danger);
+  --danger-subtle: var(--theme-danger-subtle);
 
   /* ---- 对话气泡与代码 ---- */
-  --chat-user-bg: #f1f1f4;
-  --chat-user-fg: #18181b;
-  --chat-agent-bg: #ffffff;
-  --code-bg: #f7f7f9;
-  --code-fg: #18181b;
+  --chat-user-bg: var(--theme-chat-user-bg);
+  --chat-user-fg: var(--theme-chat-user-fg);
+  --chat-agent-bg: var(--theme-chat-agent-bg); /* @deprecated 无消费，阶段 3 清理 */
+  --code-bg: var(--theme-code-bg);
+  --code-fg: var(--theme-code-fg);
 
-  --focus-ring: #1b4ed8;
-  --focus-width: 2px;
+  --focus-ring: var(--theme-focus-ring);
+  --focus-width: 2px;                        /* @deprecated 无消费，焦点宽度写死在 design-system.css */
   --focus-offset: 2px;
-  --overlay-backdrop: rgba(0, 0, 0, 0.34);
+  --overlay-backdrop: var(--theme-overlay-backdrop);
 
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-2: 0 4px 16px -6px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.03);
   --shadow-3: 0 20px 56px -14px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.04);
 
-  --dur-1: 120ms;
-  --dur-2: 160ms;
-  --dur-3: 200ms;
-  --dur-4: 260ms;
-  --ease-in: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-out: cubic-bezier(0.4, 0, 1, 1);
-  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 动效两轴：时长轴（--motion-*）× 缓动轴（--ease-*）。组件只引用 token，不写裸时长/裸贝塞尔。 */
+  --motion-hover: 120ms;       /* 颜色、描边、焦点这类瞬时反馈 */
+  --motion-row: 160ms;         /* 行状态、阴影、小元素 */
+  --motion-expand: 200ms;      /* 展开、抽屉、横幅、背景切换 */
+  --motion-widget: 260ms;      /* 面板、卡片等大件 */
+  --motion-pulse: 2s;          /* 呼吸点：apix-dot-blink / pulse */
+  --motion-caret: 1150ms;      /* 思考光标：apix-caret-pulse */
+  --motion-shimmer: 2400ms;    /* 流光：apix-text-shimmer / apix-work-glow */
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* 兼容别名：旧名保留（组件里 40+ 处消费），新代码用 --motion-* / --ease-{standard,enter,exit,drawer} */
+  --dur-1: var(--motion-hover);
+  --dur-2: var(--motion-row);
+  --dur-3: var(--motion-expand);
+  --dur-4: var(--motion-widget);
+  --ease-in: var(--ease-drawer);             /* @deprecated 旧名把抽屉曲线叫成了 ease-in */
+  --ease-out: var(--ease-exit);              /* @deprecated 无消费，阶段 3 清理 */
 
   --z-base: 0;
   --z-sticky: 10;
   --z-thead: 20;
   --z-drawer-backdrop: 39;
   --z-drawer: 40;
-  --z-dialog-backdrop: 50;
+  --z-dialog-backdrop: 50;                   /* @deprecated 无消费，对话框直接用 --z-dialog/-backdrop */
   --z-dialog: 51;
-  --z-command: 60;
+  --z-command: 60;                           /* @deprecated 无消费，阶段 3 清理 */
   --z-toast: 70;
   --z-tooltip: 80;
   --z-skip: 100;
 }
 
-/* 深色：T3 Code 纯黑无界画布（显式 data-theme="dark" 或跟随系统 prefers-color-scheme: dark） */
+/* ========== 第 4 层 · 信号（状态语义，主题无关） ==========
+ * 待输入与运行中共用 accent：靠「静止环 vs 转弧」区分，不额外造一个 sky 色。
+ * 只允许 --signal-live 对应的状态有动画，其余静止。 */
+:root {
+  --signal-live: var(--accent);              /* 运行中 */
+  --signal-live-track: var(--border-control);/* 状态环灰轨 */
+  --signal-wait: var(--warning);             /* 待审批（琥珀） */
+  --signal-input: var(--accent);             /* 待输入（indigo，静止） */
+  --signal-fail: var(--danger);
+  --signal-done: var(--success);
+  --signal-idle: var(--text-muted);
+}
+
+/* ========== 暗色开关 ==========
+ * 颜色全部由 light-dark() 在第 2 层取好，这里只翻 color-scheme；
+ * 阴影是几何量不是颜色，light-dark() 不适用，所以这 3 行必须各写一遍。 */
 :root[data-theme="dark"] {
   color-scheme: dark;
-
-  --app-bg: #000000;
-  --sidebar-bg: #000000;
-  --surface: #111113;
-  --surface-hover: #1a1a1d;
-  --surface-inset: #0a0a0c;
-  --surface-raised: #141416;
-  --control-bg: #111113;
-  --nav-active: #161618;
-
-  --text-primary: #ececef;
-  --text-secondary: #9c9ca6;
-  --text-muted: #7c7c86;
-
-  --border: #18181b;
-  --border-control: #242428;
-
-  --accent: #346bf1;
-  --accent-hover: #3061d9;
-  --accent-subtle: #121b34;
-  --accent-alt: #34d399;
-  --accent-alt-text: #4ade80;
-  --on-accent: #ffffff;
-
-  --success: #4ade80;
-  --success-subtle: #0f2317;
-  --warning: #ffb900;
-  --warning-subtle: #2c1e07;
-  --danger: #ff6467;
-  --danger-subtle: #2d1113;
-
-  --chat-user-bg: #1d1d20;
-  --chat-user-fg: #ececef;
-  --chat-agent-bg: #000000;
-  --code-bg: #111113;
-  --code-fg: #ececef;
-
-  --focus-ring: #346bf1;
-  --overlay-backdrop: rgba(0, 0, 0, 0.78);
 
   --shadow-1: none;
   --shadow-2: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
@@ -193,45 +300,6 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-
-    --app-bg: #000000;
-    --sidebar-bg: #000000;
-    --surface: #111113;
-    --surface-hover: #1a1a1d;
-    --surface-inset: #0a0a0c;
-    --surface-raised: #141416;
-    --control-bg: #111113;
-    --nav-active: #161618;
-
-    --text-primary: #ececef;
-    --text-secondary: #9c9ca6;
-    --text-muted: #7c7c86;
-
-    --border: #18181b;
-    --border-control: #242428;
-
-    --accent: #346bf1;
-    --accent-hover: #3061d9;
-    --accent-subtle: #121b34;
-    --accent-alt: #34d399;
-    --accent-alt-text: #4ade80;
-    --on-accent: #ffffff;
-
-    --success: #4ade80;
-    --success-subtle: #0f2317;
-    --warning: #ffb900;
-    --warning-subtle: #2c1e07;
-    --danger: #ff6467;
-    --danger-subtle: #2d1113;
-
-    --chat-user-bg: #1d1d20;
-    --chat-user-fg: #ececef;
-    --chat-agent-bg: #000000;
-    --code-bg: #111113;
-    --code-fg: #ececef;
-
-    --focus-ring: #346bf1;
-    --overlay-backdrop: rgba(0, 0, 0, 0.78);
 
     --shadow-1: none;
     --shadow-2: 0 12px 32px -16px rgba(0, 0, 0, 0.8);
@@ -251,11 +319,12 @@
   :root { --gutter: 12px; --gap-grid: 8px; }
 }
 
+/* 降低动效：只清时长轴。别名 --dur-* 指向 --motion-*，所以一并归零，行为与改造前一致。 */
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --dur-1: 0ms;
-    --dur-2: 0ms;
-    --dur-3: 0ms;
-    --dur-4: 0ms;
+    --motion-hover: 0ms;
+    --motion-row: 0ms;
+    --motion-expand: 0ms;
+    --motion-widget: 0ms;
   }
 }

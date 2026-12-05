@@ -34,7 +34,7 @@
   border-radius: var(--r-mark);
   background: var(--surface);
   padding: 3px 8px;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .conversation-pill:hover {
@@ -105,7 +105,7 @@
   background: var(--surface);
   font-size: 11px;
   color: var(--text-primary);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .memory-search input:focus {
@@ -128,7 +128,7 @@
   border: 1px solid var(--border);
   border-radius: var(--r-card);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .memory-card:hover {
