@@ -64,6 +64,12 @@ test('ACP session resume runs through the non-legacy project entry and loads his
     const info = await h.request(base + '/runtime');
     assert.equal(info.backend, 'acp');
     assert.equal(info.stopEvidence, 'quiescent');
+
+    const next = await h.request('/api/agent-sessions/turns', {projectId:h.projectId, conversationId:created.conversationId, agentId:employee, prompt:'在已导入的会话中继续'});
+    assert.equal(next.conversationId,created.conversationId);
+    const nextTask = await h.request(`/api/tasks/${next.taskId}/details`);
+    assert.equal(nextTask.acpSessionImport.sessionId,sessionId);
+    await h.request(`/api/approvals/${next.approvalId}`, {approved:false});
   } finally {
     await h.close();
   }

@@ -1975,7 +1975,7 @@ svg.icon {
   color: var(--text-primary);
 }
 
-#employee-select {
+#session-agent {
   max-width: 200px;
   border: 1px solid var(--border);
   border-radius: var(--r-sm);

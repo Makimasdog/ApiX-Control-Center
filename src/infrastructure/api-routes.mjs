@@ -53,6 +53,7 @@ import {assistantStartTask,assistantDelivery,assistantDeliveryFile,assistantRevi
 import {chatHistory,changeChatHistory} from '../../control-plane.mjs';
 // 核心数据操作（项目/员工/对话/记忆/任务/消息/锁等）
 import { snapshot, scanRuntimes, taskDetails, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createTaskFromRequest, resumeTask, saveProjectProfile, createMemory, updateMemory, deleteMemory, searchMemories, createDirectorPlan, sendDirectorMessage, saveDirectorProposal, approveDirectorProposal, approveDirectorPlan, cancelPendingDirectorPlan, revisePendingPlanTask, resolveApproval, stopRun, acceptTask, createDepartment, updateDepartment, addRepository, saveWorkflowPack, workflowPack, createCollaborativePlan, createReviewMeeting, createManagerReview, prepareIntegration, applyIntegration, registerMailbox, listMailboxes, sendMessage, receiveMessages, ackMessage, nackMessage, completeMessage, rejectMessage, messageDetails, messageThread, messageEventsSince, acquireLock, renewLock, releaseLock, listLocks, attachMessageArtifact, freezeHistoricalDelivery } from '../../control-plane.mjs';
+import { createAgentSessionTurn } from '../../control-plane.mjs';
 // 协调会话管理
 import { listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, createCoordinationSession, answerCoordinationSession, confirmCoordinationSession, dispatchCoordinationSession, reviseCoordinationSession, coordinationTimeline } from '../../control-plane.mjs';
 // 协调讨论、权限与管理者设置
@@ -378,6 +379,7 @@ export const apiRoutes=[
   post(/^\/api\/tasks\/([^/]+)\/delivery$/,({m,body})=>freezeHistoricalDelivery(m[1],body),configLimit),
   // 任务恢复（从失败状态重试）
   post(/^\/api\/tasks\/([^/]+)\/recovery$/,async({m,body})=>recoverTask(m[1],body)),
+  post(/^\/api\/agent-sessions\/turns$/,({body})=>createAgentSessionTurn(body),messageLimit),
   // ACP 续跑：默认模式的独立入口。列出项目下可续跑 ACP 员工、查询其会话，并创建绑定该会话的直属任务。
   // 不开放通用旧 /api/tasks，也不依赖本机旧 CLI；任务仍走既有审批、预算与全授权路径。
   get(/^\/api\/projects\/([^/]+)\/acp-employees$/,({m})=>acpEmployeeOptions(m[1])),
