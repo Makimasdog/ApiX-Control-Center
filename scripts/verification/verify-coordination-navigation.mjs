@@ -57,7 +57,7 @@ try{
     const response=await route.fetch();const session=await response.json();
     await route.fulfill({response,json:{...session,childAttention:{childSessionId:first.id,reason:'模块检查未通过，需要确认是否继续',taskId:null,canResume:false}}});
   });
-  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('员工流程需要你的确认'));
+  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('Agent流程需要你的确认'));
   assert.match(await page.locator('#assistant-options').innerText(),/模块检查未通过，需要确认是否继续/);
   assert.equal(await page.locator('#assistant-approve').innerText(),'查看详细记录');
   await page.locator('#assistant-request-dismiss').click();
@@ -68,7 +68,7 @@ try{
   await page.waitForTimeout(1500);
   assert(!await page.locator('#assistant-dialog').evaluate(dialog=>dialog.open),'同一项异常在本页稍后处理后不得反复弹窗');
   await page.locator('#assistant-open-child-attention').click();
-  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('员工流程需要你的确认'));
+  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('Agent流程需要你的确认'));
   await page.locator('#assistant-dialog').getByRole('button',{name:'查看详细记录',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#page-coordinator.active-page #coord-title')?.textContent==='已有协作一');
   await page.unroute(`**/api/assistant/sessions/${source.id}`);

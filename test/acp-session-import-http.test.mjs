@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {realpathSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {startDeliveryFixture} from './delivery-fixture.mjs';
 
@@ -26,17 +27,18 @@ async function prepareAcpEmployee(h, name, {acceptsMcp = false} = {}) {
 test('ACP session resume runs through the non-legacy project entry and loads history', {timeout: 150000}, async () => {
   const h = await startDeliveryFixture({legacy: false, startupMs: 30000});
   try {
+    const project = realpathSync.native(h.project);
     const employee = await prepareAcpEmployee(h, 'ACP 续跑员工');
     const options = await h.request(`/api/projects/${h.projectId}/acp-employees`);
     assert.deepEqual(options.employees.map(e => e.id), [employee]);
-    assert.equal(options.cwd, h.project);
+    assert.equal(options.cwd, project);
 
     // 默认模式下通用旧 /api/tasks 仍被拒绝：证明续跑入口不是 legacy 通道。
     await h.request('/api/tasks', {projectId: h.projectId, employeeId: employee, prompt: '旧入口'}, 409);
 
     const listed = await h.request(`/api/projects/${h.projectId}/acp-sessions?employeeId=${employee}`);
     assert.equal(listed.loadSession, true);
-    assert.equal(listed.cwd, h.project);
+    assert.equal(listed.cwd, project);
     assert.equal(listed.sessions.length, 1);
     const sessionId = listed.sessions[0].sessionId;
 
@@ -62,6 +64,12 @@ test('ACP session resume runs through the non-legacy project entry and loads his
     const info = await h.request(base + '/runtime');
     assert.equal(info.backend, 'acp');
     assert.equal(info.stopEvidence, 'quiescent');
+
+    const next = await h.request('/api/agent-sessions/turns', {projectId:h.projectId, conversationId:created.conversationId, agentId:employee, prompt:'在已导入的会话中继续'});
+    assert.equal(next.conversationId,created.conversationId);
+    const nextTask = await h.request(`/api/tasks/${next.taskId}/details`);
+    assert.equal(nextTask.acpSessionImport.sessionId,sessionId);
+    await h.request(`/api/approvals/${next.approvalId}`, {approved:false});
   } finally {
     await h.close();
   }

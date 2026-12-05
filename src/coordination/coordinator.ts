@@ -682,10 +682,10 @@ export function createCoordinator(deps: Dependencies) {
   function assertExecution(task: Task,allowUnavailableEmployee=false) {
     const bound = row<{session_id: string; revision: number}>('SELECT session_id,revision FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id);
     if (!bound) {
-      // 无计划任务只允许专门校验放行（当前仅 ACP 历史续跑）；不适用时仍按默认拒绝，不放开 legacy。
+      // 直属执行须通过会话专用校验，旧接口另受其兼容开关控制。
       if(isSubagent(task.employee_id))throw new Error('子代理缺少主助手委派计划');
+      if(deps.assertDirectExecution?.(task))return;
       if (process.env.APIX_LEGACY_API === '1') return;
-      if(deps.assertDirectExecution&&deps.assertDirectExecution(task))return;
       throw new Error('此任务没有 ApiX 已确认的需求，请在目标工作台重新安排');
     }
     const s = session(bound.session_id);

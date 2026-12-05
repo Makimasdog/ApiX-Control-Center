@@ -50,7 +50,7 @@
   color: var(--text-primary);
   font: inherit;
   min-height: 42px;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .overview-header-actions select:focus,
@@ -85,7 +85,7 @@
   display: grid;
   gap: var(--s-2);
   border-radius: var(--r-card);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .overview-metrics .surface-card:hover {
@@ -150,7 +150,7 @@
   padding: 14px 2px;
   color: var(--text-primary);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .overview-action:hover,
@@ -344,7 +344,7 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
   cursor: pointer;
   color: var(--text-primary);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .overview-task:hover {

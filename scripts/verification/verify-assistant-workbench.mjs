@@ -62,7 +62,7 @@ try{
   assert.equal(await scene.locator('.collaboration-agent').count(),3);
   assert.equal(new Set(await scene.locator('.collaboration-avatars .collaboration-avatar').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).backgroundColor))).size,3);
   const requests=page.locator('#assistant-worker-interactions');
-  const question=requests.locator('form').filter({hasText:'范围核查员 · 员工提问'});
+  const question=requests.locator('form').filter({hasText:'范围核查员 · Agent提问'});
   const approval=requests.locator('form').filter({hasText:'文档核查员 · 操作审批'});
   const openOverview=async()=>{
     // 对话页合并顶栏后，移动端菜单按钮是会话头部的 #assistant-menu；桌面端侧栏常开无需切换。
@@ -72,8 +72,8 @@ try{
     await page.locator('.nav-item[data-page-target="overview"]').click();
   };
   const attention=page.locator('#overview-action-list');
-  const questionTodo=attention.getByRole('button',{name:/范围核查员 · 员工提问等待回答/});
-  const approvalTodo=attention.getByRole('button',{name:/文档核查员 · 员工操作等待审批/});
+  const questionTodo=attention.getByRole('button',{name:/范围核查员 · Agent提问等待回答/});
+  const approvalTodo=attention.getByRole('button',{name:/文档核查员 · Agent 操作等待审批/});
   await question.waitFor();await approval.waitFor();
   assert.match(await approval.innerText(),/运行命令 · node check\.mjs/);
   await question.locator('textarea').fill('只读');

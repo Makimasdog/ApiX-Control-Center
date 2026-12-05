@@ -32,7 +32,10 @@ test('actual Streamable HTTP MCP respects header environment, supports JSON resu
     const replacing=m.save('p',{id:'http',name:'新服务',version:1,transport:'stdio',command:process.execPath,args:[resolve('test/fake-mcp.mjs')],enabled:true,approved:true});
     const fresh=m.discover('p');await replacing;await fresh;release();await outdated;
     const latest=m.catalog('p');assert.equal(latest.length,3,'old discovery cleanup must preserve the replacement catalog');
-    const echo=latest.find(t=>t.description.includes('/ echo:'));assert.equal((await m.call('p',echo.name,{text:'替换后仍可调用'},echo.version,new AbortController().signal)).content[0].text,'替换后仍可调用');
+    const echo=latest.find(t=>t.description.includes('/ echo:'));assert.equal(echo.readOnly,false);assert.equal(echo.changesWorkspace,true);
+    db.prepare('UPDATE apix_mcp_tools SET body=? WHERE project_id=? AND name=?').run(JSON.stringify({...echo,readOnly:true,changesWorkspace:false}),'p',echo.name);
+    assert.deepEqual(m.catalog('p').find(t=>t.name===echo.name),echo);
+    assert.equal((await m.call('p',echo.name,{text:'替换后仍可调用'},echo.version,new AbortController().signal)).content[0].text,'替换后仍可调用');
   }finally{await m.close();await sdk.close();http.closeAllConnections();await new Promise(r=>http.close(r));db.close();}
 });
 test('HTTP assistant discovers and executes a real MCP tool through explicit approvals and actual verification',async()=>{
@@ -45,8 +48,11 @@ test('HTTP assistant discovers and executes a real MCP tool through explicit app
     const config={id:'fixture',name:'回显服务',transport:'stdio',command:process.execPath,args:[resolve('test/fake-mcp.mjs')],env:['MCP_TEST_LOG'],enabled:true,version:0};
     await post(`/api/projects/${projectId}/mcp`,config,400);await post(`/api/projects/${projectId}/mcp`,{...config,approved:true});
     const s=await post('/api/assistant/sessions',{projectId});await post(`/api/assistant/sessions/${s.id}/messages`,{content:'fixture-loop-mcp 调用回显工具并核对证据'});
-    // 服务声明 readOnlyHint 的工具不再要求审批：直接执行后只对 verify 请求确认。
-    let detail=await wait(async()=>{const d=await get(`/api/assistant/sessions/${s.id}`);return d.status==='waiting_user'?d:null;});assert.equal(detail.pending.tool,'verify');assert(detail.events.some(e=>e.kind==='tool_result'&&String(e.body.tool).startsWith('mcp_')&&e.body.ok===true));
+    const pending=()=>wait(async()=>{const d=await get(`/api/assistant/sessions/${s.id}`);return d.status==='waiting_user'?d:null;});
+    let detail=await pending();assert.match(detail.pending.tool,/^mcp_/);
+    await assert.rejects(readFile(join(project,'mcp-calls.jsonl'),'utf8'),{code:'ENOENT'});
+    await post(`/api/assistant/sessions/${s.id}/reply`,{version:detail.version,requestId:detail.pending.id,approved:true});
+    detail=await pending();assert.equal(detail.pending.tool,'verify');assert(detail.events.some(e=>e.kind==='tool_result'&&String(e.body.tool).startsWith('mcp_')&&e.body.ok===true));
     await post(`/api/assistant/sessions/${s.id}/reply`,{version:detail.version,requestId:detail.pending.id,approved:true});detail=await wait(async()=>{const d=await get(`/api/assistant/sessions/${s.id}`);return d.status==='attention'?d:null;});assert.equal(detail.verification,null);assert.equal(detail.verificationStatus,'needs_review');assert(detail.events.some(e=>e.kind==='tool_result'&&e.body.tool.startsWith('mcp_')&&e.body.result.content[0].text==='工具回显验收'));
     assert.equal((await readFile(join(project,'mcp-calls.jsonl'),'utf8')).trim().split('\n').length,1);assert(model.calls.every(c=>c.body.model==='qwen3.8-27b'));
     const denied=await fetch(base+`/api/projects/${projectId}/mcp`,{headers:{Origin:'https://attacker.invalid'}});assert.equal(denied.status,403);

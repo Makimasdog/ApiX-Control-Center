@@ -65,7 +65,7 @@
   font: inherit;
   font-size: 13px;
   line-height: 1.6;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .coord-layout textarea:focus,
@@ -98,7 +98,7 @@
   color: var(--text-primary);
   margin-bottom: 4px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
 }
 
 .coord-session:hover {
@@ -314,7 +314,6 @@
   opacity: 1;
 }
 
-#page-workspace,
 #page-director {
   display: none !important;
 }
@@ -385,7 +384,7 @@
   padding: 0;
   text-align: left;
   cursor: pointer;
-  transition: color 0.2s;
+  transition: color var(--motion-expand);
 }
 
 .employee-link:hover {
@@ -643,7 +642,7 @@
   font-size: 18px;
   font-weight: bold;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-  transition: all 0.2s;
+  transition: all var(--motion-expand);
   z-index: 10;
 }
 
