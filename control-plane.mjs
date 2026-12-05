@@ -2431,7 +2431,12 @@ export async function resumeAutonomySession(id,input){const session=coordinator.
 export const stopCoordinationSession=coordinator.stopSession;
 export const changePermission = coordinator.changePolicy;
 export const managerSettings = coordinator.getSettings;
-export const saveManagerSettings = input => { const settings=coordinator.saveSettings(input); autoVerifyModel(); return settings; };
+export function saveManagerSettings(input) {
+  const previous = coordinator.getSettings();
+  const settings = coordinator.saveSettings(input);
+  if (Object.entries(settings).some(([key, value]) => previous[key] !== value)) autoVerifyModel(settings);
+  return settings;
+}
 function managerModelAvailable(){try{directModelSettings(coordinator.getSettings());return true;}catch{return false;}}
 // ── 模型自动验证：保存配置后自动测一次真实连接，不再等人点「连接测试」──
 const modelVerification=createModelVerification({
@@ -2439,8 +2444,7 @@ const modelVerification=createModelVerification({
   runTest:async projectId=>coordinator.testModelConnection({approved:true,projectId,settings:coordinator.getSettings()}),
   record:(projectId,kind,payload)=>{try{memory.append(projectId,projectId,kind,payload,'apix');}catch{/* 审计失败不影响验证 */}}
 });
-function autoVerifyModel(){
-  const settings=coordinator.getSettings();
+function autoVerifyModel(settings){
   if(!settings.model)return;
   const project=row('SELECT id FROM projects ORDER BY created_at LIMIT 1');
   if(!project)return;

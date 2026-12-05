@@ -1027,14 +1027,19 @@ test('read-only ApiX can draft a plan but cannot launch consultation or executio
 }));
 test('a manager quota failure pauses its shared account before any fallback work can launch',async()=>harness(async h=>{
   const {projectId,employeeId,s}=await setup(h);
+  await h.request('/api/manager/settings',{baseUrl:h.model.baseUrl,model:'fixture-global-model'});
+  await waitFor(async()=> (await h.request(`/api/readiness?projectId=${projectId}`)).authenticationVerified);
   await h.request('/api/scheduling/accounts',{id:'shared',alias:'manager and workers',type:'api',currency:'USD',limitMinor:100,remainingPercent:90,observedAt:new Date().toISOString(),version:0});
   await h.request(`/api/employees/${employeeId}/capabilities`,{version:0,accountId:'shared'});
   await h.request(`/api/projects/${projectId}/scheduling`,{version:0,requireFreshQuota:false,managerAccountId:'shared',managerEstimateMinor:5});
-  await h.request('/api/manager/settings',{baseUrl:h.model.baseUrl,model:'fixture-manager-quota'});
   const selected=await h.request(`/api/conversation-models/coordination/${s.id}`);
   assert.equal(selected.settings.model,'fixture-model','global defaults must not replace this conversation model');
   await h.request(`/api/conversation-models/coordination/${s.id}`,{version:selected.version,model:'fixture-manager-quota'});
-  await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision},400);
+  const draft=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});
+  assert.equal(draft.status,'plan_review');
+  assert.equal(draft.agent.mode,'rules');
+  assert.match(draft.agent.error,/429/);
+  assert(draft.tasks.length > 0 && draft.tasks.every(task=>task.status==='awaiting_approval'));
   const budget=await h.request(`/api/projects/${projectId}/scheduling`);assert.ok(budget.accounts[0].pause);assert.equal(budget.committedMinor,5);assert.equal((await h.request('/api/snapshot')).runs.length,0);
 }));
 async function* streamFrames(response) {
