@@ -65,7 +65,7 @@ export function safeArguments(value:unknown,depth=0){
 /** Access - 工具访问策略：角色 + 允许列表 + 拒绝列表 */
 interface Access {role:string;allow:string[];deny:string[];version:number}
 const roles=['planner','executor','coordinator'];
-const coordinatorOnly=new Set(['configure_agents','configure_verification','delegate','delegate_subagent','send_agent_message']);
+const coordinatorOnly=new Set(['configure_agents','configure_verification','delegate','delegate_subagent','send_agent_message','send_bot_message','reply_bot_message']);
 /**
  * 创建工具权限治理器
  * @param store - 数据库 Store

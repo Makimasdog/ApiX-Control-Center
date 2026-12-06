@@ -58,6 +58,21 @@ A --question/handoff--> B          chat_id=新会话
 2. **reply 是终态**：`type=reply` 的消息不能再被回复，继续讨论必须新建 question 或 handoff。
 3. **接收方被明确告知不要自动回复**：普通回复的唤醒载荷带 `noAutoReply: true`，主循环看到的内容会写「除非出现新的工作项或新的问题，不要再次回复」。只有回复携带了新的 `itemId` 或 `question` 时才允许继续处理。
 
+## 助手工具
+
+主循环通过两个内置工具完成消息收发，定义在 `src/assistant/tool-registry.ts`，执行入口在 `control-plane.mjs`：
+
+| 工具 | 参数 | 行为 |
+| --- | --- | --- |
+| `send_bot_message` | `to_bot_id`、`type`（`question` / `handoff`）、`body`、可选 `item_id` | 向另一个存在且 active 的 Bot 发消息；`item_id` 只能是发送方自己的工作项 |
+| `reply_bot_message` | `message_id`、`body` | 只回复发给当前 Bot 的 question / handoff；每条消息最多一次，reply 消息不能再回复 |
+
+- 工具标为非只读，并列入 `coordinatorOnly`：planner 不能使用，executor 也不能调用；coordinator 仍受 `tool_access` 的 allow / deny 约束。
+- 工具只从会话的 `bot_id` 识别发送方；没有 Bot 身份的助手会话会返回 `BOT_CONTEXT_REQUIRED`，不会借用默认 Bot。
+- 发送和回复复用 `bot-messaging.ts` 的校验、回复路由、幂等和唤醒逻辑，不另写一套。
+- 每次调用都经过现有的 `governance.check` / `governance.audit`，并留下 `tool_started` / `tool_result` 会话事件；`tool_audit` 记录参数（脱敏后）和结果。
+- 非 `full_access` 项目仍走现有审批门禁；工具本身不绕过项目权限。
+
 ## 自动化触发
 
 | 触发 | 行为 |
@@ -84,7 +99,7 @@ A --question/handoff--> B          chat_id=新会话
 `assistant-loop.wakeForBot` 现在接受可选的 `kind` 和 `content`：
 
 - 工作项评论 / 回答不传，仍写入 `bot_item_wake` 和原文案，行为不变。
-- Bot 消息写入 `bot_message`，内容包含发送方名称、消息 id、会话 id、正文和回复指引。
+- Bot 消息写入 `bot_message`，内容包含发送方名称、消息 id、会话 id、正文，以及可回复的消息 id 和 `reply_bot_message` 工具名。
 - 自动化写入 `bot_automation`，内容为「自动化名称 + 完整提示词」。
 
 完整正文在 `control-plane.mjs` 的 `botWakeEvidence` 里按消息 / 自动化 id 从数据库读取，不塞进 `bot_wakeups.payload`（该列有 4000 字符上限）。
@@ -119,11 +134,12 @@ A --question/handoff--> B          chat_id=新会话
 ## 已知限制
 
 - 唤醒内容最多 8000 字符。消息正文最长 8000 字符，超长时末尾会被截断；自动化提示词限制为 7500 字符，保证前缀和完整提示词都能放进一次唤醒。
-- 主循环能看到消息和自动化提示词，但还没有给助手暴露 `send` / `reply` 工具；当前由 HTTP 接口或界面代替 Bot 完成回复。后续若要让 Bot 自主互发，需要新增受治理的工具调用。
+- 助手工具只对带 `bot_id` 的会话开放；普通项目会话调用会得到 `BOT_CONTEXT_REQUIRED`。非 `full_access` 项目仍需要 owner 批准，不能靠工具绕过权限。
 - 文件触发的根目录是 Bot 主目录，不是项目目录；需要监听项目文件时仍使用 Gateway 全局规则。
 - 事件触发依赖本地 `POST /api/bot-automations/events`，不会主动连接 Git 或邮件服务。
 - 自动化不支持编辑触发方式；改触发方式需要删除后重建。
 - 运行记录保留在 `bot_automation_runs`，删除自动化会级联删除；当前没有单独的清理或归档策略。
 - 唤醒只尝试 Bot 最近一个空闲会话；所有会话都忙时，消息和自动化事件留在队列，等下一次事件触发。
+- 会话进入 `completed` 后不会被新的 Bot 消息或自动化自动唤醒；沿用现有 `wakeForBot` 只接管 idle / stopped / attention 的规则，需要在原会话继续或新建会话。
 - 消息和自动化都按 Bot 归属；HTTP 层是单 owner 模型，没有请求级 Bot 鉴权，跨 Bot 隔离由查询条件和模块校验保证。
-- 浏览器验收脚本尚未覆盖这个新面板；本轮只做构建、类型检查与模块 / HTTP 回归。
+- 浏览器验收脚本 `scripts/verification/verify-bot-ops.mjs` 覆盖发送、回复、自动化暂停 / 删除和 390px 布局；真实模型自主决定是否调用工具仍由端到端测试的预设动作模拟，未接真实模型。

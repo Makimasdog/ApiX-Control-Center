@@ -2392,6 +2392,14 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
   projectRoot:projectId=>assistantProject(projectId).path,
   execute:async(s,tool,args,signal,userApproved)=>{
     const project=assistantProject(s.project_id);
+    if(tool==='send_bot_message')return botOpsRoute(()=>{
+      if(!s.bot_id)throw new ToolError('BOT_CONTEXT_REQUIRED','当前助手会话没有 Bot 身份，不能发送 Bot 消息','request_owner',{},409);
+      return botMessages.send(s.bot_id,{toBotId:args.to_bot_id,type:args.type,body:args.body,itemId:args.item_id});
+    })();
+    if(tool==='reply_bot_message')return botOpsRoute(()=>{
+      if(!s.bot_id)throw new ToolError('BOT_CONTEXT_REQUIRED','当前助手会话没有 Bot 身份，不能回复 Bot 消息','request_owner',{},409);
+      return botMessages.reply(s.bot_id,String(args.message_id),{body:args.body});
+    })();
     if(tool==='search_knowledge')return knowledgeBase.search(s.project_id,String(args.query),'apix',args.spaceId,Number(args.limit??6),s.id);
     if(tool==='read_knowledge')return knowledgeBase.read(s.project_id,String(args.citation),'apix',s.id);
     if(tool==='read_output')return assistantCommands.readOutput(s.id,args);
@@ -2496,8 +2504,8 @@ function botWakeEvidence(wake){
     const sender=row('SELECT name FROM bots WHERE id=?',saved.from_bot_id);
     const label={question:'提问',handoff:'工作交接',reply:'回复'}[saved.type]??saved.type;
     const instruction=saved.type==='reply'
-      ?(payload.noAutoReply===true?'这是对方的回复。除非出现新的工作项或新的问题，不要再次回复。':'这是对方的回复，并带有新的工作项或问题。请按需继续处理。')
-      :'请阅读消息，必要时通过 POST /api/bot-messages/<消息 id>/reply 回复；每条消息只回复一次。';
+      ?(payload.noAutoReply===true?'这是对方的回复。除非出现新的工作项或新的问题，不要再次回复；reply 消息不能再回复。':'这是对方的回复，并带有新的工作项或问题。请按需继续处理；如需继续讨论，请新建 send_bot_message。')
+      :`请阅读消息；如需要回复，调用 reply_bot_message，message_id 为 ${saved.id}。每条消息只回复一次。`;
     return {kind:'bot_message',content:`Bot「${sender?.name??saved.from_bot_id}」发来一条${label}（消息 ${saved.id}，会话 ${saved.chat_id}）。\n${instruction}\n\n正文：\n${saved.body}`.slice(0,8000)};
   }
   return {};

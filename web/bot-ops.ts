@@ -186,14 +186,16 @@ export function mountBotOps(
       ? ''
       : html`<button type="button" class="outline-button" data-action="toggle" data-id="${automation.id}" data-status="${automation.status === 'active' ? 'paused' : 'active'}">${automation.status === 'active' ? '暂停' : '恢复'}</button>`;
     const remove = html`<button type="button" class="text-action" data-action="remove" data-id="${automation.id}">删除</button>`;
+    const failure = automation.last_error ? html`<p class="bot-ops-error" role="alert">${automation.last_error}</p>` : '';
+    // 嵌套片段必须用字符串拼接，不能作为插值交给 html``，否则会被转义成文本。
     return html`<article class="bot-ops-automation" data-automation="${automation.id}">
       <header><h3>${automation.name}</h3><span class="bot-ops-badge">${automationStatusLabels[automation.status] ?? automation.status}</span></header>
       <p>${triggerSummary(automation)}</p>
-      <p class="bot-ops-meta">下次：${automation.next_at ? clockText(automation.next_at) : '—'} · 上次：${clockText(automation.last_run_at)}</p>
-      ${automation.last_error ? html`<p class="bot-ops-error" role="alert">${automation.last_error}</p>` : ''}
-      <p class="bot-ops-prompt">${automation.prompt}</p>
-      <div class="bot-ops-actions">${toggle}${remove}</div>
-      <details class="bot-ops-run-details"><summary>最近运行记录</summary>${runsList}</details>
+      <p class="bot-ops-meta">下次：${automation.next_at ? clockText(automation.next_at) : '—'} · 上次：${clockText(automation.last_run_at)}</p>` +
+      failure +
+      html`<p class="bot-ops-prompt">${automation.prompt}</p>
+      <div class="bot-ops-actions">` + toggle + remove + html`</div>
+      <details class="bot-ops-run-details"><summary>最近运行记录</summary>` + runsList + html`</details>
     </article>`;
   }
 

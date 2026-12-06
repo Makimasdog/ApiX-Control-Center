@@ -5,7 +5,7 @@
 | 目录 | 职责与主要入口 |
 | --- | --- |
 | `assistant/` | 主 Agent 循环、工具、上下文、推理桥、编码与交付证据；`assistant-loop.ts` |
-| `bots/` | Bot 身份、UUID 主目录、模板与注册表；工作项状态机与 worker 启动（`item-store.ts`、`worker-start.ts`）；跨 Bot 消息与 per-bot 自动化（`bot-messaging.ts`、`bot-automations.ts`） |
+| `bots/` | Bot 身份、UUID 主目录、模板与注册表；工作项状态机与 worker 启动（`item-store.ts`、`worker-start.ts`）；跨 Bot 消息与 per-bot 自动化（`bot-messaging.ts`、`bot-automations.ts`），主循环工具入口在 `assistant/tool-registry.ts` |
 | `models/` | 供应商、模型协议、每对话模型、本地模型与咨询；`model-backend.ts` |
 | `execution/` | 受管命令、日志、能力、暂停/恢复与 Windows Job 辅助文件；`command-lifecycle.ts` |
 | `agents/` | 员工设置、CLI 适配、上下文、事件与可观测信息；`runtime-adapters.ts` |

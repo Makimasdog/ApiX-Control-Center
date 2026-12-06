@@ -23,6 +23,7 @@ function fresh() {
   const assertBot = id => {
     const bot = store.row('SELECT * FROM bots WHERE id=?', id);
     if (!bot) throw new BotItemError('BOT_NOT_FOUND', 'Bot 不存在', 404);
+    if (bot.status !== 'active') throw new BotItemError('BOT_ARCHIVED', 'Bot 已归档', 409);
     return bot;
   };
   const wakes = createBotWakeQueue(store);
@@ -136,6 +137,19 @@ test('参数边界：不能发给自己，reply 只能由 reply 接口产生', (
   assert.throws(() => messages.send('bot-a', {toBotId: 'bot-b', type: 'reply', body: '伪造回复'}), /消息类型/);
   assert.throws(() => messages.send('bot-a', {toBotId: 'bot-b', type: 'question', body: ''}), /消息内容/);
   assert.throws(() => messages.list('bot-a', {box: 'other'}), /消息视图/);
+});
+
+test('只能发给存在且 active 的 Bot', () => {
+  const {store, messages} = fresh();
+  store.db.prepare("UPDATE bots SET status='archived' WHERE id='bot-b'").run();
+  assert.throws(
+    () => messages.send('bot-a', {toBotId: 'bot-b', type: 'question', body: '发给归档 Bot'}),
+    error => error.code === 'BOT_ARCHIVED' && error.status === 409,
+  );
+  assert.throws(
+    () => messages.send('bot-a', {toBotId: 'missing', type: 'question', body: '发给不存在的 Bot'}),
+    error => error.code === 'BOT_NOT_FOUND' && error.status === 404,
+  );
 });
 
 test('HTTP 路由：消息收发、回复、自动化暂停删除与事件投递', {timeout: 120000}, async () => {
