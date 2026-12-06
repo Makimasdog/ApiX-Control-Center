@@ -55,6 +55,23 @@ pre.delivery-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 
 .personal-memory-dialog label:has(input:not([type=checkbox]),textarea,select){display:grid}
 .personal-memory-dialog input:not([type=checkbox]),.personal-memory-dialog textarea,.personal-memory-dialog select{width:100%;min-width:0;margin:0}
 .personal-memory-dialog [data-memory-status]{margin-top:12px}
+#assistant-bot{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bot-dialog>form[method=dialog]{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px}
+.bot-dialog h2,.bot-dialog p,.bot-dialog h3{margin:0}
+.bot-dialog .bot-dialog-intro{flex-basis:100%;color:var(--text-secondary);line-height:1.7}
+.bot-dialog .bot-current{color:var(--text-secondary);margin-top:12px}
+.bot-list{display:grid;gap:8px;max-height:34vh;overflow:auto;margin:10px 0 18px}
+.bot-option{display:grid;gap:3px;width:100%;min-height:44px;text-align:left;padding:10px 14px;border:1px solid var(--border);border-radius:var(--r-control);background:var(--surface);color:var(--text-primary);font:inherit;cursor:pointer}
+.bot-option strong{font-size:14px}
+.bot-option small{color:var(--text-secondary);font-size:11px;overflow-wrap:anywhere}
+.bot-option:hover{background:var(--surface-hover)}
+.bot-option.is-current{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
+.bot-empty{color:var(--text-secondary)}
+.bot-dialog label{padding:0;border:0;display:grid;gap:4px;min-width:0;margin:8px 0}
+.bot-dialog .stacked-form{display:grid;gap:10px;margin-top:16px}
+.bot-dialog input,.bot-dialog select{width:100%;min-width:0;margin:0}
+.bot-dialog #bot-status{margin-top:12px;color:var(--text-secondary);min-height:1.4em}
+@media(max-width:600px){#assistant-bot{max-width:110px}}
 .personal-gateway-dialog .gateway-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
 .personal-gateway-dialog h2,.personal-gateway-dialog h3{margin:0}
 .personal-gateway-dialog section,.personal-gateway-dialog [data-gateway-form]{margin:12px 0}

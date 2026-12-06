@@ -7,6 +7,7 @@ export function mountPersonalMemory(
   root: HTMLElement,
   api: <T>(path: string, body?: unknown) => Promise<T>,
   sessionId: () => string | undefined,
+  botId: () => string | undefined = () => undefined,
 ) {
   const dialog = document.createElement('dialog');
   dialog.className = 'assistant-dialog personal-memory-dialog';
@@ -56,6 +57,11 @@ export function mountPersonalMemory(
   let items: PersonalMemory[] = [];
   let selected: PersonalMemory | undefined;
   let busy = false;
+  // 没选对话时按当前 Bot 记忆，切到新对话前也能继续整理这份记忆。
+  const withBot = (path: string) => {
+    const id = botId();
+    return id ? path + (path.includes('?') ? '&' : '?') + 'botId=' + encodeURIComponent(id) : path;
+  };
 
   function showSelection() {
     selected = items.find(item => item.id === list.value);
@@ -103,7 +109,7 @@ export function mountPersonalMemory(
   }
 
   async function showAll(message?: string, id?: string) {
-    display(await api<PersonalMemory[]>(base), id);
+    display(await api<PersonalMemory[]>(withBot(base)), id);
     status.textContent = message ?? (items.length ? '共 ' + items.length + ' 条记忆' : '暂无个人记忆');
   }
 
@@ -132,12 +138,12 @@ export function mountPersonalMemory(
   search.addEventListener('submit', event => {
     event.preventDefault();
     const query = new FormData(search).get('query');
-    void run(() => showRecall(api(base + '/recall', {query})));
+    void run(() => showRecall(api(base + '/recall', {query, botId: botId()})));
   });
   edit.addEventListener('submit', event => {
     event.preventDefault();
     const path = base + '/' + tier.value + (selected ? '/' + selected.id : '');
-    const input = {title: title.value, content: content.value, recall: recall.checked,
+    const input = {title: title.value, content: content.value, recall: recall.checked, botId: botId(),
       expiresAt: expiresAt.value ? new Date(expiresAt.value).toISOString() : null, version: selected?.version};
     void run(async () => {
       const saved = await api<PersonalMemory>(path, input);
@@ -148,7 +154,7 @@ export function mountPersonalMemory(
     const item = selected;
     if (!item || !window.confirm('删除这条个人记忆？')) return;
     void run(async () => {
-      await api(base + '/' + item.tier + '/' + item.id + '/delete', {version: item.version});
+      await api(base + '/' + item.tier + '/' + item.id + '/delete', {version: item.version, botId: botId()});
       await showAll('记忆已删除');
     });
   });
