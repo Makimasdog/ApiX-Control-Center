@@ -789,5 +789,21 @@ export function createAssistantLoop(deps:Dependencies){
     }catch(error){db.exec('ROLLBACK TO assistant_bot;RELEASE assistant_bot');throw error;}
     return (await details(id));
   }
-  return {setOptimization,setBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
+  /**
+   * wakeForBot - 工作项评论/回答触发的 Bot 主循环唤醒
+   *
+   * 只在 Bot 最近一条会话空闲或已停止时接管；执行中、等待用户决定或已有 pending 请求时不抢占。
+   * 返回是否真正唤醒，调用方据此决定是否消费唤醒队列。
+   */
+  function wakeForBot(botId:string,evidence:{itemId?:string|null;reason?:string;payload?:Record<string,unknown>}={}){
+    const session=row<AssistantSession>(`SELECT * FROM assistant_sessions WHERE bot_id=? AND archived_at IS NULL AND deleted_at IS NULL
+      AND status IN ('idle','stopped','attention') AND pending IS NULL
+      ORDER BY updated_at DESC,rowid DESC LIMIT 1`,botId);
+    if(!session||busy.has(session.id))return {woken:false};
+    event(session.id,'system','bot_item_wake',{itemId:evidence.itemId??null,reason:evidence.reason??'comment',payload:evidence.payload??{},content:'Bot 工作项有新动态，请查看后决定是否继续或向 owner 汇报。'});
+    db.prepare("UPDATE assistant_sessions SET status='running',steps=0,version=version+1,started_at=?,updated_at=? WHERE id=? AND status=?").run(now(),now(),session.id,session.status);
+    kick(session.id);
+    return {woken:true,sessionId:session.id};
+  }
+  return {setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
 }

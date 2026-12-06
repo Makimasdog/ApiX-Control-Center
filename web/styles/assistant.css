@@ -112,3 +112,33 @@ pre.delivery-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 
 /* 输入框上方的当前项目：头部展示的是对话标题，不能代替项目归属。 */
 .assistant-compose-project{display:flex;gap:6px;align-items:center;margin:0 0 8px;font-size:11px;color:var(--text-secondary)}
 .assistant-compose-project strong{font-weight:600;color:var(--text-primary)}
+
+/* Bot 工作项面板：按钮保持 44px 点击目标，状态同时用文字和边框表达。 */
+#assistant-items{min-height:44px}
+.bot-items-dialog{width:min(780px,94vw);max-height:86vh;overflow:auto}
+.bot-items-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bot-items-bot{margin:0 0 8px;color:var(--text-secondary);font-size:12px}
+.bot-items-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.bot-items-tabs button{min-height:44px;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-control);background:var(--surface);color:var(--text-primary);font:inherit;cursor:pointer}
+.bot-items-tabs button small{margin-left:6px;color:var(--text-secondary)}
+.bot-items-tabs button.is-current{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
+.bot-items-status{min-height:20px;margin:4px 0;color:var(--text-secondary);font-size:12px}
+.bot-items-list{display:grid;gap:10px;margin:8px 0 16px}
+.bot-items-empty{margin:8px 0;color:var(--text-secondary)}
+.bot-item{border:1px solid var(--border);border-radius:var(--r-control);padding:12px;background:var(--surface);display:grid;gap:8px}
+.bot-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.bot-item-head h3{margin:0;font-size:15px;overflow-wrap:anywhere}
+.bot-item p{margin:0;font-size:13px;overflow-wrap:anywhere}
+.bot-item-done{color:var(--text-secondary)}
+.bot-item-links{color:var(--text-secondary);font-size:11px;overflow-wrap:anywhere}
+.bot-item-status{flex:none;padding:4px 8px;border:1px solid var(--border);border-radius:999px;font-size:11px;color:var(--text-primary);background:var(--surface-hover)}
+.bot-item-status[data-status="needs-you"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.bot-item-status[data-status="waiting"]{border-style:dashed}
+.bot-item-status[data-status="done"]{border-color:var(--border-strong,var(--border))}
+.bot-item-actions{display:flex;flex-wrap:wrap;gap:6px}
+.bot-item-actions button,.bot-item-ask button,.bot-item-comment button{min-height:44px}
+.bot-item-ask{display:grid;gap:6px;padding:8px;border:1px dashed var(--accent);border-radius:var(--r-control)}
+.bot-item-options{display:flex;flex-wrap:wrap;gap:6px}
+.bot-item-comments{margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary);display:grid;gap:4px}
+.bot-item-comment summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--text-secondary);font-size:12px}
+.bot-item-comment textarea,.bot-item-ask input{width:100%}

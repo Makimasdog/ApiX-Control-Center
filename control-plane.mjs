@@ -81,7 +81,7 @@ import { normalizeWorkerEvent } from "./dist/src/agents/worker-events.js";
 import { createAgentMailbox } from "./dist/src/messaging/agent-mailbox.js";
 import { createEmployeeInsights } from "./dist/src/agents/employee-insights.js";
 import { workerPrompt } from "./dist/src/agents/worker-context.js";
-import {createScheduling,overlaps} from './dist/src/coordination/scheduling.js';
+import {createScheduling,overlaps,taskProfile} from './dist/src/coordination/scheduling.js';
 import {applyAllModuleSchemas} from './dist/src/infrastructure/schema.js';
 import { consultClaude } from './src/models/consultation.mjs';
 import {projectReadiness} from './src/projects/readiness.mjs';
@@ -93,6 +93,10 @@ import {createAssistantLoop} from './dist/src/assistant/assistant-loop.js';
 import {createPersonalMemory} from './dist/src/assistant-core/personal-memory.js';
 import {createBotRegistry} from './dist/src/bots/bot-registry.js';
 import {botTemplates} from './dist/src/bots/bot-home.js';
+import {createBotItems,BotItemError} from './dist/src/bots/item-store.js';
+import {createBotWorkerStart} from './dist/src/bots/worker-start.js';
+import {createBotWakeQueue} from './dist/src/messaging/agent-mailbox.js';
+import {recordWorkerItemOutcome} from './dist/src/coordination/workflow.js';
 import {createAgentSkills} from './dist/src/assistant-core/skills/registry.js';
 import {createAssistantGateway} from './dist/src/assistant-core/gateway.js';
 import {createChannelRelay} from './dist/src/assistant-core/channels/channel-relay.js';
@@ -525,6 +529,20 @@ const store = { db, row, rows, now };
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
 const botRegistry=createBotRegistry(store,{dataDir});
 botRegistry.ensureDefault();
+// 工作项评论/回答先进入唤醒队列；主循环忙时也不丢事件。
+let assistantWake=()=>false;
+const botWakeQueue=createBotWakeQueue(store,{onWake:wake=>{
+  changeBus.emit({kind:'bot-item-wake',botId:wake.bot_id,itemId:wake.item_id,reason:wake.reason});
+  setTimeout(()=>{try{if(assistantWake(wake.bot_id,wake))botWakeQueue.drain(wake.bot_id);}catch{/* 唤醒失败时保留队列，下一次评论会再触发 */}},0).unref();
+}});
+// 工作项只对存在的 active Bot 开放；注册表的普通错误在这里换成带状态码的 BotItemError。
+function assertActiveBot(id){
+  let saved;
+  try{saved=botRegistry.get(id);}catch{throw new BotItemError('BOT_NOT_FOUND','Bot 不存在',404);}
+  if(saved.status!=='active')throw new BotItemError('BOT_ARCHIVED','Bot 已归档，不能读写工作项',409);
+  return saved;
+}
+const botItems=createBotItems({store,assertBot:assertActiveBot,wake:input=>botWakeQueue.enqueue(input)});
 const tokenUsage=createTokenUsage(store);
 const projectMemory=createProjectMemory(store);
 const employeeInsights = createEmployeeInsights(store);
@@ -588,6 +606,23 @@ const scheduling=createScheduling(store,{
   denied:(projectId,employeeId,drafting=false)=>isSubagent(employeeId) ? permissions.get(projectId).mode==='read_only' : drafting ? permissions.get(projectId,employeeId).mode==='read_only' : permissions.decision(projectId,employeeId)==='deny',waiting:task=>executionControl.admission(task),supportsModel:(runtime,id)=>runtimeAdapters.supportsModel(runtime)||agentProviders.supports(id)
 });
 const agentProviders=createAgentProviders({...store,dataDir,credentials,profile:scheduling.profile,saveProfile:scheduling.saveProfile,managerSettings:()=>coordinator.getSettings(),saveManager:input=>coordinator.saveSettings(input),lastInference:tokenUsage.lastSuccess});
+/**
+ * Bot 工作项启动 worker：只编排工作项与任务创建，执行仍交给既有队列和运行控制器。
+ * 选择员工走现有调度候选（权限、额度、能力都在 candidates 里判定）。
+ */
+const botWorker=createBotWorkerStart({
+  items:botItems,
+  assertBot:assertActiveBot,
+  pickEmployee:(projectId,employeeId)=>{
+    const spec=taskProfile({kind:'implementation'});
+    const candidates=scheduling.candidates(projectId,spec,employeeId??null);
+    const chosen=employeeId?candidates.find(item=>item.employeeId===employeeId&&item.eligible):candidates.find(item=>item.eligible&&!item.waiting);
+    return chosen?row('SELECT id,name,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',chosen.employeeId)??null:null;
+  },
+  createTask:input=>createBotItemTask(input),
+  start:taskId=>{pumpTasks();setTimeout(()=>syncBotItemTask(taskId),1000).unref();},
+  activeTask:taskId=>!!row("SELECT id FROM tasks WHERE id=? AND status IN ('awaiting_approval','queued','running','stopping','unknown')",taskId),
+});
 const autonomy=createAutonomy({...store,fault:taskFault,permissions,scheduling,
   employees:()=>rows('SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL'),
   workflow:projectId=>coordinator.workflowSettings(projectId),
@@ -746,6 +781,8 @@ function finalizeRun(runId, status, source, exitCode = null, evidence = null, op
           decisionGates.noteFailure({taskId, projectId: task.project_id, source: `run:${from}`, error: row('SELECT result FROM tasks WHERE id=?', taskId)?.result ?? '运行失败'});
         } else if (['completed', 'accepted'].includes(next)) decisionGates.clearFailures(taskId);
       } catch { process.stderr.write('决策门失败计数更新失败，其余收尾继续。\n'); }
+      // 工作项回写：终态只写一条评论，重复收尾由 dedupe 键挡住。
+      try { syncBotItemTask(taskId); } catch { process.stderr.write('Bot 工作项回写失败，任务收尾继续。\n'); }
     },
     afterCommit: taskId => { scheduleDependents(taskId); pumpTasks(); },
   });
@@ -1006,6 +1043,7 @@ async function launch(task) {
     } catch (error) { event(runId, "apix", "message_dispatch_failed", { error: error.message }); }
   }
   db.prepare("UPDATE runs SET status='running',status_source='process',pid=? WHERE id=?").run(handle.pid, runId);
+  try{botItems.attachRun(task.id,runId);}catch(error){event(runId,'apix','bot_item_link_failed',{message:error.message});}
   event(runId, "apix", "run_started", { pid: handle.pid, runtime: task.runtime, cwd, gitRepoCheckSkipped: skipGitRepoCheck, executionArgs:args });
   if(providerConfig.provider)event(runId,'apix','provider.selected',{id:providerConfig.provider.id,version:providerConfig.provider.version,name:providerConfig.provider.name,baseUrl:providerConfig.provider.baseUrl,model:providerConfig.provider.model,apiType:providerConfig.provider.apiType,authHeader:providerConfig.provider.authHeader});
   appendMessageEvent(task.project_id, null, "agent.status", task.employee_id ?? "system", { taskId: task.id, runId, status: "running", runtime: task.runtime });
@@ -1396,6 +1434,53 @@ function createTask(input, withinTransaction, approvalAction = 'start-agent-in-p
 }
 /** 对外暴露的入口只接受请求体；同事务回调仅限内部调用者（如 ACP 续跑），不读 HTTP body。 */
 export function createTaskFromRequest(input) { return createTask(input); }
+
+/**
+ * createBotItemTask - 工作项触发的任务
+ *
+ * 复用 plans/tasks/approvals 与调度绑定：计划模式记为 bot-item，任务进既有队列，
+ * owner 的显式启动视为已批准；worktree 仍由 workspaceFor 按 plan_id 创建。
+ */
+function createBotItemTask({projectId,employeeId,prompt,title,botId,itemId}){
+  const project=row('SELECT id,path FROM projects WHERE id=?',projectId);
+  const employee=row('SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);
+  if(!project)throw new BotItemError('INVALID_ARGUMENTS','项目不存在',400);
+  if(!employee)throw new BotItemError('ITEM_NO_WORKER','员工不存在或已停用',409);
+  if(!runBackendAvailable(employee.runtime,employee.id))throw new BotItemError('ITEM_NO_WORKER','员工运行时不可用',409);
+  const planId=randomUUID(),taskId=randomUUID(),approvalId=randomUUID();
+  db.exec('BEGIN');
+  try{
+    db.prepare('INSERT INTO plans(id,project_id,goal,status,created_at,updated_at,mode) VALUES (?,?,?,?,?,?,?)').run(planId,project.id,`工作项：${String(title).slice(0,120)}`,'planned',now(),now(),'bot-item');
+    db.prepare('INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,plan_id,kind) VALUES (?,?,?,?,?,?,?,?,?,?)').run(taskId,project.id,employee.runtime,prompt,'queued',now(),now(),employee.id,planId,'work');
+    db.prepare('INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?,?)').run(approvalId,taskId,'start-agent-in-project','approved',now(),now(),project.path,createHash('sha256').update(prompt).digest('hex'));
+    scheduling.bind(taskId,taskProfile({kind:'implementation'}),{strategy:'bot-item',selectedEmployeeId:employee.id,candidates:[],botId,itemId},project.id);
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  coordinator.recordTask(taskId,'task.status_changed',{status:'queued',reason:'bot-item'});
+  return {taskId};
+}
+
+/** 工作项任务的直接执行校验：计划模式与 item 关联都在服务端核对，不信任客户端。 */
+function assertBotItemExecution(task){
+  if(!task?.plan_id)return false;
+  if(row('SELECT mode FROM plans WHERE id=?',task.plan_id)?.mode!=='bot-item')return false;
+  const link=row("SELECT item_id FROM bot_item_links WHERE kind='task' AND ref=?",task.id);
+  if(!link)return false;
+  const item=row('SELECT bot_id,status FROM bot_items WHERE id=?',link.item_id);
+  if(!item)throw new Error('工作项不存在，不能执行任务');
+  if(['done','canceled'].includes(item.status))throw new Error('工作项已结束，不能执行任务');
+  if(row('SELECT status FROM bots WHERE id=?',item.bot_id)?.status!=='active')throw new Error('Bot 已归档，不能执行任务');
+  return true;
+}
+
+/** 从任务当前状态同步工作项；用于启动失败等没有经过 finishRuntime 的路径。 */
+function syncBotItemTask(taskId){
+  const task=row('SELECT id,status,result FROM tasks WHERE id=?',taskId);
+  if(!task)return;
+  const run=row('SELECT id FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1',taskId);
+  try{recordWorkerItemOutcome(botItems,{taskId,runId:run?.id??null,status:task.status,result:task.result});}
+  catch(error){process.stderr.write(`Bot 工作项同步失败：${error instanceof Error?error.message:String(error)}\n`);}
+}
 
 export function createAgentSessionTurn({projectId, conversationId, agentId, prompt}) {
   if (typeof projectId !== 'string' || !row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('请选择项目');
@@ -2067,7 +2152,7 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   consult:async(employeeId,prompt)=>{const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');const command=commandFor(e.runtime);if(!command)throw new Error('规划员工运行时不可用');const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});const model=scheduling.profile(employeeId).model;try{return await (e.runtime==='claude'?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys())):askPiEmployee(prompt,{cwd,model,employeeId}));}catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}},
   scopedEmployee,
   employees: availableAgentConnections,
-  assertDirectExecution: task => assertAgentSessionExecution(task) || assertAcpDirectExecution(task) });
+  assertDirectExecution: task => assertAgentSessionExecution(task) || assertAcpDirectExecution(task) || assertBotItemExecution(task) });
 // 受控委托（A2）：子任务只复用已确认执行合同；onCreated 把子会话同步到员工对话模型。
 const delegations=createDelegations({
   store,
@@ -2380,6 +2465,8 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
     const state=child.autonomy?.state;const status=['running','ready'].includes(state)?'running':state==='attention'?'attention':state==='completed'?'completed':child.derivedStatus;return {status,complete:status==='completed'&&child.tasks.length>0&&child.tasks.every(t=>t.status==='accepted'),details:{id:child.id,status,tasks:child.tasks.map(t=>({id:t.id,status:t.status,employee_id:t.employee_id,delivery_commit:t.delivery_commit,failure:['failed','blocked','unknown','needs_revision'].includes(t.status)?String(redact(t.result??'',false)).slice(-2000):null,recovery:t.recovery})),reports:childReports(child.plan_id),autonomy:child.autonomy?{state:child.autonomy.state,reason:child.autonomy.reason,contractDigest:child.autonomy.architecture?.digest,checks:child.autonomy.checks.map(c=>({id:c.id,status:c.status,fingerprint:c.fingerprint})),repairs:child.autonomy.repairs.map(r=>({id:r.id,status:r.status,attempt:r.attempt}))}:null,autonomyRecoveryFingerprint:child.autonomyRecoveryFingerprint??null}};},
   stopChild:id=>{const child=coordinator.sessionDetails(id);if(child.busy&&!child.tasks.length||child.derivedStatus==='completed')return;coordinator.stopSession(id,{revision:child.revision});}
 });
+// 工作项评论/回答通过唤醒队列进入 Bot 主循环；忙时保留队列等下一次触发。
+assistantWake=(botId,wake)=>assistant.wakeForBot(botId,{itemId:wake.item_id,reason:wake.reason,payload:wake.payload}).woken;
 export const personalMemory=createPersonalMemory(store,join(dataDir,'personal-memory'),{defaultBotId:botRegistry.defaultBotId()});
 export const assistantGateway=createAssistantGateway(store,id=>assistantProject(id).path);
 export const assistantChannels=createChannelRelay(store,assistant);
@@ -2405,6 +2492,21 @@ export const listBots=()=>({bots:botRegistry.list(),templates:botTemplates.filte
 export const createBot=input=>botRegistry.create(input);
 export const updateBot=(id,input)=>botRegistry.update(id,input);
 export const deleteBot=id=>botRegistry.remove(id);
+// ===== Bot 工作项 =====
+// 状态、评论与关联都只经 item-store；HTTP 层不直接写 bot_items。
+function botItemRecord(id){const saved=row('SELECT * FROM bot_items WHERE id=?',String(id));if(!saved)throw new ToolError('ITEM_NOT_FOUND','工作项不存在','correct_input',{},404);return saved;}
+function botItemRoute(fn){return (...args)=>{try{return fn(...args);}catch(error){if(error instanceof BotItemError)throw new ToolError(error.code,error.message,'correct_input',error.details,error.status);throw error;}};}
+function botIdOf(value){return typeof value==='string'&&value.trim()?value.trim():botRegistry.defaultBotId();}
+export const listBotItems=(query={})=>botItemRoute(()=>{const botId=botIdOf(query.botId);return {botId,items:botItems.list(botId,{status:query.status||undefined})};})();
+export const botItemDetails=id=>botItemRoute(()=>{const saved=botItemRecord(id);return botItems.get(saved.bot_id,saved.id);})();
+export const createBotItem=input=>botItemRoute(()=>botItems.create(botIdOf(input.botId),input))();
+export const updateBotItem=(id,input)=>botItemRoute(()=>{const saved=botItemRecord(id);return botItems.update(saved.bot_id,saved.id,input);})();
+export const transitionBotItem=(id,input)=>botItemRoute(()=>{const saved=botItemRecord(id);return botItems.transition(saved.bot_id,saved.id,input);})();
+export const commentBotItem=(id,input)=>botItemRoute(()=>{const saved=botItemRecord(id);const result=botItems.comment(saved.bot_id,saved.id,input);return {item:botItems.get(saved.bot_id,saved.id),comment:result.comment,duplicate:result.duplicate};})();
+export const askBotItem=(id,input)=>botItemRoute(()=>{const saved=botItemRecord(id);return botItems.ask(saved.bot_id,saved.id,input);})();
+export const answerBotItem=(id,askId,input)=>botItemRoute(()=>{const saved=botItemRecord(id);return botItems.answer(saved.bot_id,saved.id,String(askId),input);})();
+export const startBotItemWorker=(botId,input)=>botItemRoute(()=>botWorker.startWorker(String(botId),String(input.itemId??''),input))();
+export const botItemWorkers=botId=>botItemRoute(()=>{const id=botIdOf(botId);return {botId:id,workers:botWorker.workers(id)};})();
 export const assistantOptimization=assistant.setOptimization;
 export const assistantCompact=assistant.compact;
 export const assistantEvents=assistant.eventPage;
