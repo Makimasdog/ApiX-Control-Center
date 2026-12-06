@@ -52,7 +52,7 @@ import {createMessageMedia} from '../assistant-core/channels/message-media.js';
 import {ensureModuleSchema} from '../infrastructure/schema.js';
 
 /** 助手会话数据结构 — 对应 assistant_sessions 表的一行 */
-export interface AssistantSession {id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;compacted_through:number;pending:string|null;child_session_id:string|null;needs_verification:number;verification:string|null;started_at:string;updated_at:string;task_id?:string|null;message_channel?:ExternalChannel|null}
+export interface AssistantSession {id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;compacted_through:number;pending:string|null;child_session_id:string|null;needs_verification:number;verification:string|null;started_at:string;updated_at:string;task_id?:string|null;message_channel?:ExternalChannel|null;bot_id?:string|null}
 /** 事件记录 — 对应 assistant_events 表的一行，记录会话中的所有交互 */
 interface Event {id:number;role:string;kind:string;body:string}
 /** 依赖注入接口 — 定义主循环所需的外部能力，便于测试替换和模块解耦 */
@@ -61,6 +61,10 @@ interface Dependencies extends Store,ToolDispatchHost {
   progress?:ReturnType<typeof createToolProgress>;
   knowledge?:ReturnType<typeof createKnowledgeBase>;
   defaultProject?():string;
+  defaultBot?():string|null;
+  assertBot?(id:string):string;
+  botInfo?(id:string|null):unknown;
+  botContext?(session:AssistantSession):unknown;
   onCreated?(id:string):void;
   reuseAgentSetup?(projectId:string,args:Record<string,unknown>):unknown;
   autoDeliveryVersion?(projectId:string,contract:VerificationContract|null):string|null;
@@ -237,7 +241,7 @@ export function createAssistantLoop(deps:Dependencies){
     const wasBusy=busy.has(id);let s=get(id),verification=await verificationState(s),review=await deliveries.state(s,verification);const fresh=get(id),changed=fresh.version!==s.version||wasBusy!==busy.has(id);
     if(changed&&!attempt)continue;
     if(changed){s=fresh;verification={verificationStatus:s.needs_verification?'not_run':'not_required',contract:contract(s),checks:[]};review={...review,task:deliveries.current(id),latestDelivery:null,baselineReady:false};}
-    return {...s,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    return {...s,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
@@ -265,12 +269,15 @@ export function createAssistantLoop(deps:Dependencies){
       projectId:s.project_id,sessionId:s.id,interactionId:item.id,kind:item.kind,employee:item.employee,
     })));
   }
-  function list(projectId:string,attention=false){
-    if(!attention)return rows<AssistantSession>('SELECT id,title,status,version,updated_at FROM assistant_sessions WHERE project_id=? AND archived_at IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100',projectId);
-    const sessions=rows<Pick<AssistantSession,'id'|'title'|'status'|'project_id'|'child_session_id'> & {pendingKind:string|null}>(`
-      SELECT id,title,status,project_id,child_session_id,json_extract(pending,'$.kind') AS pendingKind
-      FROM assistant_sessions WHERE project_id=? AND archived_at IS NULL AND deleted_at IS NULL
-      ORDER BY updated_at DESC,rowid DESC`,projectId);
+  function list(projectId:string,attention=false,botId?:string|null){
+    const scoped=botId!==undefined&&botId!==null;
+    if(!attention)return scoped
+      ? rows<AssistantSession>('SELECT id,title,status,version,updated_at,bot_id FROM assistant_sessions WHERE project_id=? AND bot_id=? AND archived_at IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100',projectId,botId)
+      : rows<AssistantSession>('SELECT id,title,status,version,updated_at,bot_id FROM assistant_sessions WHERE project_id=? AND archived_at IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100',projectId);
+    const sessions=rows<Pick<AssistantSession,'id'|'title'|'status'|'project_id'|'child_session_id'|'bot_id'> & {pendingKind:string|null}>(`
+      SELECT id,title,status,project_id,child_session_id,bot_id,json_extract(pending,'$.kind') AS pendingKind
+      FROM assistant_sessions WHERE project_id=? ${scoped?'AND bot_id=?':''} AND archived_at IS NULL AND deleted_at IS NULL
+      ORDER BY updated_at DESC,rowid DESC`,...(scoped?[projectId,botId]:[projectId]));
     return sessions.flatMap(s=>{
       const action=unsavedSafety.has(s.id)||s.status==='attention'?(modelConfigurationBlocked(s.id)?'model_config':'inspect')
         :s.status==='waiting_user'&&s.pendingKind?(s.pendingKind==='approval'?'approve':'answer')
@@ -296,11 +303,16 @@ export function createAssistantLoop(deps:Dependencies){
   }
   function notes(projectId:string){return memory.list(projectId);}
   function remember(projectId:string,title:unknown,content:unknown,source='agent',kind='project',evidence:number|null=null){return memory.save(projectId,{title,content,kind,evidence},source);}
-  async function create(input:Record<string,unknown>){const projectId=text(input.projectId??deps.defaultProject?.(),100);if(!row('SELECT id FROM projects WHERE id=?',projectId))throw new Error('项目不存在');const id=randomUUID();db.prepare('INSERT INTO assistant_sessions(id,project_id,title,status,started_at,updated_at) VALUES (?,?,?,?,?,?)').run(id,projectId,'新对话','idle',now(),now());deps.onCreated?.(id);return (await details(id));}
+  /** 不传 bot 时落到默认 Bot；测试或旧调用方没有注册表时保留空值。 */
+  function resolveBot(value:unknown){
+    if(value!==undefined&&value!==null&&value!==''){const id=String(value);return deps.assertBot?deps.assertBot(id):id;}
+    return deps.defaultBot?.()??null;
+  }
+  async function create(input:Record<string,unknown>){const projectId=text(input.projectId??deps.defaultProject?.(),100);if(!row('SELECT id FROM projects WHERE id=?',projectId))throw new Error('项目不存在');const id=randomUUID(),botId=resolveBot(input.botId??input.bot_id);db.prepare('INSERT INTO assistant_sessions(id,project_id,title,status,bot_id,started_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(id,projectId,'新对话','idle',botId,now(),now());deps.onCreated?.(id);return (await details(id));}
   function createChannelSession(projectId:string,channel:ExternalChannel){
     const id=randomUUID();
-    db.prepare('INSERT INTO assistant_sessions(id,project_id,title,status,started_at,updated_at,message_channel) VALUES (?,?,?,?,?,?,?)')
-      .run(id,projectId,'新对话','idle',now(),now(),channel);
+    db.prepare('INSERT INTO assistant_sessions(id,project_id,title,status,message_channel,bot_id,started_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run(id,projectId,'新对话','idle',channel,resolveBot(undefined),now(),now());
     deps.onCreated?.(id);
     return id;
   }
@@ -485,7 +497,7 @@ export function createAssistantLoop(deps:Dependencies){
       const latest=row<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",s.id);
       const verification=await verificationState(s),description=await deps.describe(s);
       const recalled=memory.context(s.project_id,latest?String(JSON.parse(latest.body).content):'',s.id,'assistant',undefined,record),memories=recalled.recalled;
-      const value={toolAccess:governance.get(s.project_id),toolLimits:progress.settings(s.project_id),currentTask:deliveries.current(s.id),taskFeedback:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='delivery_changes_requested' ORDER BY id DESC LIMIT 5",s.id).map(e=>JSON.parse(e.body)).filter(e=>e.taskId===deliveries.current(s.id)?.id),capabilities:commandCapabilities(),initialRequest:initial?.body===latest?.body?{sameAsLatest:true}:initial?JSON.parse(initial.body):null,latestUserRequest:latest?JSON.parse(latest.body):null,summary:s.summary,history:stable(s.id)?[]:outputs.history(s.id,trimHistory(history),fold,saving(s.id)),deferredTools:catalog(s).deferred,context:description,recalledMemories:memories,memoryIndex:recalled.index,outputIndex:outputs.index(s.id),policy:deps.policy(s.project_id),needsVerification:!!s.needs_verification,hasVerification:verification.verificationStatus==='verified',verificationState:{...verification,checks:verification.checks.map(c=>c?{...hostResultSummary(c),checkId:c.checkId,checkContractVersion:c.checkContractVersion,projectFingerprint:c.projectFingerprint,...(c.npmValidation?{npmValidation:{status:c.npmValidation.status,source:c.npmValidation.source,runtime:c.npmValidation.runtime,preparation:c.npmValidation.preparation,commands:c.npmValidation.commands,artifacts:c.npmValidation.artifacts.map((a:any)=>({path:a.path,hash:a.hash,items:a.items,bytes:a.bytes,fresh:a.fresh}))}}:{})}:null)},contextBudget:{windowTokens:window,inputTargetTokens:target,estimator:'utf8_bytes_divided_by_3'}};
+      const value={toolAccess:governance.get(s.project_id),toolLimits:progress.settings(s.project_id),currentTask:deliveries.current(s.id),taskFeedback:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='delivery_changes_requested' ORDER BY id DESC LIMIT 5",s.id).map(e=>JSON.parse(e.body)).filter(e=>e.taskId===deliveries.current(s.id)?.id),capabilities:commandCapabilities(),initialRequest:initial?.body===latest?.body?{sameAsLatest:true}:initial?JSON.parse(initial.body):null,latestUserRequest:latest?JSON.parse(latest.body):null,summary:s.summary,history:stable(s.id)?[]:outputs.history(s.id,trimHistory(history),fold,saving(s.id)),deferredTools:catalog(s).deferred,context:description,botContext:deps.botContext?.(s)??null,recalledMemories:memories,memoryIndex:recalled.index,outputIndex:outputs.index(s.id),policy:deps.policy(s.project_id),needsVerification:!!s.needs_verification,hasVerification:verification.verificationStatus==='verified',verificationState:{...verification,checks:verification.checks.map(c=>c?{...hostResultSummary(c),checkId:c.checkId,checkContractVersion:c.checkContractVersion,projectFingerprint:c.projectFingerprint,...(c.npmValidation?{npmValidation:{status:c.npmValidation.status,source:c.npmValidation.source,runtime:c.npmValidation.runtime,preparation:c.npmValidation.preparation,commands:c.npmValidation.commands,artifacts:c.npmValidation.artifacts.map((a:any)=>({path:a.path,hash:a.hash,items:a.items,bytes:a.bytes,fresh:a.fresh}))}}:{})}:null)},contextBudget:{windowTokens:window,inputTargetTokens:target,estimator:'utf8_bytes_divided_by_3'}};
     if(saving(s.id))Object.assign(value,{contextReadPolicy:'history 中已有的 content/text 可直接用于核查，不因事件变旧而重读。contentAlreadyInHistory/duplicateOfEventId 指向本次 history 中已保留正文的事件；仅当所需范围缺失、nextCursor/nextOffset 尚未读完或需要新文件版本时补读，不能把部分页当成完整文件。'});
     const overhead=estimateTokens(instruction)+estimateTokens(catalog(s).tools);
     const projectionInput=stable(s.id)?{session:s,instruction,catalog:stableCatalog(s),discoveries:discoveredCatalog(s),mode:saving(s.id)?'saving':'standard',routeRevision:deps.promptRouteRevision?.(s.id)??null,value,history}:null;
@@ -762,5 +774,20 @@ export function createAssistantLoop(deps:Dependencies){
     }catch(e){db.exec('ROLLBACK TO optimization_settings;RELEASE optimization_settings');throw e;}
     return await details(id);
   }
-  return {setOptimization,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
+  /** 切换会话所属 Bot：只允许空闲会话，避免人格/记忆在推理中途变化。 */
+  async function setBot(id:string,input:Record<string,unknown>){
+    const s=get(id);
+    if(busy.has(id)||['running','waiting_agents','waiting_user'].includes(s.status))throw new Error('执行中不能切换 Bot，请先停止或等待本轮完成');
+    if(input.version!==s.version)throw new Error('会话版本已变化，请刷新后重试');
+    const botId=resolveBot(input.botId??input.bot_id);
+    if(!botId)throw new Error('Bot 不存在');
+    if(botId===s.bot_id)return (await details(id));
+    db.exec('SAVEPOINT assistant_bot');try{
+      db.prepare('UPDATE assistant_sessions SET bot_id=?,version=version+1,updated_at=? WHERE id=? AND version=?').run(botId,now(),id,s.version);
+      event(id,'system','bot_switched',{botId});
+      db.exec('RELEASE assistant_bot');
+    }catch(error){db.exec('ROLLBACK TO assistant_bot;RELEASE assistant_bot');throw error;}
+    return (await details(id));
+  }
+  return {setOptimization,setBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
 }

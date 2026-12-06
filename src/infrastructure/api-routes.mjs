@@ -71,7 +71,9 @@ import { workflowSettings, saveWorkflow, stopCoordinationSession, readiness, ins
 // 自治设置
 import { autonomySettings, saveAutonomySettings, resumeAutonomySession } from '../../control-plane.mjs';
 // 助手会话管理
-import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents, assistantChanges, assistantUndoChanges } from '../../control-plane.mjs';
+import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents, assistantChanges, assistantUndoChanges, assistantSwitchBot } from '../../control-plane.mjs';
+// Bot 身份层
+import { listBots, createBot, updateBot, deleteBot } from '../../control-plane.mjs';
 
 /**
  * requiredProject - 从查询参数中提取必需的 projectId
@@ -134,13 +136,19 @@ export const apiRoutes=[
   post(/^\/api\/projects\/([^/]+)\/agent-skills\/([^/]+)\/enabled$/,({m,body})=>agentSkills.setEnabled(m[1],m[2],body),configLimit),
   post(/^\/api\/projects\/([^/]+)\/agent-skills\/([^/]+)\/remove$/,({m})=>agentSkills.remove(m[1],m[2]),configLimit),
   post(/^\/api\/projects\/([^/]+)\/agent-skills\/([^/]+)\/run$/,({m,body})=>agentSkills.run(m[1],m[2],body),configLimit),
-  get(/^\/api\/personal-memory$/,()=>personalMemory.list()),
-  get(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m})=>personalMemory.get(m[1],m[2])),
+  // ── Bot 身份层 ──
+  // 不传 botId 的旧个人记忆接口继续落到默认 Bot。
+  get(/^\/api\/bots$/,()=>listBots()),
+  post(/^\/api\/bots$/,({body})=>createBot(body),configLimit),
+  post(/^\/api\/bots\/([^/]+)$/,({m,body})=>updateBot(m[1],body),configLimit),
+  post(/^\/api\/bots\/([^/]+)\/delete$/,({m})=>deleteBot(m[1]),configLimit),
+  get(/^\/api\/personal-memory$/,({query})=>personalMemory.list(query.get('botId')??undefined)),
+  get(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,query})=>personalMemory.get(m[1],m[2],query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/sessions\/([^/]+)\/recall$/,({m})=>personalMemory.recallForSession(m[1])),
-  post(/^\/api\/personal-memory\/recall$/,({body})=>personalMemory.recall(body),messageLimit),
-  post(/^\/api\/personal-memory\/(work|long-term)$/,({m,body})=>personalMemory.save(m[1],body),configLimit),
-  post(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,body})=>personalMemory.save(m[1],body,m[2]),configLimit),
-  post(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)\/delete$/,({m,body})=>personalMemory.remove(m[1],m[2],body),configLimit),
+  post(/^\/api\/personal-memory\/recall$/,({body})=>personalMemory.recall(body,body.botId),messageLimit),
+  post(/^\/api\/personal-memory\/(work|long-term)$/,({m,body})=>personalMemory.save(m[1],body,undefined,body.botId),configLimit),
+  post(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,body})=>personalMemory.save(m[1],body,m[2],body.botId),configLimit),
+  post(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)\/delete$/,({m,body})=>personalMemory.remove(m[1],m[2],body,body.botId),configLimit),
   // ===== 总览与事件流 =====
   // raw:true 表示处理器自行写响应头和数据流（SSE/ETag），server.mjs 不再自动序列化
   //
@@ -194,7 +202,7 @@ export const apiRoutes=[
   // 会话级撤销预览（本会话文件工具的改动能否还原）
   get(/^\/api\/assistant\/sessions\/([^/]+)\/changes$/,({m})=>assistantChanges(m[1])),
   // 助手会话列表与会话详情
-  get(/^\/api\/assistant\/sessions$/,({query})=>assistantSessions(query.get('projectId')??'',query.get('view')==='attention')),
+  get(/^\/api\/assistant\/sessions$/,({query})=>assistantSessions(query.get('projectId')??'',query.get('view')==='attention',query.get('botId')??undefined)),
   get(/^\/api\/assistant\/worker-notifications$/,()=>desktopWorkerRequests()),
   get(/^\/api\/assistant\/sessions\/([^/]+)$/,({m})=>assistantSession(m[1])),
   // 就绪检查（员工/项目是否准备好执行任务）
@@ -262,6 +270,8 @@ export const apiRoutes=[
   post(/^\/api\/assistant\/sessions\/([^/]+)\/reply$/,async({m,body})=>assistantReply(m[1],body),messageLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/stop$/,({m})=>assistantStop(m[1])),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/resume$/,({m,body})=>assistantResume(m[1],body)),
+  // 只允许空闲会话切换 Bot；执行中由主循环拒绝。
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/bot$/,({m,body})=>assistantSwitchBot(m[1],body),configLimit),
   // 助手会话：优化/压缩/记忆编辑/记忆设置
   post(/^\/api\/assistant\/sessions\/([^/]+)\/optimization$/,({m,body})=>assistantOptimization(m[1],body),configLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/compact$/,async({m,body})=>assistantCompact(m[1],body),messageLimit),

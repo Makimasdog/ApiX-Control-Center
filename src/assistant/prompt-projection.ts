@@ -3,19 +3,19 @@ import {isAbsolute} from 'node:path';
 import type {Store} from '../coordination/contracts.js';
 import {canonical} from './tool-governance.js';
 import {requestHash,diagnosticHostFields,type PromptDescriptor} from '../models/prompt-diagnostics.js';
-import {createContextOutputs,type ContextEvent} from './assistant-context.js';
+import {createContextOutputs,botPromptBlock,type ContextEvent} from './assistant-context.js';
 
 import {ensureModuleSchema} from '../infrastructure/schema.js';
 
 export type PromptStrategy='legacy'|'stable-prefix-v1';
-export type GenerationReason='explicit_strategy_switch'|'layout_version'|'optimization_mode'|'catalog_contract'|'model_route'|'compaction'|'history_rewind'|'permission_scope_change'|'instructions';
+export type GenerationReason='explicit_strategy_switch'|'layout_version'|'optimization_mode'|'catalog_contract'|'model_route'|'compaction'|'history_rewind'|'permission_scope_change'|'bot_identity'|'instructions';
 interface Session {id:string;version:number;summary:string;compacted_through:number}
 interface Generation {id:string;session_id:string;boundary:string;header:string;checkpoint:string;scan_watermark:number;instruction_hash:string;instruction_version:number;reason:GenerationReason;discoveries:string;integrity:string;manifest:string}
 interface Frame {sequence:number;event_id:number|null;source_hash:string;rendered_text:string;rendered_hash:string}
 export interface ProjectionInput {session:Session;instruction:string;catalog:unknown;discoveries:unknown[];mode:string;routeRevision:number|null;value:Record<string,any>;history:ContextEvent[]}
 const excluded=new Set(['activity','context_budget','optimization_changed','supervision_waiting']);
 // 新事件必须先归类，不能以“未知”名义丢弃权限、失败或用户约束。
-const facts=new Set(['memory_recalled','compacted','message','request','request_answer','intent_confirmed','clarification_prepared','answer','tool_started','tool_result','tool_retry','tool_loop_stopped','operation_reused','knowledge_scope_changed','process_unknown','restart_interrupted','stopped','resumed','error','verification_contract','verification_evidence','completion_rejected','delivery_verified','protocol_repair','model_retry','model_retry_requested','inference_accounting_failure','delegation_result','delegation_blocked','supervision_event','child_stop_error','memory_edited','task_baseline_limited','task_started','review_snapshot','review_snapshot_expired','task_baseline','delivery_record','delivery_summary','delivery_accepted','delivery_changes_requested','file_edit_intent','file_edit_result','file_recovery_checked','command_intent','command_identity','command_finished','command_recovery_checked','command_log_anchor','command_log_expired','npm_validation_started','npm_validation_prepared','npm_validation_step','npm_validation_finished']);
+const facts=new Set(['memory_recalled','compacted','message','request','request_answer','intent_confirmed','clarification_prepared','answer','tool_started','tool_result','tool_retry','tool_loop_stopped','operation_reused','knowledge_scope_changed','process_unknown','restart_interrupted','stopped','resumed','error','verification_contract','verification_evidence','completion_rejected','delivery_verified','protocol_repair','model_retry','model_retry_requested','inference_accounting_failure','delegation_result','delegation_blocked','supervision_event','child_stop_error','memory_edited','bot_switched','task_baseline_limited','task_started','review_snapshot','review_snapshot_expired','task_baseline','delivery_record','delivery_summary','delivery_accepted','delivery_changes_requested','file_edit_intent','file_edit_result','file_recovery_checked','command_intent','command_identity','command_finished','command_recovery_checked','command_log_anchor','command_log_expired','npm_validation_started','npm_validation_prepared','npm_validation_step','npm_validation_finished']);
 const line=(kind:string,value:unknown)=>kind+' '+canonical(value)+'\n';
 const sourceHash=(e:ContextEvent)=>requestHash(canonical(e));
 
@@ -43,13 +43,13 @@ export function createPromptProjection(store:Store,outputs:ReturnType<typeof cre
     for(const e of history)if(!excluded.has(e.kind)&&!facts.has(e.kind))throw new Error('unsupported_event_kind: '+e.kind);
     const configured=settings(s.id),active=configured.generation?row<Generation>('SELECT * FROM assistant_prompt_generations WHERE id=? AND session_id=?',configured.generation,s.id):undefined;
     if(configured.generation&&!active)throw new Error('prompt_generation_missing: 当前代不存在');
-    const header='APIX_AGENT_LOOP_JSON\nAPIX_PROMPT_LAYOUT stable-prefix-v1\n'+input.instruction+'\n项目指令以最新 project_instructions 版本为准，完整替换旧版本；revoked=true 明确撤销旧指令。发现工具以 CHECKPOINT 和新 EVENT 中的完整定义为准，已发现工具以 CURRENT_STATE.availableDiscoveredTools 的当前版本为准，只使用匹配版本的完整定义，缺失时重新 search_tools；执行权限仍由宿主校验决定。\n'+line('STABLE_CONTEXT',{catalog:input.catalog,contextReadPolicy:value.contextReadPolicy??null});
+    const header='APIX_AGENT_LOOP_JSON\nAPIX_PROMPT_LAYOUT stable-prefix-v1\n'+botPromptBlock(value.botContext)+input.instruction+'\n项目指令以最新 project_instructions 版本为准，完整替换旧版本；revoked=true 明确撤销旧指令。发现工具以 CHECKPOINT 和新 EVENT 中的完整定义为准，已发现工具以 CURRENT_STATE.availableDiscoveredTools 的当前版本为准，只使用匹配版本的完整定义，缺失时重新 search_tools；执行权限仍由宿主校验决定。\n'+line('STABLE_CONTEXT',{catalog:input.catalog,contextReadPolicy:value.contextReadPolicy??null});
     const rules=value.context?.instructions??[];
     // 已授权外部指令的正文不能在撤权后留在可复用的检查点或帧里。
     const externalRules=Array.isArray(rules)?rules.flatMap(file=>typeof file?.path==='string'&&isAbsolute(file.path)&&file.content&&!file.blocked?[[file.path,file.content]]:[]):[];
-    const boundary={layout:1,mode:input.mode,route:input.routeRevision,catalog:requestHash(canonical(input.catalog)),permission:requestHash(canonical([value.policy,value.toolAccess])),through:s.compacted_through,summary:requestHash(s.summary),instruction:requestHash(header),externalInstructions:requestHash(canonical(externalRules))};
+    const boundary={layout:1,mode:input.mode,route:input.routeRevision,catalog:requestHash(canonical(input.catalog)),permission:requestHash(canonical([value.policy,value.toolAccess])),bot:requestHash(canonical(value.botContext??null)),through:s.compacted_through,summary:requestHash(s.summary),instruction:requestHash(header),externalInstructions:requestHash(canonical(externalRules))};
     let reason:GenerationReason=forceReason??'explicit_strategy_switch';
-    if(active&&!forceReason){const old=JSON.parse(active.boundary);reason=old.through>boundary.through?'history_rewind':old.through!==boundary.through||old.summary!==boundary.summary?'compaction':old.permission!==boundary.permission?'permission_scope_change':old.mode!==boundary.mode?'optimization_mode':old.route!==boundary.route?'model_route':old.catalog!==boundary.catalog?'catalog_contract':old.instruction!==boundary.instruction||old.externalInstructions!==boundary.externalInstructions?'instructions':'layout_version';}
+    if(active&&!forceReason){const old=JSON.parse(active.boundary);reason=old.through>boundary.through?'history_rewind':old.through!==boundary.through||old.summary!==boundary.summary?'compaction':old.permission!==boundary.permission?'permission_scope_change':old.mode!==boundary.mode?'optimization_mode':old.route!==boundary.route?'model_route':old.catalog!==boundary.catalog?'catalog_contract':old.bot!==boundary.bot?'bot_identity':old.instruction!==boundary.instruction||old.externalInstructions!==boundary.externalInstructions?'instructions':'layout_version';}
     const priorDiscoveries=active?JSON.parse(active.discoveries) as {name:string}[]:[];
     const invalidDiscovery=priorDiscoveries.some(old=>!input.discoveries.some(current=>canonical(current)===canonical(old)));
     const reuse=!!active&&!forceReason&&canonical(boundary)===active.boundary&&!invalidDiscovery;
@@ -96,7 +96,7 @@ export function createPromptProjection(store:Store,outputs:ReturnType<typeof cre
         db.prepare('UPDATE assistant_prompt_settings SET active_generation=? WHERE session_id=?').run(gen.id,s.id);
       }
       const all=[...saved,...additions],core=gen.header+gen.checkpoint+all.map(f=>f.rendered_text).join('');
-      const {history:_,summary:__,deferredTools:___,context:contextValue,contextReadPolicy:_______,initialRequest:____,latestUserRequest:_____,taskFeedback,...state}=value;
+      const {history:_,summary:__,deferredTools:___,context:contextValue,contextReadPolicy:_______,initialRequest:____,latestUserRequest:_____,taskFeedback,botContext:__________,...state}=value;
       const {instructions:______,...context}=contextValue??{};
       const initial=row<{id:number}>("SELECT id FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id LIMIT 1",s.id),latest=row<{id:number}>("SELECT id FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",s.id);
       const {description:________,...currentTask}=value.currentTask??{};

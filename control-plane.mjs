@@ -91,6 +91,8 @@ import {createDeliveryInspection} from './src/projects/delivery-inspection.mjs';
 import {createAutonomy} from './dist/src/coordination/autonomy.js';
 import {createAssistantLoop} from './dist/src/assistant/assistant-loop.js';
 import {createPersonalMemory} from './dist/src/assistant-core/personal-memory.js';
+import {createBotRegistry} from './dist/src/bots/bot-registry.js';
+import {botTemplates} from './dist/src/bots/bot-home.js';
 import {createAgentSkills} from './dist/src/assistant-core/skills/registry.js';
 import {createAssistantGateway} from './dist/src/assistant-core/gateway.js';
 import {createChannelRelay} from './dist/src/assistant-core/channels/channel-relay.js';
@@ -429,6 +431,22 @@ if(!db.prepare('SELECT version FROM schema_migrations WHERE version=15').get()) 
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
 }
+// Schema 迁移版本 16：Bot 身份层
+// 用途：assistant_sessions 增加 bot_id（空值由 bot-registry 归入默认 Bot），
+// personal_work_memory 增加 bot_id 以隔离个人记忆。迁移前做一致性备份，失败即中止升级。
+if(!db.prepare('SELECT version FROM schema_migrations WHERE version=16').get()) {
+  const backup=join(dataDir,`apix.sqlite.bak-${new Date().toISOString().replace(/[:.]/g,'-')}`);
+  db.exec(`VACUUM INTO '${backup.replace(/'/g,"''")}'`);
+  db.exec('BEGIN');
+  try {
+    const tableExists=table=>Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table));
+    const hasColumn=(table,column)=>tableExists(table)&&db.prepare(`PRAGMA table_info(${table})`).all().some(item=>item.name===column);
+    if(tableExists('assistant_sessions')&&!hasColumn('assistant_sessions','bot_id'))db.exec('ALTER TABLE assistant_sessions ADD COLUMN bot_id TEXT');
+    if(tableExists('personal_work_memory')&&!hasColumn('personal_work_memory','bot_id'))db.exec('ALTER TABLE personal_work_memory ADD COLUMN bot_id TEXT');
+    db.exec('INSERT INTO schema_migrations VALUES (16)');
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+}
 // 模块表统一预热：所有 CREATE TABLE 文本集中在 src/infrastructure/schema.ts。
 // 在迁移块之后执行一次，保证新装与升级走同一套模块建表逻辑，
 // 也让启动顺序不再取决于各模块工厂被实例化的先后。
@@ -504,6 +522,9 @@ const rows = (sql, ...params) => prep(sql).all(...params);
 const row = (sql, ...params) => prep(sql).get(...params);
 // store 对象封装数据库访问，传给各服务模块
 const store = { db, row, rows, now };
+// Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
+const botRegistry=createBotRegistry(store,{dataDir});
+botRegistry.ensureDefault();
 const tokenUsage=createTokenUsage(store);
 const projectMemory=createProjectMemory(store);
 const employeeInsights = createEmployeeInsights(store);
@@ -2229,6 +2250,10 @@ function childReports(planId){
   return rows("SELECT m.id,m.from_agent,m.task_id,substr(m.payload,1,3000) AS payload FROM agent_messages m JOIN tasks t ON t.id=m.task_id WHERE t.plan_id=? AND m.to_agent='apix-director' AND m.type='event' ORDER BY m.rowid DESC LIMIT 10",planId);
 }
 const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
+  defaultBot:()=>botRegistry.defaultBotId(),
+  assertBot:id=>{const saved=botRegistry.get(id);if(saved.status!=='active')throw new Error('Bot 已归档，不能创建或切换对话');return saved.id;},
+  botInfo:id=>{const saved=id?botRegistry.get(id):botRegistry.ensureDefault();return {id:saved.id,name:saved.name,purpose:saved.purpose,template:saved.template,status:saved.status};},
+  botContext:s=>botRegistry.contextForSession(s),
   skillTools:projectId=>agentSkills.tools(projectId),
   callSkill:(s,name,args,version,signal)=>agentSkills.call(s.project_id,name,version,args,signal,(tool,values,abort)=>assistantCoding.execute(s,tool,values,abort)),
   taskRepair:(projectId,id)=>repairEmployee(projectId,id),
@@ -2355,7 +2380,7 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
     const state=child.autonomy?.state;const status=['running','ready'].includes(state)?'running':state==='attention'?'attention':state==='completed'?'completed':child.derivedStatus;return {status,complete:status==='completed'&&child.tasks.length>0&&child.tasks.every(t=>t.status==='accepted'),details:{id:child.id,status,tasks:child.tasks.map(t=>({id:t.id,status:t.status,employee_id:t.employee_id,delivery_commit:t.delivery_commit,failure:['failed','blocked','unknown','needs_revision'].includes(t.status)?String(redact(t.result??'',false)).slice(-2000):null,recovery:t.recovery})),reports:childReports(child.plan_id),autonomy:child.autonomy?{state:child.autonomy.state,reason:child.autonomy.reason,contractDigest:child.autonomy.architecture?.digest,checks:child.autonomy.checks.map(c=>({id:c.id,status:c.status,fingerprint:c.fingerprint})),repairs:child.autonomy.repairs.map(r=>({id:r.id,status:r.status,attempt:r.attempt}))}:null,autonomyRecoveryFingerprint:child.autonomyRecoveryFingerprint??null}};},
   stopChild:id=>{const child=coordinator.sessionDetails(id);if(child.busy&&!child.tasks.length||child.derivedStatus==='completed')return;coordinator.stopSession(id,{revision:child.revision});}
 });
-export const personalMemory=createPersonalMemory(store,join(dataDir,'personal-memory'));
+export const personalMemory=createPersonalMemory(store,join(dataDir,'personal-memory'),{defaultBotId:botRegistry.defaultBotId()});
 export const assistantGateway=createAssistantGateway(store,id=>assistantProject(id).path);
 export const assistantChannels=createChannelRelay(store,assistant);
 notifyAssistant=id=>assistant.notify(id);
@@ -2373,6 +2398,13 @@ export const assistantStop=assistant.stop;
 export const assistantResume=assistant.resume;
 export const assistantEditMemory=assistant.editMemory;
 export const assistantContext=assistant.contextInfo;
+export const assistantSwitchBot=assistant.setBot;
+// ── Bot 身份层 ──
+// 列表带上模板与默认 Bot，前端无需再请求一次；创建/改名/归档都走同一注册表。
+export const listBots=()=>({bots:botRegistry.list(),templates:botTemplates.filter(item=>item.id!=='default'),defaultBotId:botRegistry.defaultBotId()});
+export const createBot=input=>botRegistry.create(input);
+export const updateBot=(id,input)=>botRegistry.update(id,input);
+export const deleteBot=id=>botRegistry.remove(id);
 export const assistantOptimization=assistant.setOptimization;
 export const assistantCompact=assistant.compact;
 export const assistantEvents=assistant.eventPage;
