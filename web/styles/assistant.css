@@ -142,3 +142,35 @@ pre.delivery-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 
 .bot-item-comments{margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary);display:grid;gap:4px}
 .bot-item-comment summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--text-secondary);font-size:12px}
 .bot-item-comment textarea,.bot-item-ask input{width:100%}
+
+/* Bot 消息与自动化面板：与工作项面板同一套点击目标和状态表达。 */
+#assistant-bot-ops{min-height:44px}
+.bot-ops-dialog{width:min(820px,94vw);max-height:88vh;overflow:auto}
+.bot-ops-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bot-ops-bot{margin:0 0 8px;color:var(--text-secondary);font-size:12px}
+.bot-ops-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.bot-ops-tabs button{min-height:44px;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-control);background:var(--surface);color:var(--text-primary);font:inherit;cursor:pointer}
+.bot-ops-tabs button small{margin-left:6px;color:var(--text-secondary)}
+.bot-ops-tabs button.is-current{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
+.bot-ops-status{min-height:20px;margin:4px 0;color:var(--text-secondary);font-size:12px}
+.bot-ops-list{display:grid;gap:10px;margin:8px 0 16px}
+.bot-ops-empty{margin:8px 0;color:var(--text-secondary)}
+.bot-ops-message,.bot-ops-automation{border:1px solid var(--border);border-radius:var(--r-control);padding:12px;background:var(--surface);display:grid;gap:8px}
+.bot-ops-message header,.bot-ops-automation header{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.bot-ops-automation header{justify-content:space-between}
+.bot-ops-automation h3{margin:0;font-size:15px;overflow-wrap:anywhere}
+.bot-ops-message p,.bot-ops-automation p{margin:0;font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap}
+.bot-ops-badge{flex:none;padding:4px 8px;border:1px solid var(--border);border-radius:999px;font-size:11px;color:var(--text-primary);background:var(--surface-hover)}
+.bot-ops-meta{color:var(--text-secondary);font-size:11px}
+.bot-ops-prompt{color:var(--text-secondary);font-size:12px;border-left:2px solid var(--border);padding-left:8px}
+.bot-ops-error{color:var(--text-primary);border:1px solid var(--accent);border-radius:var(--r-control);padding:6px 8px;font-size:12px}
+.bot-ops-thread{border:1px dashed var(--border);border-radius:var(--r-control);padding:8px;font-size:12px}
+.bot-ops-thread small{color:var(--text-secondary)}
+.bot-ops-reply{display:grid;gap:6px;border-top:1px solid var(--border);padding-top:8px}
+.bot-ops-reply textarea,.bot-ops-reply input{width:100%}
+.bot-ops-reply button{min-height:44px;justify-self:start}
+.bot-ops-actions{display:flex;flex-wrap:wrap;gap:6px}
+.bot-ops-actions button,.bot-ops-automation summary{min-height:44px}
+.bot-ops-run-details summary{display:flex;align-items:center;cursor:pointer;color:var(--text-secondary);font-size:12px}
+.bot-ops-runs{margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary);display:grid;gap:4px;overflow-wrap:anywhere}
+.bot-ops-head .text-action,#bot-ops-send button[type=submit],#bot-ops-automation-create button[type=submit]{min-height:44px}
