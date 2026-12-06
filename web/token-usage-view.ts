@@ -13,7 +13,7 @@ function usageDetailsView(value:unknown){
 function stableCoreView(d:RequestDiagnostic){
   const s=d.stableCore;if(!s)return '';
   const labels={unknown:'核心未比较',preserved:'共同旧核心保持',unreported_change:'同代核心发生未声明变化',declared_generation:'已声明切代'};
-  const reasons:Record<string,string>={explicit_strategy_switch:'切换输入布局',layout_version:'布局版本变化',optimization_mode:'上下文模式变化',catalog_contract:'工具定义变化',model_route:'模型配置变化',compaction:'历史压缩',history_rewind:'历史水位回退',permission_scope_change:'权限范围变化',instructions:'固定指令变化'};
+  const reasons:Record<string,string>={explicit_strategy_switch:'切换输入布局',layout_version:'布局版本变化',optimization_mode:'上下文模式变化',catalog_contract:'工具定义变化',model_route:'模型配置变化',compaction:'历史压缩',history_rewind:'历史水位回退',permission_scope_change:'权限范围变化',bot_identity:'Bot 身份变化',instructions:'固定指令变化'};
   return html`<p>稳定核心 ${number(s.bytes)} 字节；${labels[s.change]}；共同核心前缀 ${number(s.commonPrefixBytes)} 字节；动态尾部${s.tailChanged===null?'未比较':s.tailChanged?'变化':'保持'}。本代建立原因：${reasons[s.generationReason??'']??'未知'}。代：${d.generation??'未知'}。</p>`;
 }
 function requestDiagnosticView(value:unknown){

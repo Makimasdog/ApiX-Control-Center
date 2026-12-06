@@ -15,7 +15,8 @@
     12,
     13,
     14,
-    15
+    15,
+    16
   ],
   "tables": {
     "agent_acp_providers": {
@@ -2744,6 +2745,13 @@
           "pk": 0
         },
         {
+          "name": "bot_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
           "name": "child_session_id",
           "type": "text",
           "notnull": false,
@@ -3235,6 +3243,74 @@
           "notnull": false,
           "default": null,
           "pk": 1
+        }
+      ],
+      "migrations": []
+    },
+    "bots": {
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "home_dir",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "model_binding",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "purpose",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": "'active'",
+          "pk": 0
+        },
+        {
+          "name": "template",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
         }
       ],
       "migrations": []
@@ -5234,6 +5310,13 @@
     "personal_work_memory": {
       "columns": [
         {
+          "name": "bot_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
           "name": "document",
           "type": "text",
           "notnull": true,
@@ -6550,6 +6633,10 @@
     "assistant_skill_calendar_time": {
       "table": "assistant_skill_calendar",
       "sql": "CREATE INDEX assistant_skill_calendar_time ON assistant_skill_calendar(project_id,starts_at)"
+    },
+    "bots_single_default": {
+      "table": "bots",
+      "sql": "CREATE UNIQUE INDEX bots_single_default ON bots(template)WHERE template='default'"
     },
     "coordination_events_session": {
       "table": "coordination_events",

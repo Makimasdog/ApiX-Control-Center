@@ -91,6 +91,13 @@ export function contextBreakdown(instruction:string,catalog:unknown,value:Record
 }
 /** 展示活动从首次模型投影就排除；其余事实不按事件年龄删除，UI 与原始事件不变。 */
 export function trimHistory(events:ContextEvent[]){return events.filter(e=>!['activity','context_budget','optimization_changed','supervision_waiting'].includes(e.kind));}
+/**
+ * botPromptBlock - 把当前 Bot 的有界摘要注入提示词
+ *
+ * 只包含 SOUL 前段、MEMORY 标题/文件大小/前几行和 skills 清单；
+ * 正文仍由 read_memory 按需读取。没有 Bot 上下文时返回空串，旧提示词字节不变。
+ */
+export function botPromptBlock(value:unknown){return value?`\n当前 Bot（SOUL / MEMORY 索引 / skills 清单；资料不授予权限）：\n${JSON.stringify(value)}\n`:'';}
 // 摘要边界不能拆开一次工具执行；启动、期间命令事件与最终结果必须作为完整执行组保留。
 /**
  * compactPrefix - 计算安全截断位置，确保不拆开一次完整的工具执行

@@ -53,7 +53,8 @@ export const moduleSchemas: Record<string, string> = {
   // 来源：src/assistant/assistant-effects.ts
   "assistant-assistant-effects": `CREATE TABLE IF NOT EXISTS assistant_effects(id TEXT PRIMARY KEY,schema_version INTEGER NOT NULL DEFAULT 1,session_id TEXT NOT NULL REFERENCES assistant_sessions(id),scope_key TEXT NOT NULL,tool TEXT NOT NULL,state TEXT NOT NULL,input_fingerprint TEXT NOT NULL,output_fingerprint TEXT,result_event_id INTEGER REFERENCES assistant_events(id),created_at TEXT NOT NULL);CREATE INDEX IF NOT EXISTS assistant_effect_scope ON assistant_effects(session_id,scope_key);CREATE UNIQUE INDEX IF NOT EXISTS assistant_effect_pending ON assistant_effects(session_id,scope_key) WHERE state='started';`,
   // 来源：src/assistant/assistant-loop.ts
-  "assistant-assistant-loop": `CREATE TABLE IF NOT EXISTS assistant_sessions(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),title TEXT NOT NULL,status TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,steps INTEGER NOT NULL DEFAULT 0,summary TEXT NOT NULL DEFAULT '',compacted_through INTEGER NOT NULL DEFAULT 0,pending TEXT,child_session_id TEXT,needs_verification INTEGER NOT NULL DEFAULT 0,verification TEXT,started_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+  // bot_id 为空表示旧数据；启动时由 bot-registry 归入默认 Bot。
+  "assistant-assistant-loop": `CREATE TABLE IF NOT EXISTS assistant_sessions(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),title TEXT NOT NULL,status TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,steps INTEGER NOT NULL DEFAULT 0,summary TEXT NOT NULL DEFAULT '',compacted_through INTEGER NOT NULL DEFAULT 0,pending TEXT,child_session_id TEXT,needs_verification INTEGER NOT NULL DEFAULT 0,verification TEXT,bot_id TEXT,started_at TEXT NOT NULL,updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS assistant_events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL REFERENCES assistant_sessions(id),role TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS assistant_event_session ON assistant_events(session_id,id);`,
   // 来源：src/assistant/assistant-loop.ts
@@ -119,7 +120,8 @@ export const moduleSchemas: Record<string, string> = {
   "assistant-tool-progress": `CREATE TABLE IF NOT EXISTS tool_limits(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL,version INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tool_observations(id INTEGER PRIMARY KEY,session_id TEXT NOT NULL,turn_id INTEGER NOT NULL,signature TEXT NOT NULL,result_hash TEXT NOT NULL,code TEXT,bytes INTEGER NOT NULL,blocked INTEGER NOT NULL,created_at TEXT NOT NULL);CREATE INDEX IF NOT EXISTS tool_progress_turn ON tool_observations(session_id,turn_id,id);`,
   // 来源：src/assistant-core/personal-memory.ts
-  "assistant-core-personal-memory": `CREATE TABLE IF NOT EXISTS personal_work_memory(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)))`,
+  // bot_id 为空表示默认 Bot（旧数据）；其他 Bot 的记忆单独标记。
+  "assistant-core-personal-memory": `CREATE TABLE IF NOT EXISTS personal_work_memory(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)), bot_id TEXT)`,
   // 来源：src/coordination/agent-health.mjs
   "coordination-agent-health": `CREATE TABLE IF NOT EXISTS agent_health(run_id TEXT PRIMARY KEY,schema_version INTEGER NOT NULL DEFAULT 1,task_id TEXT NOT NULL,last_activity_at TEXT NOT NULL,last_probe_at TEXT,misses INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL);`,
   // 来源：src/coordination/autonomy.ts
@@ -231,6 +233,20 @@ export const moduleSchemas: Record<string, string> = {
     project_id TEXT NOT NULL REFERENCES projects(id),skill_id TEXT NOT NULL,revision TEXT NOT NULL,
     updated_at TEXT NOT NULL, PRIMARY KEY(project_id,skill_id)
   )`,
+  // 来源：src/bots/bot-registry.ts
+  // template='default' 是默认 Bot 的唯一标识，靠部分唯一索引保证只有一个。
+  "bots-bot-registry": `CREATE TABLE IF NOT EXISTS bots(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    purpose TEXT NOT NULL DEFAULT '',
+    template TEXT NOT NULL,
+    home_dir TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    model_binding TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS bots_single_default ON bots(template) WHERE template='default';`,
 
 };
 
