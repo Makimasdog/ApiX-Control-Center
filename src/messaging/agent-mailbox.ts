@@ -58,3 +58,70 @@ export function createAgentMailbox(store: Store) {
   }
   return { issue, authenticate };
 }
+
+export interface BotWake {
+  id: number;
+  bot_id: string;
+  item_id: string | null;
+  reason: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+interface BotWakeOptions {
+  /** 入队后的即时通知；主循环不可用时也不会丢队列。 */
+  onWake?(wake: BotWake): void;
+}
+
+/**
+ * createBotWakeQueue - Bot 主循环的唤醒队列
+ *
+ * 工作项评论与回答只负责入队，取用与标记由主循环侧完成：
+ *   - 入队不阻塞 HTTP 请求，也不会因为主循环忙而丢事件
+ *   - pending 只读，drain 才标记 consumed，便于重试
+ *   - 同一个 Bot 的事件按 id 顺序保留
+ */
+export function createBotWakeQueue(store: Store, options: BotWakeOptions = {}) {
+  const { db, row, rows, now } = store;
+  ensureModuleSchema(db, 'messaging-agent-mailbox');
+
+  function parse(rowValue: any): BotWake {
+    let payload: Record<string, unknown> = {};
+    try { const saved = JSON.parse(rowValue.payload); if (saved && typeof saved === 'object') payload = saved; } catch { /* 损坏的事件按空载荷保留 */ }
+    return {...rowValue, payload};
+  }
+
+  function enqueue(input: {botId: string; itemId?: string | null; reason: string; payload?: Record<string, unknown>}): BotWake {
+    if (typeof input.botId !== 'string' || !input.botId) throw new Error('唤醒事件需要 Bot 标识');
+    const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 60) : '';
+    if (!reason) throw new Error('唤醒事件需要原因');
+    const payload = JSON.stringify(input.payload ?? {});
+    if (payload.length > 4000) throw new Error('唤醒事件载荷超过 4000 字符');
+    const result = db.prepare('INSERT INTO bot_wakeups(bot_id,item_id,reason,payload,created_at) VALUES (?,?,?,?,?)')
+      .run(input.botId, input.itemId ?? null, reason, payload, now());
+    const wake = parse(row<any>('SELECT * FROM bot_wakeups WHERE id=?', Number(result.lastInsertRowid)));
+    options.onWake?.(wake);
+    return wake;
+  }
+
+  function pending(botId: string, limit = 20): BotWake[] {
+    if (typeof botId !== 'string' || !botId) throw new Error('需要 Bot 标识');
+    const size = Math.max(1, Math.min(100, Number(limit) || 20));
+    return rows<any>('SELECT * FROM bot_wakeups WHERE bot_id=? AND consumed_at IS NULL ORDER BY id LIMIT ?', botId, size).map(parse);
+  }
+
+  function drain(botId: string, limit = 20): BotWake[] {
+    const events = pending(botId, limit);
+    if (!events.length) return events;
+    const mark = db.prepare('UPDATE bot_wakeups SET consumed_at=? WHERE id=? AND consumed_at IS NULL');
+    const timestamp = now();
+    for (const event of events) mark.run(timestamp, event.id);
+    return events;
+  }
+
+  function count(botId: string): number {
+    return Number(row<{count: number}>('SELECT COUNT(*) AS count FROM bot_wakeups WHERE bot_id=? AND consumed_at IS NULL', botId)?.count ?? 0);
+  }
+
+  return { enqueue, pending, drain, count };
+}

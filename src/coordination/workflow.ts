@@ -97,3 +97,19 @@ export function createWorkflow(store:Store,permissions:Permissions,employees:()=
   }
   return {get,save,defaults};
 }
+
+/** 工作项结果接收方：由 src/bots/item-store.ts 提供，workflow 只负责在任务终态时转发。 */
+export interface WorkerItemSink {
+  applyWorkerOutcome(input:{taskId:string;runId?:string|null;status:string;result?:string|null}):unknown;
+}
+
+/**
+ * recordWorkerItemOutcome - worker 完成后把结果写回 Bot 工作项
+ *
+ * 幂等由 item-store 的评论去重保证：同一次 task/run 的同一状态只写一条评论。
+ * 没有工作项关联时返回空数组，旧任务流程不受影响。
+ */
+export function recordWorkerItemOutcome(items:WorkerItemSink|null|undefined,input:{taskId:string;runId?:string|null;status:string;result?:string|null}) {
+  if(!items||!input.taskId)return [];
+  return items.applyWorkerOutcome(input);
+}

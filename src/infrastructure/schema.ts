@@ -179,7 +179,10 @@ export const moduleSchemas: Record<string, string> = {
   // 来源：src/coordination/workflow.ts
   "coordination-workflow": `CREATE TABLE IF NOT EXISTS apix_workflows(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL)`,
   // 来源：src/messaging/agent-mailbox.ts
-  "messaging-agent-mailbox": `CREATE TABLE IF NOT EXISTS apix_agent_tokens(token_hash TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id),project_id TEXT NOT NULL,agent_id TEXT NOT NULL,created_at TEXT NOT NULL)`,
+  // bot_wakeups 是 Bot 主循环的唤醒队列：工作项评论与回答先入队，由主循环取用。
+  "messaging-agent-mailbox": `CREATE TABLE IF NOT EXISTS apix_agent_tokens(token_hash TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id),project_id TEXT NOT NULL,agent_id TEXT NOT NULL,created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS bot_wakeups(id INTEGER PRIMARY KEY AUTOINCREMENT,bot_id TEXT NOT NULL,item_id TEXT,reason TEXT NOT NULL,payload TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL,consumed_at TEXT);
+    CREATE INDEX IF NOT EXISTS bot_wakeups_pending ON bot_wakeups(bot_id,id) WHERE consumed_at IS NULL;`,
   // 来源：src/models/agent-providers.mjs
   "models-agent-providers": `CREATE TABLE IF NOT EXISTS agent_providers(id TEXT PRIMARY KEY,version INTEGER NOT NULL,body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_provider_bindings(employee_id TEXT PRIMARY KEY REFERENCES employees(id),provider_id TEXT REFERENCES agent_providers(id),version INTEGER NOT NULL);`,
@@ -247,6 +250,49 @@ export const moduleSchemas: Record<string, string> = {
     updated_at TEXT NOT NULL
   );
   CREATE UNIQUE INDEX IF NOT EXISTS bots_single_default ON bots(template) WHERE template='default';`,
+
+  // 来源：src/bots/item-store.ts
+  // 工作项只属于一个 Bot；状态机与版本号由 item-store 维护，HTTP 层不得旁路写库。
+  "bots-item-store": `CREATE TABLE IF NOT EXISTS bot_items(
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    done_means TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','in-progress','needs-you','waiting','done','canceled')),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS bot_items_bot ON bot_items(bot_id,status,updated_at);
+  CREATE TABLE IF NOT EXISTS bot_item_comments(
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    dedupe_key TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS bot_item_comments_dedupe ON bot_item_comments(item_id,dedupe_key) WHERE dedupe_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS bot_item_comments_item ON bot_item_comments(item_id,created_at);
+  CREATE TABLE IF NOT EXISTS bot_item_links(
+    item_id TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('worker','task','run','pr','session')),
+    ref TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(item_id,kind,ref)
+  );
+  CREATE INDEX IF NOT EXISTS bot_item_links_ref ON bot_item_links(kind,ref);
+  CREATE TABLE IF NOT EXISTS bot_item_asks(
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES bot_items(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '[]',
+    answer TEXT,
+    answered_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS bot_item_asks_item ON bot_item_asks(item_id,created_at);`,
 
 };
 

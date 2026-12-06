@@ -74,6 +74,8 @@ import { autonomySettings, saveAutonomySettings, resumeAutonomySession } from '.
 import { createAssistantSession, assistantSession, assistantSessions, desktopWorkerRequests, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantEvents, assistantChanges, assistantUndoChanges, assistantSwitchBot } from '../../control-plane.mjs';
 // Bot 身份层
 import { listBots, createBot, updateBot, deleteBot } from '../../control-plane.mjs';
+// Bot 工作项与编排
+import { listBotItems, botItemDetails, createBotItem, updateBotItem, transitionBotItem, commentBotItem, askBotItem, answerBotItem, startBotItemWorker, botItemWorkers } from '../../control-plane.mjs';
 
 /**
  * requiredProject - 从查询参数中提取必需的 projectId
@@ -142,6 +144,19 @@ export const apiRoutes=[
   post(/^\/api\/bots$/,({body})=>createBot(body),configLimit),
   post(/^\/api\/bots\/([^/]+)$/,({m,body})=>updateBot(m[1],body),configLimit),
   post(/^\/api\/bots\/([^/]+)\/delete$/,({m})=>deleteBot(m[1]),configLimit),
+  // ── Bot 工作项与编排 ──
+  // 状态只经 item-store；版本冲突与非法流转由 control-plane 映射成 409。
+  get(/^\/api\/bot-items$/,({query})=>listBotItems({botId:query.get('botId')??undefined,status:query.get('status')??undefined})),
+  post(/^\/api\/bot-items$/,({body})=>createBotItem(body),configLimit),
+  get(/^\/api\/bot-items\/([^/]+)$/,({m})=>botItemDetails(m[1])),
+  post(/^\/api\/bot-items\/([^/]+)$/,({m,body})=>updateBotItem(m[1],body),configLimit),
+  post(/^\/api\/bot-items\/([^/]+)\/transition$/,({m,body})=>transitionBotItem(m[1],body),configLimit),
+  post(/^\/api\/bot-items\/([^/]+)\/comments$/,({m,body})=>commentBotItem(m[1],body),messageLimit),
+  post(/^\/api\/bot-items\/([^/]+)\/asks$/,({m,body})=>askBotItem(m[1],body),configLimit),
+  post(/^\/api\/bot-items\/([^/]+)\/asks\/([^/]+)\/answer$/,({m,body})=>answerBotItem(m[1],m[2],body),messageLimit),
+  // 每个 Bot 的 worker 视图与从工作项直接开工。
+  get(/^\/api\/bots\/([^/]+)\/workers$/,({m})=>botItemWorkers(m[1])),
+  post(/^\/api\/bots\/([^/]+)\/workers$/,({m,body})=>startBotItemWorker(m[1],body),configLimit),
   get(/^\/api\/personal-memory$/,({query})=>personalMemory.list(query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,query})=>personalMemory.get(m[1],m[2],query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/sessions\/([^/]+)\/recall$/,({m})=>personalMemory.recallForSession(m[1])),

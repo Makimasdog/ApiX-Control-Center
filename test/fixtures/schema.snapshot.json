@@ -3247,6 +3247,262 @@
       ],
       "migrations": []
     },
+    "bot_item_asks": {
+      "columns": [
+        {
+          "name": "answer",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "answered_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "item_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "options_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "question",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "bot_item_comments": {
+      "columns": [
+        {
+          "name": "author",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "body",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "dedupe_key",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "item_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "bot_item_links": {
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "item_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "kind",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 2
+        },
+        {
+          "name": "ref",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 3
+        }
+      ],
+      "migrations": []
+    },
+    "bot_items": {
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "done_means",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": "'planned'",
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "notnull": true,
+          "default": "1",
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "bot_wakeups": {
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "consumed_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "item_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "payload",
+          "type": "text",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": 0
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "bots": {
       "columns": [
         {
@@ -6633,6 +6889,30 @@
     "assistant_skill_calendar_time": {
       "table": "assistant_skill_calendar",
       "sql": "CREATE INDEX assistant_skill_calendar_time ON assistant_skill_calendar(project_id,starts_at)"
+    },
+    "bot_item_asks_item": {
+      "table": "bot_item_asks",
+      "sql": "CREATE INDEX bot_item_asks_item ON bot_item_asks(item_id,created_at)"
+    },
+    "bot_item_comments_dedupe": {
+      "table": "bot_item_comments",
+      "sql": "CREATE UNIQUE INDEX bot_item_comments_dedupe ON bot_item_comments(item_id,dedupe_key)WHERE dedupe_key IS NOT NULL"
+    },
+    "bot_item_comments_item": {
+      "table": "bot_item_comments",
+      "sql": "CREATE INDEX bot_item_comments_item ON bot_item_comments(item_id,created_at)"
+    },
+    "bot_item_links_ref": {
+      "table": "bot_item_links",
+      "sql": "CREATE INDEX bot_item_links_ref ON bot_item_links(kind,ref)"
+    },
+    "bot_items_bot": {
+      "table": "bot_items",
+      "sql": "CREATE INDEX bot_items_bot ON bot_items(bot_id,status,updated_at)"
+    },
+    "bot_wakeups_pending": {
+      "table": "bot_wakeups",
+      "sql": "CREATE INDEX bot_wakeups_pending ON bot_wakeups(bot_id,id)WHERE consumed_at IS NULL"
     },
     "bots_single_default": {
       "table": "bots",
