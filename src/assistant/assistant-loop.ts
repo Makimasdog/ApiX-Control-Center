@@ -795,12 +795,13 @@ export function createAssistantLoop(deps:Dependencies){
    * 只在 Bot 最近一条会话空闲或已停止时接管；执行中、等待用户决定或已有 pending 请求时不抢占。
    * 返回是否真正唤醒，调用方据此决定是否消费唤醒队列。
    */
-  function wakeForBot(botId:string,evidence:{itemId?:string|null;reason?:string;payload?:Record<string,unknown>}={}){
+  function wakeForBot(botId:string,evidence:{itemId?:string|null;reason?:string;payload?:Record<string,unknown>;kind?:string;content?:string}={}){
     const session=row<AssistantSession>(`SELECT * FROM assistant_sessions WHERE bot_id=? AND archived_at IS NULL AND deleted_at IS NULL
       AND status IN ('idle','stopped','attention') AND pending IS NULL
       ORDER BY updated_at DESC,rowid DESC LIMIT 1`,botId);
     if(!session||busy.has(session.id))return {woken:false};
-    event(session.id,'system','bot_item_wake',{itemId:evidence.itemId??null,reason:evidence.reason??'comment',payload:evidence.payload??{},content:'Bot 工作项有新动态，请查看后决定是否继续或向 owner 汇报。'});
+    const content=typeof evidence.content==='string'&&evidence.content.trim()?evidence.content.trim().slice(0,8000):'Bot 工作项有新动态，请查看后决定是否继续或向 owner 汇报。';
+    event(session.id,'system',evidence.kind??'bot_item_wake',{itemId:evidence.itemId??null,reason:evidence.reason??'comment',payload:evidence.payload??{},content});
     db.prepare("UPDATE assistant_sessions SET status='running',steps=0,version=version+1,started_at=?,updated_at=? WHERE id=? AND status=?").run(now(),now(),session.id,session.status);
     kick(session.id);
     return {woken:true,sessionId:session.id};

@@ -3247,6 +3247,149 @@
       ],
       "migrations": []
     },
+    "bot_automation_runs": {
+      "columns": [
+        {
+          "name": "automation_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "ended_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "occurrence",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 2
+        },
+        {
+          "name": "started_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "bot_automations": {
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "checkpoint",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "last_error",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "last_run_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "once",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "prompt",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "run_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": "'active'",
+          "pk": 0
+        },
+        {
+          "name": "trigger_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "bot_item_asks": {
       "columns": [
         {
@@ -3444,6 +3587,81 @@
           "type": "integer",
           "notnull": true,
           "default": "1",
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "bot_messages": {
+      "columns": [
+        {
+          "name": "body",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "chat_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "from_bot_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "item_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "reply_to_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "text",
+          "notnull": true,
+          "default": "'pending'",
+          "pk": 0
+        },
+        {
+          "name": "to_bot_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "type",
+          "type": "text",
+          "notnull": true,
+          "default": null,
           "pk": 0
         }
       ],
@@ -6890,6 +7108,18 @@
       "table": "assistant_skill_calendar",
       "sql": "CREATE INDEX assistant_skill_calendar_time ON assistant_skill_calendar(project_id,starts_at)"
     },
+    "bot_automation_runs_recent": {
+      "table": "bot_automation_runs",
+      "sql": "CREATE INDEX bot_automation_runs_recent ON bot_automation_runs(automation_id,started_at)"
+    },
+    "bot_automations_bot": {
+      "table": "bot_automations",
+      "sql": "CREATE INDEX bot_automations_bot ON bot_automations(bot_id,status,updated_at)"
+    },
+    "bot_automations_due": {
+      "table": "bot_automations",
+      "sql": "CREATE INDEX bot_automations_due ON bot_automations(next_at)WHERE status='active'"
+    },
     "bot_item_asks_item": {
       "table": "bot_item_asks",
       "sql": "CREATE INDEX bot_item_asks_item ON bot_item_asks(item_id,created_at)"
@@ -6909,6 +7139,22 @@
     "bot_items_bot": {
       "table": "bot_items",
       "sql": "CREATE INDEX bot_items_bot ON bot_items(bot_id,status,updated_at)"
+    },
+    "bot_messages_chat": {
+      "table": "bot_messages",
+      "sql": "CREATE INDEX bot_messages_chat ON bot_messages(chat_id,created_at)"
+    },
+    "bot_messages_inbox": {
+      "table": "bot_messages",
+      "sql": "CREATE INDEX bot_messages_inbox ON bot_messages(to_bot_id,state,created_at)"
+    },
+    "bot_messages_reply": {
+      "table": "bot_messages",
+      "sql": "CREATE UNIQUE INDEX bot_messages_reply ON bot_messages(reply_to_id)WHERE reply_to_id IS NOT NULL"
+    },
+    "bot_messages_waiting": {
+      "table": "bot_messages",
+      "sql": "CREATE INDEX bot_messages_waiting ON bot_messages(from_bot_id,state,created_at)"
     },
     "bot_wakeups_pending": {
       "table": "bot_wakeups",

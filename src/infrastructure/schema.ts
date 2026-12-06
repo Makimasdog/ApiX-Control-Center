@@ -294,6 +294,55 @@ export const moduleSchemas: Record<string, string> = {
   );
   CREATE INDEX IF NOT EXISTS bot_item_asks_item ON bot_item_asks(item_id,created_at);`,
 
+  // 来源：src/bots/bot-messaging.ts
+  // chat_id 标识一条跨 Bot 对话链；reply_to_id 上的部分唯一索引保证每条消息最多一个回复。
+  "bots-bot-messaging": `CREATE TABLE IF NOT EXISTS bot_messages(
+    id TEXT PRIMARY KEY,
+    from_bot_id TEXT NOT NULL REFERENCES bots(id),
+    to_bot_id TEXT NOT NULL REFERENCES bots(id),
+    chat_id TEXT NOT NULL,
+    type TEXT NOT NULL CHECK(type IN ('question','handoff','reply')),
+    body TEXT NOT NULL,
+    item_id TEXT REFERENCES bot_items(id),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','delivered','replied','closed')),
+    reply_to_id TEXT REFERENCES bot_messages(id),
+    created_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS bot_messages_reply ON bot_messages(reply_to_id) WHERE reply_to_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS bot_messages_inbox ON bot_messages(to_bot_id,state,created_at);
+  CREATE INDEX IF NOT EXISTS bot_messages_waiting ON bot_messages(from_bot_id,state,created_at);
+  CREATE INDEX IF NOT EXISTS bot_messages_chat ON bot_messages(chat_id,created_at);`,
+
+  // 来源：src/bots/bot-automations.ts
+  // next_at/checkpoint 与 Gateway 规则同义；bot_automation_runs 的复合主键保证重启不重复触发。
+  "bots-bot-automations": `CREATE TABLE IF NOT EXISTS bot_automations(
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL REFERENCES bots(id),
+    name TEXT NOT NULL,
+    trigger_json TEXT NOT NULL DEFAULT '{}',
+    prompt TEXT NOT NULL,
+    once INTEGER NOT NULL DEFAULT 0,
+    run_at TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','done')),
+    next_at INTEGER,
+    checkpoint TEXT,
+    last_error TEXT,
+    last_run_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS bot_automations_due ON bot_automations(next_at) WHERE status='active';
+  CREATE INDEX IF NOT EXISTS bot_automations_bot ON bot_automations(bot_id,status,updated_at);
+  CREATE TABLE IF NOT EXISTS bot_automation_runs(
+    automation_id TEXT NOT NULL REFERENCES bot_automations(id) ON DELETE CASCADE,
+    occurrence TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('started','delivered','failed','skipped')),
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    PRIMARY KEY(automation_id,occurrence)
+  );
+  CREATE INDEX IF NOT EXISTS bot_automation_runs_recent ON bot_automation_runs(automation_id,started_at);`,
+
 };
 
 /**

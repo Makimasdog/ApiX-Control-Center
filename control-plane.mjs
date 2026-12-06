@@ -95,6 +95,9 @@ import {createBotRegistry} from './dist/src/bots/bot-registry.js';
 import {botTemplates} from './dist/src/bots/bot-home.js';
 import {createBotItems,BotItemError} from './dist/src/bots/item-store.js';
 import {createBotWorkerStart} from './dist/src/bots/worker-start.js';
+import {createBotMessaging} from './dist/src/bots/bot-messaging.js';
+import {createBotAutomations} from './dist/src/bots/bot-automations.js';
+import {BotError} from './dist/src/bots/bot-errors.js';
 import {createBotWakeQueue} from './dist/src/messaging/agent-mailbox.js';
 import {recordWorkerItemOutcome} from './dist/src/coordination/workflow.js';
 import {createAgentSkills} from './dist/src/assistant-core/skills/registry.js';
@@ -529,20 +532,33 @@ const store = { db, row, rows, now };
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
 const botRegistry=createBotRegistry(store,{dataDir});
 botRegistry.ensureDefault();
-// 工作项评论/回答先进入唤醒队列；主循环忙时也不丢事件。
+// 工作项评论/回答、Bot 消息与自动化都先进入同一个唤醒队列；主循环忙时也不丢事件。
 let assistantWake=()=>false;
 const botWakeQueue=createBotWakeQueue(store,{onWake:wake=>{
-  changeBus.emit({kind:'bot-item-wake',botId:wake.bot_id,itemId:wake.item_id,reason:wake.reason});
-  setTimeout(()=>{try{if(assistantWake(wake.bot_id,wake))botWakeQueue.drain(wake.bot_id);}catch{/* 唤醒失败时保留队列，下一次评论会再触发 */}},0).unref();
+  const kind=wake.reason==='automation'?'bot-automation':['bot-message','bot-message-reply'].includes(wake.reason)?'bot-message':'bot-item-wake';
+  changeBus.emit({kind,botId:wake.bot_id,itemId:wake.item_id,reason:wake.reason,messageId:wake.payload?.messageId??null});
+  setTimeout(()=>{try{
+    if(assistantWake(wake.bot_id,wake))for(const consumed of botWakeQueue.drain(wake.bot_id))markBotWakeConsumed(consumed);
+  }catch{/* 唤醒失败时保留队列，下一次事件会再触发 */}},0).unref();
 }});
-// 工作项只对存在的 active Bot 开放；注册表的普通错误在这里换成带状态码的 BotItemError。
+// 工作项与消息只对存在的 active Bot 开放；注册表的普通错误在这里换成带状态码的 BotItemError。
 function assertActiveBot(id){
   let saved;
   try{saved=botRegistry.get(id);}catch{throw new BotItemError('BOT_NOT_FOUND','Bot 不存在',404);}
-  if(saved.status!=='active')throw new BotItemError('BOT_ARCHIVED','Bot 已归档，不能读写工作项',409);
+  if(saved.status!=='active')throw new BotItemError('BOT_ARCHIVED','Bot 已归档，不能读写工作项与消息',409);
   return saved;
 }
 const botItems=createBotItems({store,assertBot:assertActiveBot,wake:input=>botWakeQueue.enqueue(input)});
+const botMessages=createBotMessaging({store,assertBot:assertActiveBot,
+  itemOwner:id=>{const saved=row('SELECT bot_id FROM bot_items WHERE id=?',id);return saved?{botId:saved.bot_id}:null;},
+  wake:input=>botWakeQueue.enqueue(input)});
+export const botAutomations=createBotAutomations({store,assertBot:assertActiveBot,root:id=>botRegistry.directoryFor(id),wake:input=>botWakeQueue.enqueue(input)});
+/** 主循环接管唤醒后，把对应的 Bot 消息标记为已送达；自动化运行记录在投递时已落库。 */
+function markBotWakeConsumed(wake){
+  if(!['bot-message','bot-message-reply'].includes(wake.reason))return;
+  const id=wake.payload?.messageId;
+  if(typeof id==='string'&&id)botMessages.markDelivered(id);
+}
 const tokenUsage=createTokenUsage(store);
 const projectMemory=createProjectMemory(store);
 const employeeInsights = createEmployeeInsights(store);
@@ -2465,8 +2481,44 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
     const state=child.autonomy?.state;const status=['running','ready'].includes(state)?'running':state==='attention'?'attention':state==='completed'?'completed':child.derivedStatus;return {status,complete:status==='completed'&&child.tasks.length>0&&child.tasks.every(t=>t.status==='accepted'),details:{id:child.id,status,tasks:child.tasks.map(t=>({id:t.id,status:t.status,employee_id:t.employee_id,delivery_commit:t.delivery_commit,failure:['failed','blocked','unknown','needs_revision'].includes(t.status)?String(redact(t.result??'',false)).slice(-2000):null,recovery:t.recovery})),reports:childReports(child.plan_id),autonomy:child.autonomy?{state:child.autonomy.state,reason:child.autonomy.reason,contractDigest:child.autonomy.architecture?.digest,checks:child.autonomy.checks.map(c=>({id:c.id,status:c.status,fingerprint:c.fingerprint})),repairs:child.autonomy.repairs.map(r=>({id:r.id,status:r.status,attempt:r.attempt}))}:null,autonomyRecoveryFingerprint:child.autonomyRecoveryFingerprint??null}};},
   stopChild:id=>{const child=coordinator.sessionDetails(id);if(child.busy&&!child.tasks.length||child.derivedStatus==='completed')return;coordinator.stopSession(id,{revision:child.revision});}
 });
-// 工作项评论/回答通过唤醒队列进入 Bot 主循环；忙时保留队列等下一次触发。
-assistantWake=(botId,wake)=>assistant.wakeForBot(botId,{itemId:wake.item_id,reason:wake.reason,payload:wake.payload}).woken;
+// 工作项评论/回答、Bot 消息与自动化通过唤醒队列进入 Bot 主循环；忙时保留队列等下一次触发。
+// 唤醒内容在这里按 reason 读取完整正文，避免把长提示词塞进 4000 字符的唤醒载荷。
+function botWakeEvidence(wake){
+  const payload=wake.payload&&typeof wake.payload==='object'?wake.payload:{};
+  if(wake.reason==='automation'){
+    const saved=row('SELECT name,prompt FROM bot_automations WHERE id=?',String(payload.automationId??''));
+    if(!saved)return null;
+    return {kind:'bot_automation',content:`自动化「${saved.name}」已到触发时间。请按以下要求继续：\n${saved.prompt}`.slice(0,8000)};
+  }
+  if(wake.reason==='bot-message'||wake.reason==='bot-message-reply'){
+    const saved=row('SELECT * FROM bot_messages WHERE id=?',String(payload.messageId??''));
+    if(!saved)return null;
+    const sender=row('SELECT name FROM bots WHERE id=?',saved.from_bot_id);
+    const label={question:'提问',handoff:'工作交接',reply:'回复'}[saved.type]??saved.type;
+    const instruction=saved.type==='reply'
+      ?(payload.noAutoReply===true?'这是对方的回复。除非出现新的工作项或新的问题，不要再次回复。':'这是对方的回复，并带有新的工作项或问题。请按需继续处理。')
+      :'请阅读消息，必要时通过 POST /api/bot-messages/<消息 id>/reply 回复；每条消息只回复一次。';
+    return {kind:'bot_message',content:`Bot「${sender?.name??saved.from_bot_id}」发来一条${label}（消息 ${saved.id}，会话 ${saved.chat_id}）。\n${instruction}\n\n正文：\n${saved.body}`.slice(0,8000)};
+  }
+  return {};
+}
+// 一次唤醒会消费该 Bot 队列里的全部待处理事件；这里把它们的内容合成一个系统事件，
+// 避免「只注入第一条、其余被 drain 掉」导致后到的消息或自动化提示词丢失。
+assistantWake=(botId,wake)=>{
+  const pending=botWakeQueue.pending(botId,20);
+  const evidences=[];
+  for(const item of pending){
+    const evidence=botWakeEvidence(item);
+    if(evidence!==null)evidences.push({wake:item,evidence});
+  }
+  if(!evidences.length)return false;
+  const first=evidences[0];
+  const content=evidences.length===1
+    ?first.evidence.content
+    :evidences.map(item=>item.evidence.content??'Bot 工作项有新动态，请查看后决定是否继续或向 owner 汇报。').join('\n\n---\n\n').slice(0,8000);
+  const kind=evidences.length===1?(first.evidence.kind??'bot_item_wake'):'bot_wake_batch';
+  return assistant.wakeForBot(botId,{itemId:first.wake.item_id,reason:first.wake.reason,payload:first.wake.payload,kind,content}).woken;
+};
 export const personalMemory=createPersonalMemory(store,join(dataDir,'personal-memory'),{defaultBotId:botRegistry.defaultBotId()});
 export const assistantGateway=createAssistantGateway(store,id=>assistantProject(id).path);
 export const assistantChannels=createChannelRelay(store,assistant);
@@ -2507,6 +2559,19 @@ export const askBotItem=(id,input)=>botItemRoute(()=>{const saved=botItemRecord(
 export const answerBotItem=(id,askId,input)=>botItemRoute(()=>{const saved=botItemRecord(id);return botItems.answer(saved.bot_id,saved.id,String(askId),input);})();
 export const startBotItemWorker=(botId,input)=>botItemRoute(()=>botWorker.startWorker(String(botId),String(input.itemId??''),input))();
 export const botItemWorkers=botId=>botItemRoute(()=>{const id=botIdOf(botId);return {botId:id,workers:botWorker.workers(id)};})();
+// ===== Bot 消息与自动化 =====
+// 消息只经 bot-messaging 读写；自动化只经 bot-automations 调度，HTTP 层不直接改调度字段。
+function botOpsRoute(fn){return (...args)=>{try{return fn(...args);}catch(error){if(error instanceof BotItemError||error instanceof BotError)throw new ToolError(error.code,error.message,'correct_input',error.details??{},error.status);throw error;}};}
+export const listBotMessages=(query={})=>botOpsRoute(()=>{const botId=botIdOf(query.botId);return {botId,messages:botMessages.list(botId,{box:query.box||'inbox'})};})();
+export const sendBotMessage=input=>botOpsRoute(()=>botMessages.send(botIdOf(input.botId),input))();
+export const botMessageDetails=(id,query={})=>botOpsRoute(()=>botMessages.get(botIdOf(query.botId),String(id)))();
+export const replyBotMessage=(id,input)=>botOpsRoute(()=>botMessages.reply(botIdOf(input.botId),String(id),input))();
+export const listBotAutomations=(query={})=>botOpsRoute(()=>{const botId=botIdOf(query.botId);return {botId,automations:botAutomations.list(botId)};})();
+export const botAutomationDetails=(id,query={})=>botOpsRoute(()=>botAutomations.get(botIdOf(query.botId),String(id)))();
+export const createBotAutomation=input=>botOpsRoute(()=>botAutomations.create(botIdOf(input.botId),input))();
+export const updateBotAutomation=(id,input)=>botOpsRoute(()=>botAutomations.update(botIdOf(input.botId),String(id),input))();
+export const deleteBotAutomation=(id,input={})=>botOpsRoute(()=>{botAutomations.remove(botIdOf(input.botId),String(id));return {deleted:true};})();
+export const ingestBotAutomationEvent=input=>botOpsRoute(()=>botAutomations.ingestEvent(input))();
 export const assistantOptimization=assistant.setOptimization;
 export const assistantCompact=assistant.compact;
 export const assistantEvents=assistant.eventPage;

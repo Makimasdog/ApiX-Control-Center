@@ -76,6 +76,8 @@ import { createAssistantSession, assistantSession, assistantSessions, desktopWor
 import { listBots, createBot, updateBot, deleteBot } from '../../control-plane.mjs';
 // Bot 工作项与编排
 import { listBotItems, botItemDetails, createBotItem, updateBotItem, transitionBotItem, commentBotItem, askBotItem, answerBotItem, startBotItemWorker, botItemWorkers } from '../../control-plane.mjs';
+// Bot 消息与自动化
+import { listBotMessages, sendBotMessage, botMessageDetails, replyBotMessage, listBotAutomations, botAutomationDetails, createBotAutomation, updateBotAutomation, deleteBotAutomation, ingestBotAutomationEvent } from '../../control-plane.mjs';
 
 /**
  * requiredProject - 从查询参数中提取必需的 projectId
@@ -157,6 +159,19 @@ export const apiRoutes=[
   // 每个 Bot 的 worker 视图与从工作项直接开工。
   get(/^\/api\/bots\/([^/]+)\/workers$/,({m})=>botItemWorkers(m[1])),
   post(/^\/api\/bots\/([^/]+)\/workers$/,({m,body})=>startBotItemWorker(m[1],body),configLimit),
+  // ── Bot 消息与自动化 ──
+  // 消息收发按 message id 定位，跨 Bot 读取由 bot-messaging 返回 404。
+  get(/^\/api\/bot-messages$/,({query})=>listBotMessages({botId:query.get('botId')??undefined,box:query.get('box')??undefined})),
+  post(/^\/api\/bot-messages$/,({body})=>sendBotMessage(body),messageLimit),
+  get(/^\/api\/bot-messages\/([^/]+)$/,({m,query})=>botMessageDetails(m[1],{botId:query.get('botId')??undefined})),
+  post(/^\/api\/bot-messages\/([^/]+)\/reply$/,({m,body})=>replyBotMessage(m[1],body),messageLimit),
+  // events 必须排在 /:id 之前，否则会被当成自动化标识。
+  get(/^\/api\/bot-automations$/,({query})=>listBotAutomations({botId:query.get('botId')??undefined})),
+  post(/^\/api\/bot-automations$/,({body})=>createBotAutomation(body),configLimit),
+  post(/^\/api\/bot-automations\/events$/,({body})=>ingestBotAutomationEvent(body),configLimit),
+  get(/^\/api\/bot-automations\/([^/]+)$/,({m,query})=>botAutomationDetails(m[1],{botId:query.get('botId')??undefined})),
+  post(/^\/api\/bot-automations\/([^/]+)$/,({m,body})=>updateBotAutomation(m[1],body),configLimit),
+  post(/^\/api\/bot-automations\/([^/]+)\/delete$/,({m,body})=>deleteBotAutomation(m[1],body),configLimit),
   get(/^\/api\/personal-memory$/,({query})=>personalMemory.list(query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,query})=>personalMemory.get(m[1],m[2],query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/sessions\/([^/]+)\/recall$/,({m})=>personalMemory.recallForSession(m[1])),

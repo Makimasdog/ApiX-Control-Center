@@ -25,7 +25,7 @@ import {createOwnerAccess,ownerLoginHtml} from './src/infrastructure/owner-acces
 import { createServer } from "node:http";
 import {staticFilePath} from './src/infrastructure/static-files.mjs';
 import {apiRoutes,requiredProject} from './src/infrastructure/api-routes.mjs';
-import { authenticateAgent, agentTeam, superviseWorkerMessage, receiveAgentMessages, sendAgentMessage, handleAgentMessage, closeAgentRuntimes,closeMcpConnections, assistantChannels, assistantGateway} from './control-plane.mjs';
+import { authenticateAgent, agentTeam, superviseWorkerMessage, receiveAgentMessages, sendAgentMessage, handleAgentMessage, closeAgentRuntimes,closeMcpConnections, assistantChannels, assistantGateway, botAutomations} from './control-plane.mjs';
 import { readFile, stat } from "node:fs/promises";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -204,6 +204,7 @@ const server=createServer(async (request,response)=>{
 }).listen(port, "127.0.0.1", () => {
   const standalone=process.argv.includes('--gateway');
   assistantGateway.start(standalone?'standalone':'embedded');
+  botAutomations.start();
   if(standalone)assistantChannels.start(process.env.APIX_MESSAGE_CHANNELS??'');
   process.stdout.write(`ApiX Web: http://127.0.0.1:${port}\n`);
 });
@@ -213,7 +214,7 @@ const server=createServer(async (request,response)=>{
 // 2. 10 秒兜底定时器避免关闭无限等待；未确认的运行在重启后仍按 unknown 处理（unref 不阻塞进程退出）
 // shuttingDown 标志防止信号重复触发导致多次退出
 let shuttingDown=false;
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{if(shuttingDown)return;shuttingDown=true;assistantGateway.stop();server.close();setTimeout(()=>process.exit(0),10000).unref();void Promise.allSettled([assistantChannels.stop(),closeMcpConnections(),closeAgentRuntimes()]).finally(()=>process.exit(0));});
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{if(shuttingDown)return;shuttingDown=true;assistantGateway.stop();botAutomations.stop();server.close();setTimeout(()=>process.exit(0),10000).unref();void Promise.allSettled([assistantChannels.stop(),closeMcpConnections(),closeAgentRuntimes()]).finally(()=>process.exit(0));});
 // ===== 未捕获错误兜底 =====
 // 此前没有任何兜底：漏一个 .catch 就会按 Node 默认行为直接杀进程，
 // 所有在跑的 Agent 会留在无法核对的中间态，而 stderr 里什么都没有。
