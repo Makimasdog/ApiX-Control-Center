@@ -1,10 +1,12 @@
 import {interactionForm,type RuntimeInteraction} from './runtime-interaction-form.js';
 import {instructionState} from './execution-view.js';
 import {html} from './html.js';
-import {foldAgentRun,type RunEvent} from './agent-run-model.js';
+import {groupRunEvents,type RunEvent} from './agent-run-model.js';
+import {runGroupsView} from './run-group-view.js';
+import {emptyState, skeletonList} from './ui.js';
 
 const phases:Record<string,string>={executing:'运行中',waiting_input:'等待回答',waiting_approval:'等待批准',closing:'正在关闭',stopping:'正在停止',unknown:'停止或执行未确认',completed:'执行结束，待验证',failed:'失败',cancelled:'已取消'};
-let selection=0,runId='',taskId='',timer:ReturnType<typeof setTimeout>|undefined,events:RunEvent[]=[],cursor:number|null=null;
+let selection=0,runId='',taskId='',timer:ReturnType<typeof setTimeout>|undefined,events:RunEvent[]=[],cursor:number|null=null,expandedGroups=new Set<string>(),groupSignature='';
 const dialog=document.createElement('dialog');dialog.className='agent-run-dialog';dialog.setAttribute('aria-label','Agent任务过程与成果');document.body.append(dialog);
 async function api(path:string,body?:unknown){const response=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error??'读取失败');return result;}
 const panel=document.createElement('section');panel.className='agent-run-panel';dialog.append(panel);
@@ -33,17 +35,21 @@ async function load(generation:number){
   try{
     const base='/api/runs/'+encodeURIComponent(runId),[info,page,interactions]=await Promise.all([api(base+'/runtime'),api(base+'/runtime-events'+(cursor?'?afterId='+cursor:'')),api(base+'/interactions')]);
     if(generation!==selection||!opened)return;
-    const follow=field('[data-process]').scrollHeight-field('[data-process]').scrollTop-field('[data-process]').clientHeight<60;
+    const process=field('[data-process]');
+    const follow=process.scrollHeight-process.scrollTop-process.clientHeight<60;
+    const previousScroll=process.scrollTop;
     events.push(...page.items);if(page.nextCursor)cursor=page.nextCursor;field('[data-phase]').textContent=`${info.backend==='codex-app-server'?'Codex（App Server 试验）':info.backend==='claude-agent-sdk'?'Claude（SDK 试验）':'CLI'} · ${phases[info.phase]??info.phase} · ${info.active?'运行资源活跃':info.stopEvidence==='quiescent'?'已确认停止':info.stopEvidence==='root_exited'?'根进程已退出':'停止未确认'} · ${info.pendingInteractions} 项待处理`;
-    const nodes=foldAgentRun(runId,events);if(nodes.length)field('[data-process]').querySelector('[data-process-empty]')?.remove();else if(!field('[data-process]').querySelector('[data-process-empty]'))field('[data-process]').insertAdjacentHTML('beforeend',html`<p data-process-empty>${info.backend==='cli'?'旧 CLI 没有统一过程帧；可查看本 Run 的公开报告或原始事件诊断。':'尚无公开过程事件，等待运行时更新。'}</p>`);
-    if(!info.active&&!field('[data-report]').dataset.loaded){const details=await api('/api/tasks/'+encodeURIComponent(taskId)+'/details');if(generation!==selection||!opened)return;field('[data-report]').dataset.loaded=runId;const reports=(details.artifacts??[]).filter((artifact:any)=>artifact.run_id===runId&&artifact.kind==='agent-response');field('[data-report]').innerHTML=reports.length?reports.map((report:any)=>html`<details><summary>本 Run 的公开报告（不是验证证据）</summary><pre>${report.content}</pre></details>`).join(''):'<p>本 Run 没有保存公开报告。</p>';}
-    for(const node of nodes){
-      let element=[...panel.querySelectorAll<HTMLElement>('[data-node]')].find(e=>e.dataset.node===node.id);
-      if(!element){const details=document.createElement('details');details.dataset.node=node.id;const summary=document.createElement('summary');summary.textContent=node.kind==='output'?'Agent公开输出':node.text;const pre=document.createElement('pre');details.append(summary,pre);field('[data-process]').append(details);element=details;}
-      element.querySelector('pre')!.textContent=node.kind==='output'?node.text:node.text+' · '+(node.status??'');
-      if(node.kind!=='output')element.querySelector('summary')!.textContent=node.text+' · '+(node.status??'');
+    const grouping=groupRunEvents(runId,events);
+    const groupKey=grouping.groups.map(group=>`${group.id}:${group.count}:${group.status}:${group.body.length}`).join('|');
+    if(groupKey!==groupSignature){
+      groupSignature=groupKey;
+      for(const group of grouping.groups)if(group.running||group.error)expandedGroups.add(group.id);
+      process.innerHTML=grouping.total
+        ? runGroupsView(grouping,{openIds:expandedGroups})
+        : emptyState('还没有运行事件',info.backend==='cli'?'旧 CLI 没有统一过程帧；可查看本 Run 的公开报告或原始事件诊断。':'事件到达后会自动出现在这里。');
     }
-    if(follow)field('[data-process]').scrollTop=field('[data-process]').scrollHeight;
+    if(follow)process.scrollTop=process.scrollHeight;else process.scrollTop=previousScroll;
+    if(!info.active&&!field('[data-report]').dataset.loaded){const details=await api('/api/tasks/'+encodeURIComponent(taskId)+'/details');if(generation!==selection||!opened)return;field('[data-report]').dataset.loaded=runId;const reports=(details.artifacts??[]).filter((artifact:any)=>artifact.run_id===runId&&artifact.kind==='agent-response');field('[data-report]').innerHTML=reports.length?reports.map((report:any)=>html`<details><summary>本 Run 的公开报告（不是验证证据）</summary><pre>${report.content}</pre></details>`).join(''):'<p>本 Run 没有保存公开报告。</p>';}
     const signature=JSON.stringify(interactions);if(field('[data-interactions]').dataset.signature!==signature&&!field('[data-interactions]').contains(document.activeElement)){
       field('[data-interactions]').dataset.signature=signature;
       const items:RuntimeInteraction[]=interactions;
@@ -67,8 +73,11 @@ async function load(generation:number){
 }
 export function openAgentRun(run:string,task:string,inWorkspace=false){
   saveDraft();opener=document.activeElement as HTMLElement;opened=true;workspace=inWorkspace;
-  selection++;clearTimeout(timer);runId=run;taskId=task;events=[];cursor=null;
+  selection++;clearTimeout(timer);runId=run;taskId=task;events=[];cursor=null;expandedGroups=new Set<string>();groupSignature='';
   panel.innerHTML=html`<header><div><h2>Agent任务 · Run ${run.slice(0,8)}</h2><p data-task-name>正在读取任务…</p><small data-origin></small></div><div class="agent-run-actions"><button class="text-action" type="button" data-show-results>成果与检查 ↓</button><button class="outline-button" type="button" data-close aria-label="关闭Agent过程">关闭</button></div></header><p data-phase>正在读取…</p><p data-error role="alert"></p><div class="agent-run-layout"><section><details open><summary>公开执行过程</summary><div data-process class="agent-run-process"></div></details><button class="outline-button" data-more hidden>继续加载历史</button><button class="outline-button" data-retry hidden>重试加载</button><div data-interactions></div><div data-deliveries></div><form data-guidance hidden><label>给当前Agent的指导<textarea name="content" maxlength="16000" required></textarea></label><label>投递方式<select name="mode"><option value="steer">运行中指导</option><option value="queue">排队补充</option></select></label><button class="outline-button">发送给Agent</button><p data-delivery role="status"></p></form></section><aside data-results><h3>成果与检查</h3><button class="text-action" type="button" data-show-process>返回过程与互动 ↑</button><p>执行结束不代表验收通过；文件、验证和冻结仍以任务证据为准。</p><button class="outline-button" data-artifacts>查看代码差异与交付</button><div data-report></div><div data-verification>实际验证：尚未读取，不能认定为通过。</div><div data-artifact-view></div></aside></div>`;
+  const process=field('[data-process]');
+  process.addEventListener('toggle',event=>{const details=(event.target as Element).closest<HTMLDetailsElement>('details[data-run-group]');if(!details?.dataset.runGroup)return;if(details.open)expandedGroups.add(details.dataset.runGroup);else expandedGroups.delete(details.dataset.runGroup);},true);
+  process.innerHTML=skeletonList(3,'正在读取运行过程');
   let coordinationId:string|null=null;const version=selection;void api('/api/tasks/'+task+'/details').then(details=>{if(selection!==version)return;coordinationId=details.coordinationSessionId;field('[data-task-name]').textContent=details.task.prompt;field('[data-origin]').textContent=(details.task.employee_name??details.task.runtime)+' · '+details.task.project_name;field('[data-verification]').innerHTML=details.verification?.length?details.verification.map((check:any)=>html`<details><summary>宿主检查 ${check.id} · ${check.status}</summary><pre>${JSON.stringify(check.body,null,2)}</pre></details>`).join(''):'<p>本任务尚无宿主验证记录（未验证）。</p>';}).catch(error=>{if(selection===version)field('[data-error]').textContent=String(error instanceof Error?error.message:error);});
   field('[data-show-results]').addEventListener('click',()=>field('[data-results]').scrollIntoView({block:'start'}));
   field('[data-show-process]').addEventListener('click',()=>panel.scrollIntoView({block:'start'}));
