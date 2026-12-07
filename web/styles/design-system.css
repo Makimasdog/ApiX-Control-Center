@@ -1362,7 +1362,10 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
     height: 100dvh; padding: var(--s-5) var(--s-4); border-right: 1px solid var(--border);
     transform: translateX(-100%); box-shadow: var(--shadow-3);
   }
-  body[data-navigation-open] .sidebar, body[data-navigation-open]:has(#page-assistant.active-page) .sidebar { transform: none; }
+  /* 打开时保留一个合成层：Chromium 133 在 transform 从 translateX(-100%) 回到 none 后，
+     偶发把抽屉里 position:fixed 的气泡面板排除在绘制/命中之外（面板有尺寸但点不到）。
+     保持非 none 的 transform 让面板有稳定的包含块，实测可消除该状态。 */
+  body[data-navigation-open] .sidebar, body[data-navigation-open]:has(#page-assistant.active-page) .sidebar { transform: translateZ(0); }
   .sidebar .nav-item { min-height: 44px; }
   .topbar { height: 56px; min-height: 56px; padding: 0 var(--gutter); }
   .topbar .preview-chip, .topbar-divider { display: none; }
