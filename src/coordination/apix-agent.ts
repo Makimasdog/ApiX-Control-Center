@@ -20,6 +20,7 @@ import { taskProfile } from './scheduling.js';
 import {parseArchitecture,type Architecture,type CheckCommand} from './architecture.js';
 import {classifyFault} from '../recovery/fault-policy.js';
 import {answerWorkerQuestion,type WorkerQuestionReview} from './worker-question.js';
+import {answerBotQuestion,type BotQuestionAnswer,type BotQuestionContext} from './bot-question.js';
 
 /**
  * parse - 解析模型 JSON 回复，失败时提供友好错误提示
@@ -260,6 +261,7 @@ export function createApiXAgent(backend: ModelBackend) {
     if(object(answer).nonce!==nonce)throw new Error('模型未返回有效连接测试结果');
   }
   const reviewWorkerQuestion:WorkerQuestionReview=(request,evidence,context)=>answerWorkerQuestion(backend,request,evidence,context);
-  return { discuss, architect, review, plan, guide, testConnection, reviewWorkerQuestion };
+  const answerAsBot:BotQuestionAnswer=(request,context,inference)=>answerBotQuestion(backend,request,context,inference);
+  return { discuss, architect, review, plan, guide, testConnection, reviewWorkerQuestion, answerAsBot };
 }
 export type ApiXAgent = ReturnType<typeof createApiXAgent>;

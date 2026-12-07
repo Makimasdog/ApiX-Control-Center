@@ -2266,7 +2266,7 @@ async function reviewNativeWorkerQuestion(runId,request,signal){
   const taskForRun=()=>row("SELECT t.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
   const task=taskForRun();
   const scope=task&&coordinator.workerQuestionScope(task);
-  if(!scope)return null;
+  if(!scope)return task?await reviewBotItemQuestion(runId,task,request,signal):null;
   const evidence=await workerQuestionEvidence(task,scope,signal);
   if(!evidence||signal.aborted)return null;
   const reply=await coordinator.resolveWorkerQuestion(task,request,scope,evidence,signal);
@@ -2276,6 +2276,37 @@ async function reviewNativeWorkerQuestion(runId,request,signal){
   if(!updated||current.plan_id!==task.plan_id||updated.workflowVersion!==scope.workflowVersion||
     updated.autonomyVersion!==scope.autonomyVersion)return null;
   return reply;
+}
+/**
+ * reviewBotItemQuestion - 工作项任务的提问交给 Bot 自己回答
+ *
+ * 只有关联了 Bot 工作项的运行才走这条路径：Bot 有材料依据就代答，
+ * 没依据或涉及不可逆外发就把问题写进工作项，工作项转入 needs-you，
+ * 回到 owner 原来的「待你拍板」路径。
+ */
+async function reviewBotItemQuestion(runId,task,request,signal){
+  const item=botItems.itemsForRun(runId)[0];
+  if(!item)return null;
+  const bot=row('SELECT id,name,purpose,template,status FROM bots WHERE id=?',item.bot_id);
+  if(!bot||bot.status!=='active')return null;
+  const home=botRegistry.contextFor(bot.id);
+  const project=row('SELECT name,description FROM projects WHERE id=?',task.project_id);
+  const reply=await coordinator.resolveBotQuestion(task,request,{
+    bot:{name:bot.name,purpose:bot.purpose,template:bot.template},
+    soul:home?.soul?.text??null,
+    memory:[...(home?.memory.titles??[]),...(home?.memory.firstLines??[])],
+    task:task.prompt,
+    project:[project?.name,project?.description].filter(Boolean).join('：'),
+  },signal);
+  if(signal.aborted)return null;
+  if(reply)return reply;
+  const questions=Array.isArray(request?.questions)?request.questions:[];
+  if(!questions.length)return null;
+  const question=(questions.length===1?String(questions[0].question??''):questions.map((q,index)=>`${index+1}. ${String(q.question??'')}`).join('\n')).slice(0,2000);
+  const options=[...new Set(questions.flatMap(q=>Array.isArray(q.options)?q.options.map(option=>String(option.label??'')).filter(Boolean):[]))].slice(0,20);
+  try{botItems.ask(bot.id,item.id,{question,options});}
+  catch(error){event(runId,'apix','bot_item_ask_failed',{message:error.message});}
+  return null;
 }
 async function workerQuestionEvidence(task,scope,signal){
   const parent=rows(`WITH delegation AS (
