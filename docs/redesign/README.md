@@ -32,7 +32,7 @@
 | 7 | [`07-acceptance.md`](07-acceptance.md) | 9 组共 56 条可勾选验收项，`[u]` 可断言 / `[m]` 人工二值 | 验收清单 |
 | 8 | [`08-out-of-scope.md`](08-out-of-scope.md) | 20 条主动放弃的方向，含"最优不可行 → 次优"说明 | 明确不做 |
 | 9 | [`../../web/styles/tokens.css`](../../web/styles/tokens.css) | 令牌层参考实现：新增空间/排版/圆角/动效/层级 + 现有色值副本 + 两处对比度修正 | 令牌落地 |
-| 10 | [`09-interaction-motion-refresh.md`](09-interaction-motion-refresh.md) | 2026-12-07 交互与动效落地记录：共享基元、Bot 面板状态、B4 过程分组、72 组合验收与未验证项；第 8 节补深色表面层级、版式节奏、标题阶梯、390px 压字修复与 [before/after 截图](visual-refresh-2026-12/) | 改动记录 |
+| 10 | [`09-interaction-motion-refresh.md`](09-interaction-motion-refresh.md) | 2026-12-07 交互与动效落地记录：共享基元、Bot 面板状态、B4 过程分组、72 组合验收与未验证项；第 8 节补深色表面层级、版式节奏、标题阶梯、390px 压字修复与 [before/after 截图](../../协作/截图/2026-12/) | 改动记录 |
 
 阅读顺序：01 → 02 → 03 → 04 → 05 → 06 → 07 → 08。排期看 06，实现细节看 03/04，提测看 05/07。
 

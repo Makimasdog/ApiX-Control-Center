@@ -107,13 +107,18 @@ APIX_PLAYWRIGHT_MODULE=E:/Projects/wyy/ApiX-Control-Center/.tmp/apix-full-playwr
 | 角色 | 改前 | 改后 | 依据 |
 | --- | --- | --- | --- |
 | `--theme-border`（深色） | `--p-neutral-5` 实色灰 | `--p-white-8` = `rgba(255,255,255,.08)` | T3 Code `#ffffff14`、Orca `#ffffff12`，两档合成 8% |
-| `--theme-border-control`（深色） | `--p-neutral-6` 实色灰 | `--p-white-15` = `rgba(255,255,255,.15)` | Orca 输入描边 `#ffffff26` |
+| `--theme-border-control`（深色） | `--p-ink-3` = `#242428` | `--p-white-36` = `rgba(255,255,255,.36)` | Orca 的 15% 只有 1.54:1，不能当控件描边；36% 是六档底色都过 3:1 的最低档 |
+| `--theme-border-control`（浅色） | `--p-neutral-6` = `#d8d8d2` | `--p-slate-control` = `#848e9f` | B1 登记值；`#d8d8d2` 对白只有 1.43:1，等于撤回了 B1 |
 | `--theme-surface-float`（深色） | 无，浮层用 `--surface-raised` 实色 | `--p-float-96` = `rgba(22,22,24,.96)` | Orca 对话框 `#171717f5` |
-| 浅色三档 | 不变 | 不变 | 浅底上白叠加不可见，继续用实色 neutral |
+| `--theme-border`/`--theme-surface`（浅色） | 不变 | 不变 | 浅底上白叠加不可见，继续用实色 neutral |
+
+**控件描边（第二轮复核修正）。** 第一版把 `--theme-border-control` 深色也改成 15% 白，实测对卡面只有 1.54:1、对画布 1.71:1，跌破 `07-acceptance.md` 7.3 的 ≥3:1 可断言项；浅色 `#d8d8d2` 对白 1.43:1，同样跌破。现在深色用 36% 白，合成值在六档底色上分别是画布 3.14、卡面 3.34、抬升 3.34、悬浮 3.31、内嵌 3.25、选中 3.27；浅色用 B1 已登记的 `#848e9f`，对白 3.31、对侧栏 3.08。注意 35% 在 8 位合成后画布上是 2.998，四舍五入看似 3.00 但不稳，所以取 36%。`--p-white-15` 只有控件描边一个消费者，直接改名为 `--p-white-36`，不留死值。
 
 叠加的意义是边界跟着底走：同一条 8% 白线叠在画布上比叠在卡面上暗一档，卡片边界自然浮出来，不需要为每一层单独调灰。
 
-半透明只给浮层（对话框、气泡面板、抽屉），卡片仍是实色 `--theme-surface`。原因是 `verify-ui.mjs` 的对比度探针按单层颜色计算，不做 alpha 合成；卡片一旦半透明，探针读到的比值就不代表真实观感。
+半透明只给浮层（对话框、气泡面板、抽屉），卡片仍是实色 `--theme-surface`。原因是常规对比度探针按单层颜色计算；卡片一旦半透明，正文就得按它下面的每一层底色分别算，结论会随滚动位置变。
+
+**浮层的处理方式：纳入探针，不定死。** 浮层 96% 不透明，压在画布上合成约 `#151517`、压在卡面上约 `#161618`、压在抬升/悬浮/内嵌/选中上又各不同。如果把它"定死为对画布的固定合成值"，就忽略了它实际可以盖在卡片、悬浮态、选中态之上，等于挑了一个最有利的底色。现在 `verify-ui.mjs` 把 `--surface-float` 与六档底色（`--app-bg`、`--surface`、`--surface-raised`、`--surface-hover`、`--surface-inset`、`--nav-active`）逐档合成，再配 `--text-primary`/`--text-secondary`/`--text-muted` 算 18 组比值，全部 ≥4.5:1 才算过。最差一档是浮层压选中态 `#242428`：主文字 15.18、次文字 6.58、弱化文字 5.38。这条断言与控件描边断言一起进 `test:ui:browser`，两套主题都跑。
 
 落点 5 个文件：`tokens.css`（第 1 层新增三个 rgba 值，第 2 层改引用）、`design-system.css`（`dialog`/`.assistant-dialog`/`.editor-dialog`/`.sidebar-popover-panel`）、`assistant.css`、`desktop.css`（供应商抽屉）、`agent-workbench.css`（运行详情对话框）。提交 `8618bf7 style(web): 半透明描边与浮层表面`。
 
@@ -163,18 +168,20 @@ main 分支就有的缺陷：「协作工作台 · 尚未委派 Agent 任务」�
 
 改法是让这条回到文档流，只保留视觉降权（`opacity: .65`，展开时恢复 1），不再用绝对定位抢位置。窄屏另外把 `.assistant-main:has(.assistant-welcome)` 的 `padding-top` 归零、标题栏改 `position: static`，欢迎区在剩余高度里居中。
 
-对比图 `dark-390-assistant.png`：改前「协作工作台」与标题叠在一起，改后两者分行。
+对比图 `协作/截图/2026-12/20261207-视觉对比-深色-390-助手-改前.png` 与 `...-改后.png`：改前「协作工作台」与标题叠在一起，改后两者分行。
 
 ### 8.5 before/after 截图
 
-截图用 `visual-capture.mjs`，隔离夹具（`ApiX 界面验收项目`），不读个人数据。明暗 × 1440/390 × 五个路由，共 20 组：
+截图脚本是 `scripts/verification/visual-capture.mjs`（已提交，登记在 `scripts/README.md`），隔离夹具（`ApiX 界面验收项目`），不读个人数据。用法 `node scripts/verification/visual-capture.mjs before|after`，明暗 × 1440/390 × 五个路由，各 20 张。
 
-| 目录 | 说明 |
+截图按仓库约定放 `协作/截图/YYYY-MM/`（见 `docs/目录结构.md`：「新增审查和截图分别放协作的月度审查与截图子目录，不复制到源码旁」），不在 `docs/` 下另起目录。文件名 `YYYYMMDD-视觉对比-<主题>-<宽度>-<路由>-改前/改后.png`，与 `协作/截图/2026-10/` 已有的 `20261017-事件面板.png` 风格一致。
+
+| 文件组 | 说明 |
 | --- | --- |
-| [`visual-refresh-2026-12/before/`](visual-refresh-2026-12/before/) | 改前（`7f9e61f` 深色表面层级提交之前） |
-| [`visual-refresh-2026-12/after/`](visual-refresh-2026-12/after/) | 改后（`786876c` 版式节奏提交之后） |
+| [`协作/截图/2026-12/20261207-视觉对比-*-改前.png`](../../协作/截图/2026-12/) | 改前（`7f9e61f` 深色表面层级提交之前） |
+| [`协作/截图/2026-12/20261207-视觉对比-*-改后.png`](../../协作/截图/2026-12/) | 改后（本轮控件描边修正之后） |
 
-文件名 `${theme}-${width}-${route}.png`，route 取 `assistant`、`overview`、`settings`、`missions`、`knowledge`。
+主题取 `浅色`/`深色`，宽度取 `1440`/`390`，路由取 `助手`、`总览`、`设置`、`运行记录`、`知识库`。共 40 张（20 组 × 改前/改后）。
 
 肉眼可见的差异：
 
@@ -194,20 +201,25 @@ APIX_PLAYWRIGHT_MODULE=E:/Projects/wyy/ApiX-Control-Center/.tmp/apix-full-playwr
 
 `test:ui:browser` 输出 `{"passed":true,"cases":72,...}`，三套 Bot 面板回归全部通过。
 
-对比度探针（两套主题，七个前景/背景组合）：
+`verify-ui.mjs` 在原有七组语义色之外新增两条断言，两套主题都跑：
+
+- **控件描边**：`--border-control` 按实际底色合成后，对 `--surface` 与 `--app-bg` 都 ≥3:1。深色 36% 白的合成值 3.34 / 3.14；浅色实色 `#848e9f` 3.31 / 3.31。
+- **浮层文字**：`--surface-float` 与六档底色逐档合成，配 `--text-primary`/`--text-secondary`/`--text-muted` 共 18 组，全部 ≥4.5:1（最差 5.38）。
+
+`verify-ui.mjs` 的语义色报告（两套主题，七个前景/背景组合）：
 
 ```
-light {text-primary/surface 17.72, text-secondary/surface 7.73, text-muted/surface 5.68,
-       on-accent/accent 6.71, success/surface 5.02, warning/surface 6.1, danger/surface 6.42}  min 5.02
-dark  {text-primary/surface 16, text-secondary/surface 6.93, text-muted/surface 5.66,
-       on-accent/accent 4.65, success/surface 10.82, warning/surface 10.95, danger/surface 6.53}  min 4.65
+light {"text-primary":17.72,"text-secondary":7.73,"text-muted":5.68,"on-accent":6.71,
+       "success":4.76,"warning":5.59,"danger":5.58}   min 4.76
+dark  {"text-primary":16,"text-secondary":6.93,"text-muted":6.31,"on-accent":4.65,
+       "success":9.47,"warning":9.41,"danger":6.05}   min 4.65
 ```
 
-全部 ≥ 4.5:1。深色最低项是主按钮文字（4.65），浅色最低项是成功色（5.02），两者都不是本轮引入的色值。
+全部 ≥ 4.5:1。深色最低项是主按钮文字（4.65），浅色最低项是成功色（4.76），两者都不是本轮引入的色值。
 
 ### 8.7 未覆盖
 
 - 高 DPI、真实移动设备、屏幕阅读器未验收；截图只覆盖明暗两套主题的标准 DPI。
 - 悬浮与选中态在深色下的明度差没有单独量化，只做了肉眼复核。
-- 浮层半透明在内容滚动时的实际观感未逐页截图，只在对话框与抽屉上核对。
-- 深色描边改为白叠加后，浅色主题的描边未同步调整（浅底上白叠加不可见），两套主题的描边观感不完全对称。
+- 浮层半透明在内容滚动时的实际观感未逐页截图，只在对话框与抽屉上核对。对比度已按六档底色合成断言，但滚动时透出的内容本身不在断言范围内。
+- 深色描边改为白叠加后，浅色主题的描边是实色 `#848e9f`（B1 值），两套主题的描边观感不完全对称。

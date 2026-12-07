@@ -21,4 +21,6 @@ Windows x64 安装器生命周期验收使用 `npm run test:desktop:installer`�
 
 历史第二轮夹具保留在 `verification/legacy/verify-round2.mjs`，未适配当前 owner 鉴权与遗留 API 隔离；本轮实际自检在就绪探测超时，不能用于当前验收。当前验证请使用上方 package.json 入口。临时归档见 [目录规则](../docs/目录结构.md#临时产物)。
 
+视觉对比截图用 `scripts/verification/visual-capture.mjs before|after`：隔离夹具、明暗 × 1440/390 × 助手/总览/设置/运行记录/知识库五个路由，写入 `协作/截图/YYYY-MM/`，文件名 `YYYYMMDD-视觉对比-<主题>-<宽度>-<路由>-改前/改后.png`。改前与改后各跑一次，不提交到 `docs/` 下的源码目录。
+
 归档脚本回归：`powershell -NoProfile -File test/archive-local-artifacts.test.ps1`，覆盖占用失败不拆目录、预览、日志、重试及证据保留。

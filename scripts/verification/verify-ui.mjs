@@ -47,6 +47,7 @@ try {
       await page.waitForFunction(() => document.querySelector('[aria-current="page"]')?.dataset.pageTarget === 'assistant');
       if (width === 1440) {
         // 自定义属性的 getPropertyValue 仍可能返回 var() 文本；用探针元素让浏览器解析成 rgb()。
+        // 控件描边（--border-control）用独立探针：它可能带 alpha，需要按实际底色合成后算比值。
         const tokens = await page.evaluate(()=>{
           const read = name => {
             const probe = document.createElement('i');
@@ -59,6 +60,75 @@ try {
           return Object.fromEntries(['text-primary','text-secondary','text-muted','surface','app-bg','on-accent','accent','success','success-subtle','warning','warning-subtle','danger','danger-subtle'].map(name=>[name,read(name)]));
         });
         report.contrasts[theme] = Object.fromEntries([['text-primary','surface'],['text-secondary','surface'],['text-muted','app-bg'],['on-accent','accent'],['success','success-subtle'],['warning','warning-subtle'],['danger','danger-subtle']].map(([a,b])=>[a,Math.round(contrast(tokens[a],tokens[b])*100)/100]));
+        // 控件描边对两种底色都必须 ≥3:1：卡面 --surface 与画布 --app-bg。
+        // 深色描边是半透明白，必须在页面里按底色合成后再比；只读 rgba 原值会把 1.54:1 误报成合格。
+        const control = await page.evaluate(()=>{
+          // 每次读取用新探针：复用同一个元素改 style.color 会读到上一次的值。
+          const read = name => {
+            const probe = document.createElement('i');
+            probe.style.color = `var(--${name})`;
+            document.body.append(probe);
+            const value = getComputedStyle(probe).color;
+            probe.remove();
+            return value;
+          };
+          const parse = value => {
+            const m = String(value).match(/rgba?\(([^)]+)\)/);
+            const parts = m[1].split(',').map(v=>parseFloat(v));
+            return {rgb:parts.slice(0,3).map(v=>v/255), a:parts[3] ?? 1};
+          };
+          const raw = read('border-control');
+          const border = parse(raw);
+          const bases = {surface:parse(read('surface')), canvas:parse(read('app-bg'))};
+          const over = base => `rgb(${border.rgb.map((v,i)=>Math.round((v*border.a+base.rgb[i]*(1-border.a))*255)).join(',')})`;
+          return {
+            raw,
+            borderAtSurface: over(bases.surface),
+            surfaceBase: `rgb(${bases.surface.rgb.map(v=>Math.round(v*255)).join(',')})`,
+            borderAtCanvas: over(bases.canvas),
+            canvasBase: `rgb(${bases.canvas.rgb.map(v=>Math.round(v*255)).join(',')})`,
+          };
+        });
+        report.borderControl = report.borderControl ?? {};
+        report.borderControl[theme] = {
+          raw: control.raw,
+          againstSurface: Math.round(contrast(control.borderAtSurface, control.surfaceBase)*100)/100,
+          againstCanvas: Math.round(contrast(control.borderAtCanvas, control.canvasBase)*100)/100,
+        };
+        assert(report.borderControl[theme].againstSurface >= 3 && report.borderControl[theme].againstCanvas >= 3,
+          `控件描边对卡面/画布未达到 3:1（${theme}）：${JSON.stringify(report.borderControl[theme])}`);
+        // 浮层表面 96% 不透明，压在不同底色上会合成出不同明度；正文对比度按最坏的两档底色（画布、卡面）算。
+        const float = await page.evaluate(()=>{
+          const read = name => {
+            const probe = document.createElement('i');
+            probe.style.color = `var(--${name})`;
+            document.body.append(probe);
+            const value = getComputedStyle(probe).color;
+            probe.remove();
+            return value;
+          };
+          const parse = value => {
+            const m = String(value).match(/rgba?\(([^)]+)\)/);
+            const parts = m[1].split(',').map(v=>parseFloat(v));
+            return {rgb:parts.slice(0,3).map(v=>v/255), a:parts[3] ?? 1};
+          };
+          const raw = read('surface-float');
+          const layer = parse(raw);
+          const bases = {canvas:parse(read('app-bg')), surface:parse(read('surface')),
+            raised:parse(read('surface-raised')), hover:parse(read('surface-hover')),
+            inset:parse(read('surface-inset')), active:parse(read('nav-active'))};
+          const text = {primary:read('text-primary'), secondary:read('text-secondary'), muted:read('text-muted')};
+          const over = base => `rgb(${layer.rgb.map((v,i)=>Math.round((v*layer.a+base.rgb[i]*(1-layer.a))*255)).join(',')})`;
+          return {raw, bases:Object.fromEntries(Object.entries(bases).map(([name,base])=>[name,over(base)])), text};
+        });
+        report.floatContrast = report.floatContrast ?? {};
+        // 浮层 96% 不透明，压在六档底色上各合成一个值；配 --text-primary / --text-secondary / --text-muted 取最低。
+        report.floatContrast[theme] = Object.fromEntries(Object.entries(float.bases).map(([base,color])=>[base,
+          Object.fromEntries(Object.entries(float.text).map(([name,value])=>[name,Math.round(contrast(value,color)*100)/100]))
+        ]));
+        const floatRatios = Object.values(report.floatContrast[theme]).flatMap(set=>Object.values(set));
+        assert(floatRatios.every(ratio=>ratio>=4.5),
+          `浮层表面上的文字未达到 4.5:1（${theme}）：${JSON.stringify(report.floatContrast[theme])}`);
       }
       for (const route of routes) {
         // 对话页合并顶栏后，移动端菜单按钮是会话内 #assistant-menu；其余页面仍是 #navigation-toggle。
