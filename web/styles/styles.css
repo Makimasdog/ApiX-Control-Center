@@ -531,13 +531,11 @@ svg.icon {
   border-radius: 2px;
 }
 
-.conversation-header h1,
-.page-intro h1 {
-  margin: 9px 0 6px;
-  font-size: 29px;
-  letter-spacing: -1.2px;
-  line-height: 1.3;
-  font-weight: 750;
+.conversation-header h1 {
+  margin: var(--s-2) 0 0;
+  font-size: var(--fs-h1);
+  letter-spacing: -.01em;
+  line-height: var(--lh-h1);
   color: var(--text-primary);
 }
 
@@ -547,10 +545,10 @@ svg.icon {
 
 .conversation-header p,
 .page-intro p {
-  margin: 0;
+  margin: var(--s-2) 0 0;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: var(--fs-form);
+  line-height: var(--lh-form);
 }
 
 .outline-button,
@@ -1448,10 +1446,11 @@ svg.icon {
 }
 
 .item-card-title {
-  font-size: 13px;
-  margin: 13px 0 3px;
-  font-weight: 750;
-  letter-spacing: -0.2px;
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: -.01em;
   color: var(--text-primary);
 }
 
@@ -1551,7 +1550,7 @@ svg.icon {
 
 .resource-tabs {
   display: flex;
-  gap: 20px;
+  gap: var(--s-4);
   border-bottom: 1px solid var(--border);
   max-width: 1080px;
 }
@@ -1564,8 +1563,8 @@ svg.icon {
   border-bottom: 2px solid transparent;
   background: none;
   color: var(--text-secondary);
-  padding: 0 2px 13px;
-  font-size: 11px;
+  padding: 0 2px var(--s-3);
+  font-size: var(--fs-micro);
   font-weight: 700;
   transition: all var(--motion-expand);
 }
@@ -1588,9 +1587,9 @@ svg.icon {
   color: var(--accent);
 }
 
+/* 标签栏到内容的间距由 .resource-tabs 的 margin-bottom 统一给出（16），这里不再补内边距。 */
 .resource-panel {
   max-width: 1080px;
-  padding-top: 25px;
 }
 
 .resource-card.off {
@@ -1655,8 +1654,8 @@ svg.icon {
 
 .dialog-top h2 {
   margin: 0;
-  font-size: 18px;
-  letter-spacing: -0.5px;
+  font-size: var(--fs-h2);
+  letter-spacing: -.01em;
   color: var(--text-primary);
 }
 

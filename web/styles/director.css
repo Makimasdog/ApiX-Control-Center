@@ -3,7 +3,6 @@
 }
 
 .director-composer h2 {
-  font-size: 18px;
   margin: 0;
   color: var(--text-primary);
 }
@@ -45,8 +44,6 @@
 }
 
 .plan-head h2 {
-  font-size: 14px;
-  line-height: 1.5;
   margin: 0;
   max-width: 720px;
   color: var(--text-primary);

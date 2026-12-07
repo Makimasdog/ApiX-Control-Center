@@ -80,6 +80,7 @@
   padding: 7px 0;
 }
 
+.page-memory > .surface-card + .surface-card { margin-top: var(--s-4); }
 .memory-profile {
   max-width: 1080px;
 }
