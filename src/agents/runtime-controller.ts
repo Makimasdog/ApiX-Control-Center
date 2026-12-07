@@ -79,12 +79,13 @@ export function createRuntimeController(store:Store){
     const backend=employeeId?settings(employeeId).backend:'cli',fingerprint=digest(hooks.snapshot(input.runId));
     const provider=backend==='acp'?(employeeId?acpProvider(employeeId):null):null;
     if(backend==='acp'&&!provider)throw runtimeError('RUNTIME_INCOMPATIBLE','此员工尚未配置 ACP 代理，未启动新运行');
-    // ACP 代理是员工自己安装的受信程序：cwd 不含文件沙箱，拒绝以「只读」名义让它带着宿主权限运行。
-    if(backend==='acp'&&!input.fullAccess)throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，仅允许在完全授权（full_access）下运行；请先明确批准工具权限',409);
+    // ACP 代理是员工自己安装的受信程序，没有工作区文件沙箱：只读下不能启动，
+    // 否则「只读」只是名义上的。逐次确认（ask）与全自动都允许，审批由交互层处理。
+    if(backend==='acp'&&input.readOnly)throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能启动；请先明确批准工具权限',409);
     const continuation=row<{resume_run_id:string}>('SELECT resume_run_id FROM agent_runtime_continuations WHERE task_id=(SELECT task_id FROM runs WHERE id=?)',input.runId);
     const previous=continuation?row<any>('SELECT * FROM agent_run_bindings WHERE run_id=?',continuation.resume_run_id):null;
     const taskId=row<{task_id:string}>('SELECT task_id FROM runs WHERE id=?',input.runId)?.task_id??'';
-    const imported=taskId?sessionImport(taskId,employeeId,input.cwd,input.fullAccess):null;
+    const imported=taskId?sessionImport(taskId,employeeId,input.cwd,input.readOnly):null;
     // 导入会话与既有 native 延续互斥：同一任务只能有一个历史来源，避免把两段历史混进一次运行。
     if(imported&&previous)throw runtimeError('RUNTIME_INCOMPATIBLE','同一任务不能同时延续原运行与导入的 ACP 会话，请只选一种');
     if(previous&&(previous.backend!==backend||previous.config_fingerprint!==fingerprint||previous.cwd!==input.cwd||previous.stop_evidence!=='quiescent'||(provider?previous.provider_command!==provider.command:false)))throw runtimeError('RUNTIME_INCOMPATIBLE','原生延续配置、ACP 代理命令或工作区已变化，未启动新运行');
@@ -205,7 +206,10 @@ export function createRuntimeController(store:Store){
     try{const accepted=await active.send({messageId:message.id,content:input.content,mode:input.mode});if(handles.get(id)!==active)throw runtimeError('DELIVERY_UNKNOWN','运行在确认前已关闭');db.prepare('UPDATE agent_runtime_deliveries SET state=?,updated_at=? WHERE message_id=? AND run_id=?').run(accepted.state,now(),message.id,id);return {messageId:message.id,runId:id,delivery:accepted.state};}catch(error){if(error instanceof Error&&'code' in error&&['STALE_TURN','RUN_NOT_ACTIVE','RUNTIME_UNSUPPORTED'].includes(String(error.code))){db.prepare("UPDATE agent_runtime_deliveries SET state='rejected',updated_at=? WHERE message_id=? AND run_id=?").run(now(),message.id,id);throw error;}throw runtimeError('DELIVERY_UNKNOWN','指导已保存，接收未确认；请核对投递状态，不要重复发送');}
   }
   async function deliverExisting(id:string,messageId:string,content:string){
-    const mode=details(id).capabilities.steer?'steer':'queue',requestId='mailbox:'+messageId;
+    const info=details(id);
+    // ACP 的运行中指导是「取消当前回合并重开」，会丢掉正在进行的思考。
+    // 邮箱指导由系统自动投递，不替用户承担这个代价，ACP 一律排队到回合之间。
+    const mode=info.capabilities.steer&&info.backend!=='acp'?'steer':'queue',requestId='mailbox:'+messageId;
     if(row('SELECT message_id FROM agent_runtime_deliveries WHERE run_id=? AND request_id=?',id,requestId))return;
     const active=handles.get(id);if(!active?.send)return;guard(id);
     db.prepare("INSERT INTO agent_runtime_deliveries(message_id,run_id,request_id,input_hash,mode,state,updated_at) VALUES (?,?,?,?,?,'unknown',?)").run(messageId,id,requestId,digest({content,mode}),mode,now());hooks.claimed(messageId,id);
@@ -217,7 +221,7 @@ export function createRuntimeController(store:Store){
    * 员工、项目、目录、当前运行方式、代理命令与参数都必须与导入时一致，
    * 否则拒绝启动，绝不带着客户端传来的会话 ID 去 load 别人的历史。
    */
-  function sessionImport(taskId:string,employeeId:string|null,cwd:string,fullAccess?:boolean):AcpSessionImport|null{
+  function sessionImport(taskId:string,employeeId:string|null,cwd:string,readOnly?:boolean):AcpSessionImport|null{
     const saved=row<{employee_id:string;source_task_id:string|null;native_session_id:string;cwd:string;provider_command:string;provider_args_json:string;provider_version:number}>('SELECT employee_id,source_task_id,native_session_id,cwd,provider_command,provider_args_json,provider_version FROM agent_acp_session_imports WHERE task_id=?',taskId);
     if(!saved)return null;
     if(!employeeId)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话必须由同一员工继续，未启动运行');
@@ -231,7 +235,7 @@ export function createRuntimeController(store:Store){
     if(saved.cwd!==cwd)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话工作目录与本次运行不一致，未启动运行');
     const provider=acpProvider(employeeId);
     if(settings(employeeId).backend!=='acp'||!provider)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话只能由已选 ACP 的同一员工继续，未启动运行');
-    if(!fullAccess)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话没有文件沙箱，只能在完全授权下继续',409);
+    if(readOnly)throw runtimeError('RUNTIME_INCOMPATIBLE','导入的会话没有文件沙箱，只读模式下不能继续',409);
     let args:string[]=[];try{args=JSON.parse(saved.provider_args_json);}catch{/* 损坏记录按空参数处理，下面比对必然失败。 */}
     if(saved.provider_command!==provider.command||JSON.stringify(Array.isArray(args)?args:[])!==JSON.stringify(provider.args))throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理命令或参数已变化，导入的会话不能延续');
     // 代理版本在保存命令/参数/环境/能力时递增：版本不一致说明账号或绑定环境可能已换，禁止误续。

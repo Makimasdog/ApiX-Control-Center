@@ -66,6 +66,8 @@ async function load(generation:number){
     for(const form of panel.querySelectorAll<HTMLFormElement>('[data-interaction]')){const item=interactions.find((i:any)=>i.id===form.dataset.interaction);if(!item||item.state!=='pending')for(const button of form.querySelectorAll('button'))button.disabled=true;}
     field('[data-deliveries]').innerHTML=(info.deliveries??[]).map((delivery:any)=>html`<p>指导 ${delivery.message_id.slice(0,8)} · ${delivery.mode==='queue'?'排队补充':'运行中指导'} · ${instructionState('',delivery.state)}${delivery.state==='unknown'?'；请先核对，不要重复发送':''}</p>`).join('');
     const form=panel.querySelector<HTMLFormElement>('[data-guidance]')!,modes=Array.from(form.querySelectorAll<HTMLOptionElement>('option'));form.hidden=!info.active||!info.capabilities.queue&&!info.capabilities.steer;modes.forEach(o=>o.disabled=!info.capabilities[o.value]);
+    // ACP 的运行中指导实际是取消当前回合并重开，代价要写在选项上，不能只叫「运行中指导」。
+    for(const option of modes)if(option.value==='steer')option.textContent=info.backend==='acp'?'运行中指导（中断当前回合，重开后丢失本回合中间过程）':'运行中指导';
     if(!info.capabilities.steer)form.querySelector<HTMLSelectElement>('select')!.value='queue';
     field('[data-more]').hidden=!page.hasMore;field('[data-retry]').hidden=true;
     clearTimeout(timer);if(info.active||page.hasMore)timer=setTimeout(()=>void load(generation),page.hasMore?50:1200);

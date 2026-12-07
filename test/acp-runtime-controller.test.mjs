@@ -31,18 +31,26 @@ function fixture(work, {provider = null} = {}) {
   controller.setHooks(hooks);
   if (provider) providers.save('e', provider);
   const fakeCommand = process.execPath;
-  const input = {command: {executable: process.execPath, prefix: [resolve('test/fake-acp-agent.mjs')]}, args: [], cwd: process.cwd(), env: {...process.env}, runtime: 'acp', format: 'jsonl', prompt: '普通任务', runId: 'r', fullAccess: true};
+  const input = {command: {executable: process.execPath, prefix: [resolve('test/fake-acp-agent.mjs')]}, args: [], cwd: process.cwd(), env: {...process.env}, runtime: 'acp', format: 'jsonl', prompt: '普通任务', runId: 'r', fullAccess: true, readOnly: false};
   return Promise.resolve().then(() => work({db, store, controller, hooks, input, providers, change: () => state = {permission: 2}, fakeCommand})).finally(() => db.close());
 }
 const provider = (command = process.execPath, args = [resolve('test/fake-acp-agent.mjs')]) => ({name: 'fake-acp', command, args, env: {FAKE_ACP_FLAG: '1'}});
 
-test('ACP cannot be selected without a provider and a read-only run is refused', () => fixture(async h => {
+test('ACP cannot be selected without a provider and only read-only runs are refused', () => fixture(async h => {
   assert.equal(h.controller.options('e').find(o => o.backend === 'acp').enabled, false);
   assert.throws(() => h.controller.saveSettings('e', {backend: 'acp', expectedVersion: 0, acknowledgeExperimental: true}), e => e.code === 'RUNTIME_UNSUPPORTED');
   h.providers.save('e', provider(process.execPath));
   assert.equal(h.controller.options('e').find(o => o.backend === 'acp').enabled, true);
   h.controller.saveSettings('e', {backend: 'acp', expectedVersion: 0, acknowledgeExperimental: true});
-  assert.throws(() => h.controller.open({...h.input, fullAccess: false}, 'e'), e => e.code === 'RUNTIME_INCOMPATIBLE');
+  // 只读才是拒绝条件；逐次确认（fullAccess=false 但非只读）与全自动都允许启动。
+  assert.throws(() => h.controller.open({...h.input, readOnly: true}, 'e'), e => e.code === 'RUNTIME_INCOMPATIBLE');
+  const handle = h.controller.open({...h.input, fullAccess: false, readOnly: false}, 'e');
+  try {
+    for await (const event of handle.events) {
+      if (event.kind === 'runtime' && event.name === 'interaction.opened') await handle.answer(event.payload.interactionId, {decision: 'approve'});
+    }
+  } finally { await handle.close(); }
+  assert.equal(h.controller.details('r').backend, 'acp');
 }));
 
 test('ACP native continuation is refused when the configured provider command changed', () => fixture(async h => {

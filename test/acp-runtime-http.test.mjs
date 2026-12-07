@@ -24,28 +24,29 @@ test('ACP runs through the normal task entry with approval, usage and quiescent 
     assert.equal(details.acpProvider.name, '本地 ACP 夹具');
     await h.request('/api/employees/' + employee + '/runtime-settings', {expectedVersion: 0, backend: 'acp', acknowledgeExperimental: true});
     await h.request('/api/permissions', {projectId: h.projectId, subject: employee, mode: 'full_access', version: 0});
-    // ACP 没有工作区沙箱：在只读项目里必须被明确拒绝，而不是偷偷以宿主权限运行。
+    // 默认全自动：任务建好即排队，运行 ID 从任务详情读取，不需要再点审批。
     const task = await h.request('/api/tasks', {projectId: h.projectId, employeeId: employee, prompt: '执行加法测试'});
-    const {runId} = await h.request('/api/approvals/' + task.approvalId, {approved: true});
+    const runId = await until(async () => (await h.request('/api/tasks/' + task.taskId + '/details')).runs[0]?.id);
     const base = '/api/runs/' + runId;
-    const interaction = await until(async () => (await h.request(base + '/interactions')).find(i => i.state === 'pending'));
-    assert.equal((await h.request(base + '/runtime')).phase, 'waiting_approval');
-    const answer = {requestId: 'acp-answer-1', expectedPermissionVersion: interaction.permissionVersion, answer: {decision: 'approve'}};
-    assert.equal((await h.request(base + '/interactions/' + interaction.id + '/answer', answer)).delivery, 'accepted');
+    // 默认全自动：工具审批由 ApiX 代答 allow_once，不再停下来等人；审批记录仍留审计事件。
     const finished = await until(async () => {
       const d = await h.request('/api/tasks/' + task.taskId + '/details');
       return d.task.status === 'completed' && d;
     });
     assert(finished.task.result.includes('通过'), finished.task.result);
+    const interactions = await h.request(base + '/interactions');
+    assert(interactions.every(i => i.state !== 'pending'), '全自动运行不应留下待人处理的审批');
+    assert(interactions.some(i => i.kind === 'approval' && i.answerSource === 'apix'));
     const info = await h.request(base + '/runtime');
     assert.equal(info.backend, 'acp');
     assert.equal(info.stopEvidence, 'quiescent');
-    assert.equal(info.capabilities.steer, false);
+    assert.equal(info.capabilities.steer, true);
     assert.equal(info.capabilities.approvals, true);
     const page = await h.request(base + '/runtime-events?limit=200');
     assert(page.items.some(e => e.kind === 'tool.finished' && e.payload.status === 'completed'));
     assert(page.items.some(e => e.kind === 'usage.updated'));
     assert(page.items.some(e => e.kind === 'runtime.probe'));
+    assert(page.items.some(e => e.kind === 'interaction.auto_approved'), '自动审批必须留审计事件');
     const employeeDetails = await h.request('/api/employees/' + employee + '/details');
     // 与现有 Claude 口径一致：input 含 cache read（11 + 3）。
     const usage = employeeDetails.runs.find(r => r.id === runId);

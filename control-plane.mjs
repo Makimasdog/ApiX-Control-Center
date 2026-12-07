@@ -1037,8 +1037,11 @@ async function launch(task) {
     }
   } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
   finally{preparingRuns.delete(runId);}
-  const fullAccess = !isSubagent(task.employee_id) && permissions.decision(task.project_id, task.employee_id) === "allow";
-  if(backend==='acp'&&!fullAccess){setRun(runId,'failed','configuration');throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，仅允许在完全授权（full_access）下运行','inspect_result',{},409);}
+  const policy = !isSubagent(task.employee_id) ? permissions.decision(task.project_id, task.employee_id) : 'deny';
+  const fullAccess = policy === "allow";
+  // ACP 代理没有文件沙箱：只读下不能启动，「只读」否则只是名义上的。
+  // 逐次确认（ask）与全自动都放行，工具审批由交互层处理。
+  if(backend==='acp'&&policy==='deny'){setRun(runId,'failed','configuration');throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能启动','inspect_result',{},409);}
   const args = backend==='acp'?[]:runtimeAdapters.args(task.runtime, fullAccess, skipGitRepoCheck);
   try { if(task.employee_id&&backend!=='acp')args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); }
   catch(error){setRun(runId,'failed','configuration');throw error;}
@@ -1047,7 +1050,7 @@ async function launch(task) {
   const mailboxUrl=`http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent`;
   // 委托桥的令牌只在 ACP 的 mcpServers env 里传给 MCP 子进程，不进 argv、日志或模型上下文。
   const mcpServers=delegationAvailable?apixMcpServers(acpProviders.get(task.employee_id),{url:mailboxUrl,token,employeeId:task.employee_id,taskId:task.id}):[];
-  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,mcpServers,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
+  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,readOnly:policy==='deny',mcpServers,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
   catch (error) { setRun(runId, "failed", "spawn"); event(runId, "apix", "spawn_error", { message: error.message }); throw error; }
   if(mcpServers.length)event(runId,'apix','delegation.injected',{serverNames:mcpServers.map(server=>server.name),depth:delegationDepth,employeeId:task.employee_id});
   running.set(runId, { handle, runtime: task.runtime, output: "", stderr: "", stopped: false, settled: false });
@@ -2749,8 +2752,9 @@ export const acpProvider = id => acpProviders.get(id);
 /**
  * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
  *
- * 只允许「已选 ACP、已登记代理、项目完全授权」的员工；目录取项目自身的路径。
+ * 只允许「已选 ACP、已登记代理、未被设为只读」的员工；目录取项目自身的路径。
  * 不带 plan 的直属任务就运行在项目路径，历史会话列表也用同一路径查询。
+ * 逐次确认与全自动都放行：ACP 的工具审批由交互层处理，只读下没有文件沙箱可用，拒绝。
  */
 function acpResumeScope(projectId,employeeId){
   const project=row("SELECT id,path FROM projects WHERE id=?",projectId);
@@ -2760,7 +2764,7 @@ function acpResumeScope(projectId,employeeId){
   if(runtimeController.settings(employee.id).backend!=='acp')throw new ToolError('RUNTIME_INCOMPATIBLE','该员工未选择 ACP 运行方式','inspect_result',{},409);
   const provider=acpProviders.get(employee.id);
   if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
-  if(permissions.decision(projectId,employee.id)!=='allow')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 续跑要求项目对该员工完全授权','inspect_result',{},409);
+  if(permissions.decision(projectId,employee.id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能续跑','inspect_result',{},409);
   if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
   return {project,employee,provider};
 }
@@ -2774,7 +2778,7 @@ export function acpEmployeeOptions(projectId){
   if(!project)throw new Error('项目不存在');
   const employees=rows("SELECT id,name,runtime FROM employees WHERE enabled=1 AND deleted_at IS NULL").flatMap(employee=>{
     if(runtimeController.settings(employee.id).backend!=='acp'||!acpProviders.get(employee.id))return [];
-    if(permissions.decision(projectId,employee.id)!=='allow')return [];
+    if(permissions.decision(projectId,employee.id)==='deny')return [];
     return [{id:employee.id,name:employee.name,runtime:employee.runtime}];
   });
   return {projectId,cwd:project.path,employees};
@@ -2825,7 +2829,7 @@ function assertAcpDirectExecution(task){
   let savedArgs=[];try{savedArgs=JSON.parse(saved.provider_args_json);}catch{throw new ToolError('RUNTIME_INCOMPATIBLE','导入的 ACP 代理配置已损坏，请重新创建任务','inspect_result',{},409);}
   if(!Array.isArray(savedArgs))savedArgs=[];
   if(provider.command!==saved.provider_command||JSON.stringify(provider.args)!==JSON.stringify(savedArgs)||provider.version!==saved.provider_version)throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理配置已变更，导入的会话不能继续，请重新创建任务','inspect_result',{},409);
-  if(permissions.decision(task.project_id,task.employee_id)!=='allow')throw new ToolError('RUNTIME_INCOMPATIBLE','项目对该员工不再完全授权，停止启动','inspect_result',{},409);
+  if(permissions.decision(task.project_id,task.employee_id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','项目已把该员工设为只读，ACP 代理不能启动','inspect_result',{},409);
   const approval=row("SELECT target_path,prompt_hash FROM approvals WHERE task_id=? AND action='start-agent-in-project' AND status IN ('pending','approved') ORDER BY rowid DESC LIMIT 1",task.id);
   if(!approval||approval.target_path!==project.path||approval.prompt_hash!==createHash('sha256').update(task.prompt).digest('hex'))throw new Error('启动审批与当前任务内容或目录不一致，请重新创建任务并审批');
   return true;

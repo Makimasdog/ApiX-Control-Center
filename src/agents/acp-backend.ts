@@ -11,7 +11,8 @@ import {createAcpTransport} from './acp-client.js';
  *   - 文本流（agent_message_chunk）、工具调用状态、审批（session/request_permission）、
  *     回合用量与终态（stopReason）。
  *   - 宿主不提供 fs/* 与 terminal/*；任何未声明的宿主请求都回 -32601。
- *   - 补充消息只在回合之间排队；没有并发 steering 语义，故 capabilities.steer=false。
+ *   - 排队补充在回合之间投递；运行中指导用 session/cancel 中断当前回合并重开一轮，
+ *     代价是当前回合的中间思考丢失，因此只在确有进行中的回合时接受。
  *   - 原生延续走 session/load，加载期间的回放通知丢弃，避免历史被当成新输出。
  *   - mcpServers 只用于注入 ApiX 自己的委托桥（A2）；注入与否由受信 ACP 配置的 acceptsMcp 决定。
  */
@@ -24,6 +25,8 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
   const mcpServers=input.mcpServers??[];
   let sessionId='',turnId='',output='',stopping=false,done=false,loading=false,busy=false;
   const startedTools=new Set<string>(),queued:{messageId:string;content:string}[]=[];
+  // 运行中指导：ACP 没有并发注入，只能取消当前回合再重开一轮；待开回合只留一条，其余按排队处理。
+  let steering:{messageId:string;content:string}|null=null;
   let closing:Promise<{evidence:'quiescent'|'unknown'}>|undefined;
   const transport=createAcpTransport({
     command:input.command,cwd:input.cwd,env:input.env,
@@ -100,6 +103,8 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
     channel.runtime('usage.updated',{turnId,basis:'turn',source:'acp',usage:{input_tokens:usage.inputTokens,output_tokens:usage.outputTokens,cache_read_input_tokens:usage.cachedReadTokens,cache_creation_input_tokens:usage.cachedWriteTokens}});
     const success=stopReason==='end_turn';
     channel.runtime('turn.finished',{turnId,status:success?'completed':stopReason==='cancelled'?'cancelled':'failed'});
+    // 被本端取消是为了换内容重开，不算失败：投递确认后立刻开新回合。
+    if(steering&&!stopping&&!done&&(success||stopReason==='cancelled')){const next=steering;steering=null;channel.runtime('message.delivery',{messageId:next.messageId,state:'accepted',mode:'steer'});await startTurn(next.content,next.messageId);return;}
     if(success&&queued.length){const next=queued.shift()!;channel.runtime('message.delivery',{messageId:next.messageId,state:'accepted',mode:'queue'});await startTurn(next.content,next.messageId);return;}
     await finish(success);
   }
@@ -150,8 +155,13 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
     },
     async send(message){
       if(stopping||done)throw runtimeError('RUN_NOT_ACTIVE','运行已关闭');
-      if(message.mode!=='queue')throw runtimeError('RUNTIME_UNSUPPORTED','ACP 接入仅支持排队补充',400);
-      queued.push({messageId:message.messageId,content:message.content});
+      if(message.mode==='queue'){queued.push({messageId:message.messageId,content:message.content});return {state:'queued'};}
+      // 运行中指导 = 取消当前回合并重开。回合已结束就没有可取消的东西，交给排队路径，
+      // 否则会凭空多出一轮没有上下文的新回合。
+      if(!busy||steering)throw runtimeError('STALE_TURN','当前没有可中断的回合，请改用排队补充');
+      steering={messageId:message.messageId,content:message.content};
+      try{transport.notify('session/cancel',{sessionId});}catch{steering=null;throw runtimeError('RUN_NOT_ACTIVE','运行已关闭');}
+      // cancel 是通知，没有回执；真正投递要等当前回合收尾，所以只能如实报「已排队」。
       return {state:'queued'};
     },
   };
