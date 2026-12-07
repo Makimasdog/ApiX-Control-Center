@@ -215,6 +215,12 @@ a:hover { text-decoration: underline; }
 .skip-link:focus { transform: none; }
 
 /* ---------- 4. 页面框架 ---------- */
+/* 标题阶梯：h1/h2/h3 只允许 token 字号与字重（--fs-h1 600 / --fs-h2 600 / --fs-h3 600），
+   各页遗留的 17–32px 标题由这里统一收敛；间距由下面的节奏规则给出，不靠单页补丁。 */
+h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); }
+h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); }
+h3 { font-size: var(--fs-h3); line-height: var(--lh-h3); }
+h1, h2, h3 { font-weight: 600; }
 .page { display: none; min-width: 0; min-height: 0; flex: 1; }
 .page.active-page { display: flex; animation: apix-page-in var(--dur-2) var(--ease-in); }
 @keyframes apix-page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -225,12 +231,14 @@ a:hover { text-decoration: underline; }
   background: transparent;
 }
 .page.settings-page.active-page { display: flex; }
-.page-intro { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; max-width: var(--w-wide); margin: 0 0 var(--s-5); }
-.page-intro > div:first-child { min-width: 0; }
+/* 页头 = 标题组 + 右侧操作，同一行；标题组内部（眉题 → h1 → 说明）收紧为 4/8 阶。
+   页头与首个区块间距 --s-6；区块之间 --s-5（见 .section-block 与 settings 布局）。 */
+.page-intro, .overview-header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; max-width: var(--w-wide); margin: 0 0 var(--s-6); }
+.page-intro-copy, .overview-header > div:first-child { min-width: 0; }
 .eyebrow { display: flex; align-items: center; gap: var(--s-2); margin-bottom: var(--s-1); color: var(--text-muted); font-size: var(--fs-micro); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
 .eyebrow-line { display: none; }
 .page-intro h1, .overview-header h1 {
-  color: var(--text-primary); font-size: clamp(var(--fs-h1), 1.6vw, 24px); font-weight: 600;
+  color: var(--text-primary); font-size: var(--fs-h1); font-weight: 600;
   letter-spacing: -.01em; line-height: var(--lh-h1);
 }
 .page-intro h1 .title-period, .overview-header h1 .title-period { color: var(--accent); }
@@ -239,12 +247,18 @@ a:hover { text-decoration: underline; }
   font-size: var(--fs-form); line-height: var(--lh-form);
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
-.page-intro .card-actions { flex: none; display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.page-intro .card-actions, .overview-header-actions { flex: none; }
+.page-intro > label { align-self: flex-end; }
+.page-intro .card-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.page-intro #settings-notice:empty { display: none; }
 .section-block { margin-top: var(--s-5); }
-.settings-page > .section-block:first-of-type, .page-intro + .section-block { margin-top: 0; }
+.page > :first-child + .section-block { margin-top: 0; }
 .block-header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; margin-bottom: var(--s-3); }
 .block-header h2, .card-heading h2, .overview-section-head h2 { color: var(--text-primary); font-size: var(--fs-h2); font-weight: 600; letter-spacing: -.01em; line-height: var(--lh-h2); }
 .block-header p, .card-description, .info-row, .form-note, .field-hint { margin-top: var(--s-1); color: var(--text-secondary); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+/* 卡片内标题组：标题 → 说明 8px，说明 → 内容 12px，避免标题与正文直接贴住。 */
+.surface-card > h2 { margin-bottom: var(--s-1); }
+.surface-card > h2 + p { margin-bottom: var(--s-3); }
 .count-label, .type-label, .selected-label { display: inline-flex; align-items: center; gap: var(--s-1); padding: 2px var(--s-2); border-radius: var(--r-pill); background: var(--surface-inset); color: var(--text-secondary); font-size: var(--fs-micro); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* ---------- 5. 按钮 ---------- */
@@ -288,6 +302,7 @@ label, .stacked-form label { display: block; color: var(--text-primary); font-si
 .stacked-form { display: grid; gap: var(--s-4); }
 .stacked-form label { display: grid; gap: var(--s-1); }
 label:has(input[type="checkbox"]), label:has(input[type="radio"]) { display: flex; align-items: flex-start; gap: var(--s-2); font-weight: 400; }
+label > select, label > input:not([type="checkbox"]):not([type="radio"]), label > textarea { margin-top: var(--s-1); }
 input:not([type="checkbox"]):not([type="radio"]), select, textarea,
 #page-coordinator input:not([type="checkbox"]), #page-coordinator select, #page-coordinator .desktop-inspector textarea,
 .assistant-dialog textarea, .assistant-inspector textarea, .assistant-inspector input {
@@ -442,12 +457,13 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 /* 空对话英雄态（对齐 T3 Code isDraftHeroState）：欢迎语与输入区共同居中呈现，发出首条消息后自动落底。 */
 .assistant-main:has(.assistant-welcome) { justify-content: center; padding-top: 44px; }
 .assistant-main:has(.assistant-welcome) .assistant-header { position: absolute; inset: 0 0 auto 0; z-index: var(--z-sticky); }
+/* 英雄态下协作工作台条留在文档流里，只把视觉重量压到最低。
+   它曾经绝对定位在 44px 处，正好落在居中的欢迎标题上（1440/768/390 都压字）。 */
 .assistant-main:has(.assistant-welcome) .assistant-team:not(:has([open])) {
-  position: absolute; inset: 44px 0 auto 0; z-index: calc(var(--z-sticky) - 1);
-  border-bottom: 0; pointer-events: none;
+  border-bottom: 0;
 }
 .assistant-main:has(.assistant-welcome) .assistant-team:not(:has([open])) > details > summary {
-  width: fit-content; pointer-events: auto; opacity: .65;
+  width: fit-content; opacity: .65;
 }
 .assistant-main:has(.assistant-welcome) .assistant-team:not(:has([open])) > details > summary:hover { opacity: 1; }
 .assistant-main:has(.assistant-welcome) .assistant-transcript { flex: 0 1 auto; overflow: visible; padding: 0 var(--s-4) var(--s-5); }
@@ -487,7 +503,7 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 }
 .assistant-welcome h1 {
   margin: var(--s-3) 0 var(--s-1); color: var(--text-primary);
-  font-size: 21px; font-weight: 600; line-height: 1.35; letter-spacing: -.02em; text-wrap: balance;
+  font-size: var(--fs-display); font-weight: 600; line-height: 1.3; letter-spacing: -.02em; text-wrap: balance;
 }
 .assistant-welcome p { color: var(--text-muted); font-size: var(--fs-form); line-height: 1.7; max-width: 48ch; }
 .chat-row { display: flex; align-items: flex-start; gap: var(--s-2); min-width: 0; }
@@ -711,7 +727,7 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 #page-coordinator, #page-assistant, .assistant-dialog { color-scheme: inherit; }
 #page-coordinator { background: transparent; }
 #page-coordinator .coord-header { padding: var(--s-2) 0 var(--s-4); border-color: var(--border); }
-#page-coordinator .coord-header h1 { color: var(--text-primary); font-size: var(--fs-h1); font-weight: 650; letter-spacing: -.01em; }
+#page-coordinator .coord-header h1 { color: var(--text-primary); font-size: var(--fs-h1); font-weight: 600; letter-spacing: -.01em; }
 #page-coordinator .desktop-inspector h3, #page-coordinator .desktop-detail > summary, #page-coordinator .desktop-inspector .coord-settings > summary { color: var(--text-primary); }
 #page-coordinator .desktop-inspector p, #page-coordinator .coord-task p, #coord-notice { color: var(--text-secondary); }
 #page-coordinator .coord-task, .setup-check { border: 1px solid var(--border); border-radius: var(--r-control); background: var(--surface); }
@@ -768,7 +784,7 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 dialog, .assistant-dialog, .editor-dialog {
   max-height: calc(100dvh - var(--s-7)); padding: var(--s-5);
   border: 1px solid var(--border-control); border-radius: var(--r-dialog);
-  background: var(--surface-raised); color: var(--text-primary);
+  background: var(--surface-float); color: var(--text-primary);
   box-shadow: var(--shadow-3), inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 dialog[open], .assistant-dialog[open] { animation: apix-dialog-in var(--dur-3) var(--ease-in); }
@@ -1214,7 +1230,7 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
   position: fixed; left: 10px; bottom: 54px; z-index: var(--z-dialog);
   width: min(232px, calc(100vw - 24px)); max-height: calc(100dvh - 80px); overflow-y: auto;
   padding: 10px 8px 8px; border-radius: var(--r-card);
-  background: var(--surface); border: 1px solid var(--border-control);
+  background: var(--surface-float); border: 1px solid var(--border-control);
   box-shadow: var(--shadow-3);
 }
 .sidebar-popover-panel::after {
@@ -1362,7 +1378,10 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
     height: 100dvh; padding: var(--s-5) var(--s-4); border-right: 1px solid var(--border);
     transform: translateX(-100%); box-shadow: var(--shadow-3);
   }
-  body[data-navigation-open] .sidebar, body[data-navigation-open]:has(#page-assistant.active-page) .sidebar { transform: none; }
+  /* 打开时保留一个合成层：Chromium 133 在 transform 从 translateX(-100%) 回到 none 后，
+     偶发把抽屉里 position:fixed 的气泡面板排除在绘制/命中之外（面板有尺寸但点不到）。
+     保持非 none 的 transform 让面板有稳定的包含块，实测可消除该状态。 */
+  body[data-navigation-open] .sidebar, body[data-navigation-open]:has(#page-assistant.active-page) .sidebar { transform: translateZ(0); }
   .sidebar .nav-item { min-height: 44px; }
   .topbar { height: 56px; min-height: 56px; padding: 0 var(--gutter); }
   .topbar .preview-chip, .topbar-divider { display: none; }
@@ -1375,9 +1394,13 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
   .overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
   .surface-card, .resource-card, .project-card, .model-card, .mission-card { padding: var(--s-4); }
   .assistant-header { padding: 0 var(--s-3); }
+  /* 窄屏标题栏折成两行（约 94px），绝对定位的 44px 偏移会让协作工作台条钻进按钮行；
+     这里让标题栏回到文档流，欢迎区在剩余高度里居中。 */
+  .assistant-main:has(.assistant-welcome) { padding-top: 0; }
+  .assistant-main:has(.assistant-welcome) .assistant-header { position: static; }
   .assistant-transcript { padding: var(--s-4) var(--s-3); }
   .assistant-welcome { margin: 8vh auto var(--s-5); }
-  .assistant-welcome h1 { font-size: var(--fs-display); }
+  .assistant-welcome h1 { font-size: var(--fs-h1); }
   .assistant-compose-wrap { padding: var(--s-2) var(--s-2) max(var(--s-3), env(safe-area-inset-bottom)); }
   .assistant-composer { padding: var(--s-2); }
   .assistant-composer textarea, input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px; }

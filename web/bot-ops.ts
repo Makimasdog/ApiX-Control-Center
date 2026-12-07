@@ -9,6 +9,7 @@
  * 交互约束：原生 dialog + 按钮/表单，键盘可达；状态用文字，不依赖颜色；动态片段全部经 html`` 转义。
  */
 import {html} from './html.js';
+import {closeDialog,confirmAction,emptyState,errorState,installDialogMotion,retryButton,skeletonList,toast} from './ui.js';
 
 type MessageType = 'question' | 'handoff' | 'reply';
 interface BotMessage {
@@ -67,7 +68,7 @@ export function mountBotOps(
   dialog.className = 'assistant-dialog bot-ops-dialog';
   dialog.setAttribute('aria-labelledby', 'bot-ops-title');
   dialog.innerHTML = html`
-    <form method="dialog" class="bot-ops-head"><h2 id="bot-ops-title">Bot 消息与自动化</h2><button type="submit" class="text-action">关闭</button></form>
+    <form method="dialog" class="bot-ops-head"><h2 id="bot-ops-title">Bot 消息与自动化</h2><button type="button" class="text-action" data-close>关闭</button></form>
     <p id="bot-ops-bot" class="bot-ops-bot"></p>
     <nav id="bot-ops-tabs" class="bot-ops-tabs" aria-label="消息与自动化视图"></nav>
     <p id="bot-ops-status" class="bot-ops-status" role="status" aria-live="polite"></p>
@@ -106,6 +107,8 @@ export function mountBotOps(
       </form>
     </section>`;
   root.append(dialog);
+  installDialogMotion(dialog);
+  dialog.querySelector('[data-close]')!.addEventListener('click', () => closeDialog(dialog));
 
   const $ = <T extends HTMLElement>(selector: string) => dialog.querySelector<T>(selector)!;
   let botId = '';
@@ -150,7 +153,7 @@ export function mountBotOps(
 
   function incomeCard(message: BotMessage) {
     const canReply = message.type !== 'reply' && !message.reply;
-    return html`<article class="bot-ops-message" data-message="${message.id}">
+    return html`<article class="bot-ops-message apix-list-enter" data-message="${message.id}">
       <header><strong>${botName(message.from_bot_id)}</strong><span class="bot-ops-badge">${typeLabels[message.type] ?? message.type}</span><span class="bot-ops-badge">${stateLabels[message.state] ?? message.state}</span></header>
       <p>${message.body}</p>
       <p class="bot-ops-meta">${clockText(message.created_at)}${message.item_id ? ` · 工作项 ${message.item_id}` : ''}</p>`
@@ -160,7 +163,7 @@ export function mountBotOps(
   }
 
   function outgoingCard(message: BotMessage) {
-    return html`<article class="bot-ops-message" data-message="${message.id}">
+    return html`<article class="bot-ops-message apix-list-enter" data-message="${message.id}">
       <header><strong>发给 ${botName(message.to_bot_id)}</strong><span class="bot-ops-badge">${typeLabels[message.type] ?? message.type}</span><span class="bot-ops-badge">等待回复</span></header>
       <p>${message.body}</p>
       <p class="bot-ops-meta">${clockText(message.created_at)}${message.item_id ? ` · 工作项 ${message.item_id}` : ''}</p>
@@ -188,7 +191,7 @@ export function mountBotOps(
     const remove = html`<button type="button" class="text-action" data-action="remove" data-id="${automation.id}">删除</button>`;
     const failure = automation.last_error ? html`<p class="bot-ops-error" role="alert">${automation.last_error}</p>` : '';
     // 嵌套片段必须用字符串拼接，不能作为插值交给 html``，否则会被转义成文本。
-    return html`<article class="bot-ops-automation" data-automation="${automation.id}">
+    return html`<article class="bot-ops-automation apix-list-enter" data-automation="${automation.id}">
       <header><h3>${automation.name}</h3><span class="bot-ops-badge">${automationStatusLabels[automation.status] ?? automation.status}</span></header>
       <p>${triggerSummary(automation)}</p>
       <p class="bot-ops-meta">下次：${automation.next_at ? clockText(automation.next_at) : '—'} · 上次：${clockText(automation.last_run_at)}</p>` +
@@ -199,10 +202,11 @@ export function mountBotOps(
     </article>`;
   }
 
-  function emptyOrError(list: HTMLElement) {
-    if (loadError) { list.innerHTML = html`<p class="bot-ops-empty" role="alert">读取失败：${loadError}。请重试。</p>`; return true; }
-    if (loading) { list.innerHTML = html`<p class="bot-ops-empty">正在读取…</p>`; return true; }
-    return false;
+  function fillList(list: HTMLElement, content: string, emptyTitle: string, emptyText: string) {
+    list.setAttribute('aria-busy', String(loading));
+    if (loadError) { list.innerHTML = errorState('读取失败', loadError, retryButton('重新读取')); return; }
+    if (loading) { list.innerHTML = skeletonList(2, '正在读取'); return; }
+    list.innerHTML = content || emptyState(emptyTitle, emptyText);
   }
 
   function render() {
@@ -214,29 +218,14 @@ export function mountBotOps(
     if (!botId) {
       $('#bot-ops-bot').textContent = '';
       for (const list of [$('#bot-ops-inbox-list'), $('#bot-ops-waiting-list'), $('#bot-ops-automation-list')]) {
-        list.innerHTML = html`<p class="bot-ops-empty">先选择一个 Bot 或开始一段对话。</p>`;
+        list.innerHTML = emptyState('先选择一个 Bot','打开 Bot 面板选择或新建 Bot 后再查看消息与自动化。');
       }
       return;
     }
     $('#bot-ops-bot').textContent = `当前 Bot：${botName(botId)}`;
-
-    const inboxList = $('#bot-ops-inbox-list');
-    inboxList.setAttribute('aria-busy', String(loading));
-    if (!emptyOrError(inboxList)) {
-      inboxList.innerHTML = inbox.length ? inbox.map(incomeCard).join('') : html`<p class="bot-ops-empty">收件箱是空的。其他 Bot 发来提问或交接后会出现在这里。</p>`;
-    }
-
-    const waitingList = $('#bot-ops-waiting-list');
-    waitingList.setAttribute('aria-busy', String(loading));
-    if (!emptyOrError(waitingList)) {
-      waitingList.innerHTML = waiting.length ? waiting.map(outgoingCard).join('') : html`<p class="bot-ops-empty">没有等待回复的消息。</p>`;
-    }
-
-    const automationList = $('#bot-ops-automation-list');
-    automationList.setAttribute('aria-busy', String(loading));
-    if (!emptyOrError(automationList)) {
-      automationList.innerHTML = automations.length ? automations.map(automationCard).join('') : html`<p class="bot-ops-empty">这个 Bot 还没有自动化。用下方表单创建第一条。</p>`;
-    }
+    fillList($('#bot-ops-inbox-list'), inbox.map(incomeCard).join(''), '收件箱是空的', '其他 Bot 发来提问或交接后会出现在这里。');
+    fillList($('#bot-ops-waiting-list'), waiting.map(outgoingCard).join(''), '没有等待回复的消息', '你发出的提问或交接收到回复后会自动离开这里。');
+    fillList($('#bot-ops-automation-list'), automations.map(automationCard).join(''), '这个 Bot 还没有自动化', '用下方表单创建第一条；创建后会按触发方式运行。');
   }
 
   async function load(message = '') {
@@ -278,6 +267,12 @@ export function mountBotOps(
     render();
   });
 
+  for (const list of [$('#bot-ops-inbox-list'), $('#bot-ops-waiting-list'), $('#bot-ops-automation-list')]) {
+    list.addEventListener('click', event => {
+      if ((event.target as Element).closest('[data-retry]')) void load();
+    });
+  }
+
   // 按触发方式显示相关字段，避免一次把所有输入都摊开。
   const createForm = $('#bot-ops-automation-create') as HTMLFormElement;
   const kindField = createForm.elements.namedItem('kind') as HTMLSelectElement;
@@ -304,13 +299,14 @@ export function mountBotOps(
     if (!toBotId) { status('没有可选的收件 Bot'); return; }
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     submit.disabled = true;
+    form.setAttribute('aria-busy', 'true');
     status('正在发送…');
     void api('/api/bot-messages', {
       botId, toBotId, type: String(data.get('type') ?? 'question'),
       body: String(data.get('body') ?? '').trim(), itemId: String(data.get('itemId') ?? '').trim() || undefined,
-    }).then(() => { form.reset(); tab = 'waiting'; return load('消息已发送，等待对方回复。'); })
+    }).then(() => { form.reset(); tab = 'waiting'; toast('消息已发送'); return load('消息已发送，等待对方回复。'); })
       .catch(error => status('发送失败：' + (error instanceof Error ? error.message : String(error))))
-      .finally(() => { submit.disabled = false; });
+      .finally(() => { submit.disabled = false; form.removeAttribute('aria-busy'); });
   });
 
   $('#bot-ops-inbox-list').addEventListener('submit', event => {
@@ -323,12 +319,13 @@ export function mountBotOps(
     if (!body) { status('请填写回复内容'); return; }
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     submit.disabled = true;
+    form.setAttribute('aria-busy', 'true');
     status('正在回复…');
     void api(`/api/bot-messages/${encodeURIComponent(id)}/reply`, {
       botId, body, question: String(data.get('question') ?? '').trim() || undefined,
-    }).then(() => load('回复已发出。'))
+    }).then(() => { toast('回复已发出'); return load('回复已发出。'); })
       .catch(error => { void load('回复失败：' + (error instanceof Error ? error.message : String(error))); })
-      .finally(() => { submit.disabled = false; });
+      .finally(() => { submit.disabled = false; form.removeAttribute('aria-busy'); });
   });
 
   createForm.addEventListener('submit', event => {
@@ -351,10 +348,11 @@ export function mountBotOps(
     }
     const submit = createForm.querySelector<HTMLButtonElement>('button[type=submit]')!;
     submit.disabled = true;
+    createForm.setAttribute('aria-busy', 'true');
     status('正在创建自动化…');
-    void api('/api/bot-automations', body).then(() => { createForm.reset(); zoneField.value = localZone; renderTriggerFields(); return load('自动化已创建。'); })
+    void api('/api/bot-automations', body).then(() => { createForm.reset(); zoneField.value = localZone; renderTriggerFields(); toast('自动化已创建'); return load('自动化已创建。'); })
       .catch(error => status('创建失败：' + (error instanceof Error ? error.message : String(error))))
-      .finally(() => { submit.disabled = false; });
+      .finally(() => { submit.disabled = false; createForm.removeAttribute('aria-busy'); });
   });
 
   $('#bot-ops-automation-list').addEventListener('click', event => {
@@ -365,17 +363,24 @@ export function mountBotOps(
       button.disabled = true;
       status(button.dataset.status === 'paused' ? '正在暂停…' : '正在恢复…');
       void api(`/api/bot-automations/${encodeURIComponent(id)}`, {botId, status: button.dataset.status})
-        .then(() => load(button.dataset.status === 'paused' ? '自动化已暂停。' : '自动化已恢复。'))
+        .then(() => { toast(button.dataset.status === 'paused' ? '自动化已暂停' : '自动化已恢复'); return load(button.dataset.status === 'paused' ? '自动化已暂停。' : '自动化已恢复。'); })
         .catch(error => { status('操作失败：' + (error instanceof Error ? error.message : String(error))); button.disabled = false; });
       return;
     }
     if (button.dataset.action === 'remove') {
-      if (!window.confirm('删除这个自动化及其运行记录？')) return;
-      button.disabled = true;
-      status('正在删除…');
-      void api(`/api/bot-automations/${encodeURIComponent(id)}/delete`, {botId})
-        .then(() => load('自动化已删除。'))
-        .catch(error => { status('删除失败：' + (error instanceof Error ? error.message : String(error))); button.disabled = false; });
+      void confirmAction({title: '删除自动化', message: '删除这个自动化及其运行记录？删除后无法恢复。', confirmLabel: '删除自动化', danger: true}).then(async confirmed => {
+        if (!confirmed) return;
+        button.disabled = true;
+        status('正在删除…');
+        try {
+          await api(`/api/bot-automations/${encodeURIComponent(id)}/delete`, {botId});
+          toast('自动化已删除');
+          await load('自动化已删除。');
+        } catch (error) {
+          status('删除失败：' + (error instanceof Error ? error.message : String(error)));
+          button.disabled = false;
+        }
+      });
     }
   });
 

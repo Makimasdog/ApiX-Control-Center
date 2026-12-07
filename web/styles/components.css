@@ -1,0 +1,202 @@
+/* ApiX 共享交互与状态样式
+ *
+ * 加载顺序：design-system.css 之后、agent-workbench.css 之前。
+ * 只引用 tokens.css 的变量，不写十六进制色值。
+ * 内容：
+ *   1. 动效基元：对话框出场、列表入场、降低动效下的透明度回退
+ *   2. 加载 / 空态 / 错误态 / 用量条
+ *   3. B4 过程组
+ *   4. 助手标题栏的窄屏布局
+ */
+
+/* ---------- 1. 动效基元 ---------- */
+@keyframes apix-dialog-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px) scale(.995); }
+}
+@keyframes apix-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes apix-list-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes apix-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes apix-skeleton-sweep {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+
+/* 出场 = 入场 × 0.65；入场是 --motion-expand（200ms），出场即 130ms。 */
+dialog.is-closing {
+  animation: apix-dialog-out calc(var(--motion-expand) * 0.65) var(--ease-exit) forwards;
+  pointer-events: none;
+}
+dialog.is-closing::backdrop {
+  animation: apix-backdrop-out calc(var(--motion-expand) * 0.65) var(--ease-exit) forwards;
+}
+.apix-list-enter { animation: apix-list-in var(--motion-row) var(--ease-enter) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  /* 只保留透明度，不做位移与缩放。 */
+  .page.active-page,
+  dialog[open],
+  .assistant-dialog[open],
+  .assistant-message.is-new,
+  .assistant-tool-detail[open] > pre,
+  .assistant-tool-detail[open] > p,
+  .apix-list-enter {
+    animation: apix-fade-in var(--motion-hover) linear both !important;
+  }
+  .thinking-caret,
+  .thinking-dots i {
+    animation: apix-fade-in var(--motion-pulse) ease-in-out infinite alternate !important;
+  }
+  .assistant-composer[aria-busy="true"] { animation: none !important; }
+  .apix-skeleton { animation: none !important; background: var(--surface-hover); }
+  dialog.is-closing { animation: none !important; }
+}
+
+/* ---------- 2. 加载 / 空态 / 错误态 / 用量条 ---------- */
+/* 轻提示不接收指针事件，避免挡住当前焦点控件的点击。 */
+.toast { pointer-events: none; }
+.apix-skeleton-list { display: grid; gap: var(--s-2); padding: var(--s-3) 0; }
+.apix-skeleton {
+  display: block; height: 14px; border-radius: var(--r-sm);
+  background: linear-gradient(90deg, var(--surface-hover) 25%, var(--surface-inset) 37%, var(--surface-hover) 63%);
+  background-size: 300% 100%;
+  animation: apix-skeleton-sweep var(--motion-shimmer) ease-in-out infinite;
+}
+.apix-skeleton-row:nth-child(2n) { width: 84%; }
+.apix-skeleton-row:nth-child(3n) { width: 64%; }
+
+.apix-state {
+  display: grid; justify-items: center; gap: var(--s-1);
+  padding: var(--s-5) var(--s-4); border: 1px dashed var(--border); border-radius: var(--r-card);
+  background: var(--surface); text-align: center;
+}
+.apix-state strong { color: var(--text-primary); font-size: var(--fs-lead); font-weight: 600; }
+.apix-state p { max-width: 46ch; margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.75; }
+.apix-state .outline-button { margin-top: var(--s-2); min-height: var(--h-control); }
+.apix-state--error { border-style: solid; border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-subtle); }
+.apix-state--error strong { color: var(--danger); }
+
+.apix-usage { display: flex; align-items: center; gap: var(--s-2); min-width: 0; margin: var(--s-2) 0; }
+.apix-usage__track {
+  flex: 1 1 auto; min-width: 64px; height: 6px; overflow: hidden;
+  border-radius: var(--r-pill); background: var(--surface-inset);
+}
+.apix-usage__fill {
+  display: block; height: 100%; width: 0; border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--motion-row) var(--ease-standard);
+}
+.apix-usage[data-level="near"] .apix-usage__fill { background: var(--warning); }
+.apix-usage[data-level="over"] .apix-usage__fill { background: var(--danger); }
+.apix-usage__value {
+  flex: none; color: var(--text-muted); font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .apix-usage { flex-wrap: wrap; }
+  .apix-usage__value { flex: 1 1 100%; white-space: normal; }
+}
+
+/* ---------- 3. B4 过程组 ---------- */
+.run-group-total { margin: 0 0 var(--s-2); color: var(--text-muted); font-size: var(--fs-caption); }
+.task-run-events { display: grid; gap: var(--s-2); margin-bottom: var(--s-4); }
+.task-run-events h3 { margin: 0; color: var(--text-secondary); font-size: var(--fs-h3); }
+.run-group {
+  border: 1px solid var(--border); border-radius: var(--r-control);
+  background: var(--surface); overflow: hidden;
+}
+.run-group + .run-group { margin-top: var(--s-2); }
+.run-group > summary,
+.run-group > header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2);
+  min-height: var(--h-control); padding: var(--s-2) var(--s-3);
+  cursor: pointer; list-style: none;
+}
+.run-group > header { cursor: default; }
+.run-group > summary::-webkit-details-marker { display: none; }
+.run-group > summary:hover { background: var(--surface-hover); }
+.run-group-title { color: var(--text-primary); font-size: var(--fs-form); font-weight: 600; }
+.run-group-summary {
+  flex: 1 1 12ch; min-width: 0; color: var(--text-muted); font-size: var(--fs-caption);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.run-group-count,
+.run-group-status {
+  flex: none; padding: 2px var(--s-2); border: 1px solid var(--border); border-radius: var(--r-pill);
+  color: var(--text-secondary); font-size: var(--fs-micro); font-variant-numeric: tabular-nums;
+}
+.run-group-status { color: var(--text-primary); background: var(--surface-hover); }
+.run-group.is-running { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.run-group.is-running .run-group-status { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.run-group.is-error { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); background: var(--danger-subtle); }
+.run-group.is-error .run-group-title,
+.run-group.is-error .run-group-status { color: var(--danger); }
+.run-group.is-error .run-group-status { border-color: var(--danger); background: transparent; }
+.run-group-body {
+  max-height: 280px; margin: 0; padding: var(--s-2) var(--s-3);
+  overflow: auto; border-top: 1px solid var(--border);
+  color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--fs-caption);
+  line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.run-group-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.run-group-empty { color: var(--text-muted); font-size: var(--fs-caption); }
+
+/* 发送键与模型选择器同高，桌面端不小于 32px；移动端统一到 44px 触控尺寸。 */
+@media (min-width: 768px) {
+  .assistant-composer .send-button {
+    width: var(--h-control); height: var(--h-control);
+    min-width: var(--h-control); min-height: var(--h-control);
+  }
+}
+@media (max-width: 767px) {
+  #assistant-model .conversation-model-picker input,
+  #assistant-model .conversation-model-picker select { min-height: 44px; }
+  .assistant-composer .send-button {
+    width: 44px; height: 44px; min-width: 44px; min-height: 44px;
+  }
+}
+
+/* ---------- 4. 助手标题栏与移动端导航 ---------- */
+/* 旧版 650px 以下把侧栏底部工具栏隐藏了；改为抽屉导航后需要它承载二级页面入口。 */
+@media (max-width: 760px) {
+  .sidebar .sidebar-bottom { display: block; }
+}
+.assistant-header-actions .text-action {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.assistant-header-actions .icon { width: var(--icon-sm); height: var(--icon-sm); flex: none; }
+#assistant-bot .action-label {
+  max-width: 11em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .assistant-header-actions .action-label { display: none; }
+  .assistant-header-actions .text-action {
+    width: 44px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0;
+  }
+  #assistant-bot { max-width: none; }
+  #assistant-new { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+}
+@media (max-width: 760px) {
+  .assistant-header {
+    height: auto; min-height: 44px; flex-wrap: wrap;
+    row-gap: 2px; padding: var(--s-1) var(--s-3);
+  }
+  .assistant-header-context { flex: 1 1 100%; min-height: 40px; }
+  .assistant-header-actions {
+    flex: 1 1 100%; justify-content: flex-start;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .assistant-header-actions::-webkit-scrollbar { display: none; }
+  /* 标题栏在窄屏变成两行（40 + 44 + 间距），抽屉面板要从标题栏下方开始，避免盖住按钮。 */
+  #page-assistant.show-inspector .assistant-inspector { inset: 94px 0 0 0; }
+  #page-assistant.show-files .workspace-files-pane:not([hidden]) { inset: 94px 0 0 auto; }
+}

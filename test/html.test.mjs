@@ -160,7 +160,8 @@ test('autonomy and event fragments preserve nested markup while escaping every d
   assert(!output.includes('<img'));
   assert(!output.includes('&amp;lt;img'));
   const events=taskEventList([{kind:payload,created_at:'2026-10-25T00:00:00Z',payload}]);
-  assert(events.includes('<details class="task-event-card">'));
+  assert(events.includes('<details class="run-group run-group--unknown"'));
+  assert(events.includes('data-run-group="event:1"'));
   assert(events.includes('&lt;img'));
   assert(!events.includes('<img'));
 });

@@ -66,8 +66,13 @@ try {
   await automation.getByRole('button', {name: '暂停'}).click();
   await page.locator('#bot-ops-status').getByText(/自动化已暂停/).waitFor();
   await automation.getByText('已暂停').waitFor();
-  page.once('dialog', prompt => prompt.accept());
+  // 删除走站内二次确认，默认焦点在“取消”。
   await automation.getByRole('button', {name: '删除'}).click();
+  const confirm = page.locator('#confirm-dialog[open]');
+  await confirm.waitFor();
+  assert.match(await page.locator('#confirm-message').innerText(), /运行记录/);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'confirm-cancel');
+  await page.locator('#confirm-accept').click();
   await page.locator('#bot-ops-status').getByText(/自动化已删除/).waitFor();
   await automation.waitFor({state: 'detached'});
 

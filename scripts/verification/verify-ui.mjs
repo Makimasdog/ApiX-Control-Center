@@ -13,8 +13,17 @@ const fixture = await startDeliveryFixture({name:'ApiX 界面验收项目',start
 let browser;
 const report = {cases:[],errors:[],contrasts:{}};
 function contrast(a,b) {
-  const luminance = hex => {
-    const rgb = hex.trim().replace('#','').match(/../g).map(n=>parseInt(n,16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+  const channels = value => {
+    // color-mix() 在 Chromium 里序列化为 color(srgb r g b)，分量是 0..1 浮点。
+    const srgb = String(value).match(/color\(srgb\s+([^)]+)\)/);
+    if (srgb) return srgb[1].split(/\s+/).filter(Boolean).slice(0,3).map(Number);
+    const rgb = String(value).match(/rgba?\(([^)]+)\)/);
+    if (rgb) return rgb[1].split(',').slice(0,3).map(v=>parseFloat(v)/255);
+    const hex = String(value).trim().replace('#','');
+    return hex.match(/../g).map(n=>parseInt(n,16)/255);
+  };
+  const luminance = value => {
+    const rgb = channels(value).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
     return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;
   };
   const values=[luminance(a),luminance(b)].sort((x,y)=>y-x);
@@ -24,7 +33,7 @@ try {
   browser = await chromium.launch({headless:true});
   const page = await browser.newPage();
   page.on('pageerror', error => report.errors.push(error.message));
-  const routes = ['assistant','overview','settings','coordinator','missions','memory','projects','resources'];
+  const routes = ['assistant','overview','settings','coordinator','missions','memory','projects','knowledge','resources'];
   for (const theme of ['light','dark']) {
     await page.emulateMedia({colorScheme:theme,reducedMotion:'reduce'});
     for (const width of [1440,1024,768,390]) {
@@ -37,15 +46,126 @@ try {
       await page.waitForSelector('.provider-center [data-provider-refresh]', {state:'attached'});
       await page.waitForFunction(() => document.querySelector('[aria-current="page"]')?.dataset.pageTarget === 'assistant');
       if (width === 1440) {
-        const tokens = await page.evaluate(()=>Object.fromEntries(['text-primary','text-secondary','text-muted','surface','app-bg','on-accent','accent','success','success-subtle','warning','warning-subtle','danger','danger-subtle'].map(name=>[name,getComputedStyle(document.documentElement).getPropertyValue('--'+name)])));
+        // 自定义属性的 getPropertyValue 仍可能返回 var() 文本；用探针元素让浏览器解析成 rgb()。
+        // 控件描边（--border-control）用独立探针：它可能带 alpha，需要按实际底色合成后算比值。
+        const tokens = await page.evaluate(()=>{
+          const read = name => {
+            const probe = document.createElement('i');
+            probe.style.color = `var(--${name})`;
+            document.body.append(probe);
+            const value = getComputedStyle(probe).color;
+            probe.remove();
+            return value;
+          };
+          return Object.fromEntries(['text-primary','text-secondary','text-muted','surface','app-bg','on-accent','accent','success','success-subtle','warning','warning-subtle','danger','danger-subtle'].map(name=>[name,read(name)]));
+        });
         report.contrasts[theme] = Object.fromEntries([['text-primary','surface'],['text-secondary','surface'],['text-muted','app-bg'],['on-accent','accent'],['success','success-subtle'],['warning','warning-subtle'],['danger','danger-subtle']].map(([a,b])=>[a,Math.round(contrast(tokens[a],tokens[b])*100)/100]));
+        // 控件描边对两种底色都必须 ≥3:1：卡面 --surface 与画布 --app-bg。
+        // 深色描边是半透明白，必须在页面里按底色合成后再比；只读 rgba 原值会把 1.54:1 误报成合格。
+        const control = await page.evaluate(()=>{
+          // 每次读取用新探针：复用同一个元素改 style.color 会读到上一次的值。
+          const read = name => {
+            const probe = document.createElement('i');
+            probe.style.color = `var(--${name})`;
+            document.body.append(probe);
+            const value = getComputedStyle(probe).color;
+            probe.remove();
+            return value;
+          };
+          const parse = value => {
+            const m = String(value).match(/rgba?\(([^)]+)\)/);
+            const parts = m[1].split(',').map(v=>parseFloat(v));
+            return {rgb:parts.slice(0,3).map(v=>v/255), a:parts[3] ?? 1};
+          };
+          const raw = read('border-control');
+          const border = parse(raw);
+          const bases = {surface:parse(read('surface')), canvas:parse(read('app-bg'))};
+          const over = base => `rgb(${border.rgb.map((v,i)=>Math.round((v*border.a+base.rgb[i]*(1-border.a))*255)).join(',')})`;
+          return {
+            raw,
+            borderAtSurface: over(bases.surface),
+            surfaceBase: `rgb(${bases.surface.rgb.map(v=>Math.round(v*255)).join(',')})`,
+            borderAtCanvas: over(bases.canvas),
+            canvasBase: `rgb(${bases.canvas.rgb.map(v=>Math.round(v*255)).join(',')})`,
+          };
+        });
+        report.borderControl = report.borderControl ?? {};
+        report.borderControl[theme] = {
+          raw: control.raw,
+          againstSurface: Math.round(contrast(control.borderAtSurface, control.surfaceBase)*100)/100,
+          againstCanvas: Math.round(contrast(control.borderAtCanvas, control.canvasBase)*100)/100,
+        };
+        assert(report.borderControl[theme].againstSurface >= 3 && report.borderControl[theme].againstCanvas >= 3,
+          `控件描边对卡面/画布未达到 3:1（${theme}）：${JSON.stringify(report.borderControl[theme])}`);
+        // 浮层表面 96% 不透明，压在不同底色上会合成出不同明度；正文对比度按最坏的两档底色（画布、卡面）算。
+        const float = await page.evaluate(()=>{
+          const read = name => {
+            const probe = document.createElement('i');
+            probe.style.color = `var(--${name})`;
+            document.body.append(probe);
+            const value = getComputedStyle(probe).color;
+            probe.remove();
+            return value;
+          };
+          const parse = value => {
+            const m = String(value).match(/rgba?\(([^)]+)\)/);
+            const parts = m[1].split(',').map(v=>parseFloat(v));
+            return {rgb:parts.slice(0,3).map(v=>v/255), a:parts[3] ?? 1};
+          };
+          const raw = read('surface-float');
+          const layer = parse(raw);
+          const bases = {canvas:parse(read('app-bg')), surface:parse(read('surface')),
+            raised:parse(read('surface-raised')), hover:parse(read('surface-hover')),
+            inset:parse(read('surface-inset')), active:parse(read('nav-active'))};
+          const text = {primary:read('text-primary'), secondary:read('text-secondary'), muted:read('text-muted')};
+          const over = base => `rgb(${layer.rgb.map((v,i)=>Math.round((v*layer.a+base.rgb[i]*(1-layer.a))*255)).join(',')})`;
+          return {raw, bases:Object.fromEntries(Object.entries(bases).map(([name,base])=>[name,over(base)])), text};
+        });
+        report.floatContrast = report.floatContrast ?? {};
+        // 浮层 96% 不透明，压在六档底色上各合成一个值；配 --text-primary / --text-secondary / --text-muted 取最低。
+        report.floatContrast[theme] = Object.fromEntries(Object.entries(float.bases).map(([base,color])=>[base,
+          Object.fromEntries(Object.entries(float.text).map(([name,value])=>[name,Math.round(contrast(value,color)*100)/100]))
+        ]));
+        const floatRatios = Object.values(report.floatContrast[theme]).flatMap(set=>Object.values(set));
+        assert(floatRatios.every(ratio=>ratio>=4.5),
+          `浮层表面上的文字未达到 4.5:1（${theme}）：${JSON.stringify(report.floatContrast[theme])}`);
       }
       for (const route of routes) {
         // 对话页合并顶栏后，移动端菜单按钮是会话内 #assistant-menu；其余页面仍是 #navigation-toggle。
-        if (width <= 760) await page.evaluate(() => (document.querySelector('#assistant-menu') && getComputedStyle(document.querySelector('#assistant-menu')).display !== 'none' ? document.querySelector('#assistant-menu') : document.querySelector('#navigation-toggle')).click());
+        // 只在抽屉确实关闭时才点按钮，并等状态落定，避免“点开又点关”的时序抖动。
+        if (width <= 760) {
+          await page.evaluate(() => {
+            if (document.body.hasAttribute('data-navigation-open')) return;
+            const menu = document.querySelector('#assistant-menu');
+            const toggle = document.querySelector('#navigation-toggle');
+            (menu?.checkVisibility({visibilityProperty:true}) ? menu : toggle)?.click();
+          });
+          await page.waitForFunction(() => document.body.hasAttribute('data-navigation-open'));
+        }
         const target = page.locator(`.nav-item[data-page-target="${route}"]`);
-        if (await target.evaluate(el=>el.closest('details') && !el.closest('details').open)) await page.locator('.assistant-more > summary').click();
-        await target.click();
+        try {
+          if (await target.evaluate(el=>el.closest('details') && !el.closest('details').open)) {
+            await page.locator('.assistant-more > summary').click();
+            await page.waitForFunction(() => {
+              const popover = document.querySelector('#sidebar-more-popover');
+              const panel = popover?.querySelector('.sidebar-popover-panel');
+              return popover?.open === true && (!panel || panel.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true}));
+            });
+          }
+          // 抽屉与气泡面板偶尔晚一帧完成排版，等目标有真实尺寸再点。
+          await page.waitForFunction(route => {
+            const box = document.querySelector(`.nav-item[data-page-target="${route}"]`)?.getBoundingClientRect();
+            return Boolean(box && box.width > 0 && box.height > 0);
+          }, route);
+          await target.click();
+        } catch (error) {
+          await page.screenshot({path:join(output,`${theme}-${width}-${route}-failure.png`)});
+          const state = await page.evaluate(route => {
+            const box = document.querySelector(`.nav-item[data-page-target="${route}"]`)?.getBoundingClientRect();
+            return {navigationOpen:document.body.hasAttribute('data-navigation-open'),popoverOpen:document.querySelector('#sidebar-more-popover')?.open ?? null,item:box?{x:Math.round(box.x),y:Math.round(box.y),width:Math.round(box.width),height:Math.round(box.height)}:null};
+          }, route);
+          throw new Error(`${theme}-${width}-${route}: ${error instanceof Error ? error.message : String(error)} ${JSON.stringify(state)}`);
+        }
         await page.waitForSelector(`#page-${route}.active-page`);
         await page.waitForTimeout(150);
         const result = await page.evaluate(() => {
@@ -95,8 +215,25 @@ try {
       assert(await page.locator('#assistant-inspector').isVisible(), '工作详情应可展开');
       await page.locator('#assistant-details').click();
       assert(!await page.locator('#assistant-inspector').isVisible(), '工作详情应可收起');
+      if (width === 1440) {
+        await page.locator('#assistant-items').click();
+        const itemsDialog = page.locator('#bot-items-dialog[open]');
+        await itemsDialog.waitFor();
+        assert(await page.evaluate(() => document.querySelector('#bot-items-dialog').contains(document.activeElement)), '弹窗打开后焦点应在弹窗内');
+        await page.keyboard.press('Tab');
+        assert(await page.evaluate(() => document.querySelector('#bot-items-dialog').contains(document.activeElement)), 'Tab 不应把焦点移出弹窗');
+        await page.keyboard.press('Escape');
+        await itemsDialog.waitFor({state: 'detached'});
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'assistant-items', 'Esc 关闭后焦点应回到触发按钮');
+      }
       if (width <= 760) {
-        await page.evaluate(() => (document.querySelector('#assistant-menu') && getComputedStyle(document.querySelector('#assistant-menu')).display !== 'none' ? document.querySelector('#assistant-menu') : document.querySelector('#navigation-toggle')).click());
+        await page.evaluate(() => {
+          if (document.body.hasAttribute('data-navigation-open')) return;
+          const menu = document.querySelector('#assistant-menu');
+          const toggle = document.querySelector('#navigation-toggle');
+          (menu?.checkVisibility({visibilityProperty:true}) ? menu : toggle)?.click();
+        });
+        await page.waitForFunction(() => document.body.hasAttribute('data-navigation-open'));
         await page.screenshot({path:join(output,`${theme}-${width}-navigation.png`)});
         await page.keyboard.press('Shift+Tab');
         const focus = await page.evaluate(()=>({inside:document.querySelector('#main-navigation').contains(document.activeElement),id:document.activeElement?.id,dialogs:[...document.querySelectorAll('dialog[open]')].map(el=>el.id)}));
@@ -116,7 +253,8 @@ try {
   assert.deepEqual(report.errors,[],'页面存在未处理的 JavaScript 错误');
   const failures = report.cases.filter(c=>c.documentWidth>c.viewport+1 || c.pageRight>c.viewport+1 || !c.navigationClosed || !c.titleMatches || c.missingButtonNames.length || c.missingInputNames.length);
   assert.deepEqual(failures,[], '页面溢出、标题、导航或控件名称检查失败，详见 .tmp-ui-review/report.json');
-  assert.equal(fixture.calls.length,0,'UI 检查不应调用模型');
+  // 打开协调页会触发既有的「保存配置后自动验证连接」；只允许这一类，不允许任务推理。
+  assert(fixture.calls.every(call=>call.phase==='connection_test'),'UI 检查不应触发任务推理：'+JSON.stringify(fixture.calls));
   assert(Object.values(report.contrasts).every(theme=>Object.values(theme).every(ratio=>ratio>=4.5)), '语义文字配色未达到 4.5:1');
   console.log(JSON.stringify({passed:true,cases:report.cases.length,screenshots:output,modelCalls:fixture.calls.length}));
 } finally {

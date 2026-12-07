@@ -24,9 +24,10 @@
 
 ## 7.3 颜色与对比度
 
-- [ ] `[u]` `verify-ui.mjs` 的 `contrasts` 报告中 7 组均达标：`text-primary`/`text-secondary` ≥4.5、`text-muted` ≥4.5、`on-accent` ≥4.5、`success`/`warning`/`danger` 对其浅底 ≥4.5。当前实测：17.27 / 5.90 / 5.13 / 4.74 / 6.35 / 4.85 / 5.46 / 5.04。
-- [ ] `[u]` 深色独立断言（`colorScheme: dark` 下重跑同一组），当前实测 14.28 / 8.65 / 6.36 / 7.19 / 7.95 / 8.07 / 7.76 / 7.07。
-- [ ] `[u]` 控件边框（输入框、复选框、未选中分段）对背景 ≥3:1；深色 `--border-control` 由 2.74 修至 3.33。
+- [ ] `[u]` `verify-ui.mjs` 的 `contrasts` 报告中 7 组均达标：`text-primary`/`text-secondary` ≥4.5、`text-muted` ≥4.5、`on-accent` ≥4.5、`success`/`warning`/`danger` 对其浅底 ≥4.5。当前实测（2026-12-07，顺序同报告键）：17.72 / 7.73 / 5.68 / 6.71 / 4.76 / 5.59 / 5.58。
+- [ ] `[u]` 深色独立断言（`colorScheme: dark` 下重跑同一组），当前实测 16 / 6.93 / 6.31 / 4.65 / 9.47 / 9.41 / 6.05。
+- [ ] `[u]` 浮层表面（`--surface-float`，96% 不透明）上的文字 ≥4.5:1：`verify-ui.mjs` 把浮层与 `--app-bg`/`--surface`/`--surface-raised`/`--surface-hover`/`--surface-inset`/`--nav-active` 逐档合成，配 `--text-primary`/`--text-secondary`/`--text-muted` 共 18 组；当前最低 5.38（深色，浮层压选中态上的弱化文字）。
+- [ ] `[u]` 控件边框（输入框、复选框、未选中分段）对背景 ≥3:1。2026-12-07 直接由 `verify-ui.mjs` 断言：读 `--border-control`，半透明时按 `--surface` 与 `--app-bg` 实际合成，两套主题都要 ≥3。当前实测深色 3.34 / 3.14（36% 白叠加），浅色 3.31 / 3.31（`#848e9f`）。
 - [ ] `[u]` 焦点环对相邻背景 ≥3:1（浅 6.35 / 深 7.18），`outline-offset: 3px` 使环不与边线重合。
 - [ ] `[m]` 任一状态除颜色外还有文字；6 个胶囊在灰度下仍可区分。
 - [ ] `[u]` `web/**/*.css` 十六进制色值仅出现在 `tokens.css` 与 `tokens.css` 明确列出的例外位置。

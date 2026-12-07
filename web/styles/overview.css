@@ -7,23 +7,24 @@
   display: flex;
   justify-content: space-between;
   align-items: end;
-  gap: 24px;
-  margin-bottom: 24px;
+  gap: var(--s-4);
+  margin-bottom: var(--s-6);
 }
 
 .overview-header h1 {
-  font-size: clamp(var(--fs-h1), 2vw, 26px);
-  letter-spacing: -.02em;
-  margin: var(--s-2) 0;
+  font-size: var(--fs-h1);
+  line-height: var(--lh-h1);
+  letter-spacing: -.01em;
+  margin: 0;
   color: var(--text-primary);
 }
 
 .overview-header p,
 .overview-section-head p {
   color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.7;
-  margin: 6px 0 0;
+  font-size: var(--fs-form);
+  line-height: var(--lh-form);
+  margin: var(--s-2) 0 0;
 }
 
 .overview-header-actions {
@@ -35,9 +36,9 @@
 .overview-header-actions label,
 .overview-filters label {
   display: grid;
-  gap: 7px;
+  gap: var(--s-1);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-caption);
 }
 
 .overview-header-actions select,
@@ -127,12 +128,13 @@
   display: flex;
   justify-content: space-between;
   align-items: start;
-  gap: 18px;
-  margin-bottom: 18px;
+  gap: var(--s-4);
+  margin-bottom: var(--s-4);
 }
 
 .overview-section-head h2 {
-  font-size: 18px;
+  font-size: var(--fs-h2);
+  line-height: var(--lh-h2);
   margin: 0;
   color: var(--text-primary);
 }
@@ -219,9 +221,9 @@
 }
 
 .overview-department-title {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--text-secondary);
-  margin: 15px 0 9px;
+  margin: var(--s-4) 0 var(--s-2);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -250,13 +252,13 @@
 }
 
 .overview-board-section {
-  margin-top: 18px;
+  margin-top: var(--s-5);
 }
 
 .overview-filters {
   display: flex;
-  gap: 12px;
-  margin-bottom: 18px;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
 }
 
 .overview-filters label:first-child {
@@ -296,7 +298,8 @@
 
 .overview-lane-head h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
   color: var(--text-primary);
 }
 
@@ -382,9 +385,9 @@
 
 .overview-updated {
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--fs-caption);
   text-align: right;
-  margin: 15px 2px;
+  margin: var(--s-3) 2px;
 }
 
 @media (max-width: 1200px) {

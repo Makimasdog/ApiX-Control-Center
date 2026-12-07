@@ -55,7 +55,7 @@ test('actual HTTP request body contains selected model and protocol-specific eff
  try{for(const apiType of ['openai-completions','openai-responses','anthropic-messages'])assert.equal(await inferModel({...defaults,model:'deepseek-v4-pro',apiKeyEnv:'APIX_EFFORT_FIXTURE',apiType,reasoningEffort:'max'},'fixture'),'ok');assert(calls.every(c=>c.model==='deepseek-v4-pro'));assert.equal(calls[0].fixtureHeaders.authorization,'Bearer fixture');assert.equal(calls[2].fixtureHeaders['x-api-key'],'fixture');assert.equal(calls[0].reasoning_effort,'max');assert.equal(calls[1].reasoning.effort,'max');assert.equal(calls[2].output_config.effort,'max');}
  finally{https.request=previous;syncBuiltinESMExports();server.closeAllConnections();await new Promise(r=>server.close(r));if(secret===undefined)delete process.env.APIX_EFFORT_FIXTURE;else process.env.APIX_EFFORT_FIXTURE=secret;}
 });
-test('event viewer filters by type and content and escapes both previews and complete long logs',()=>{
+test('event viewer filters by type and content and keeps the complete long log escaped',()=>{
  const events=[{kind:'stderr',created_at:'2026-10-17T12:00:00Z',payload:{text:'<script>unsafe</script>'+('长日志'.repeat(1000))}},{kind:'tool_result',created_at:'2026-10-17T12:00:01Z',payload:{text:'unique query'}}];
  const all=taskEventList(events);assert(!all.includes('<script>'));assert(all.includes('&lt;script&gt;'));assert(all.includes('长日志'.repeat(1000)));assert(all.includes('<details'));
  assert.match(taskEventList(events,'tool_result','unique'),/显示 1 \/ 2/);assert(!taskEventList(events,'tool_result','unique').includes('长日志'));assert.match(taskEventList(events,'stderr','missing'),/没有符合条件/);

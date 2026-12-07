@@ -1,7 +1,7 @@
 /* ApiX 设计令牌 · 唯一色值来源
  *
  * 四层结构（自上而下，越往下越具体）：
- *   第 1 层 调色板 --p-*     主题无关，44 个真实色值，只声明一次
+ *   第 1 层 调色板 --p-*     主题无关，48 个真实色值（含 3 个半透明叠加），只声明一次
  *   第 2 层 主题角色 --theme-*  亮/暗两套写在同一行（light-dark()），换主题只动这一层
  *   第 3 层 语义别名          组件实际读的名字（--app-bg / --surface / --danger …），旧名全部保留
  *   第 4 层 信号 --signal-*    状态语义（运行 / 待审批 / 待输入 / 失败 / 完成 / 空闲），状态链直接消费
@@ -12,8 +12,8 @@
  * （派生会得到 #e0e6f7 → #e4eafa 这类肉眼难辨但不相等的值）。
  *
  * 色板来源：T3 Code 实机界面色板。
- * - 深色：纯黑无界画布（侧栏/画布 #000000，仅一道 #18181b 细竖线），抬升三个核心表面：
- *   右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#141416）、用户消息胶囊（#1d1d20）；
+ * - 深色：纯黑无界画布（侧栏/画布 #000000，仅一道 #242428 细竖线），抬升三个核心表面：
+ *   右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#161618）、用户消息胶囊（#1d1d20）；
  * - 浅色：纯白画布 #ffffff、柔灰侧栏 #f7f7f4、无描边轻底激活项 #ebebea、细描边 #eaeae5。
  *
  * 约束：其余样式文件不得出现十六进制色值；亮暗双主题语义对比度均 ≥ 4.5:1。 */
@@ -32,6 +32,9 @@
   --p-neutral-4: #ebebea;
   --p-neutral-5: #eaeae5;
   --p-neutral-6: #d8d8d2;
+  /* 控件描边（B1 登记值 #848e9f）。落在 neutral-6 与 neutral-7 之间但偏冷（slate 而非暖灰），
+     不入暖灰跑阶，单独具名：对白 3.31、对侧栏 #f7f7f4 3.08。neutral-6 对白只有 1.43。 */
+  --p-slate-control: #848e9f;
   --p-neutral-7: #666670;
   --p-neutral-8: #52525b;
   --p-neutral-9: #18181b;
@@ -48,6 +51,17 @@
   --p-ink-8: #111113;
   --p-ink-9: #0a0a0c;
   --p-ink-10: #000000;
+
+  /* 半透明叠加（rgba 不是十六进制，仍归第 1 层）：深色界面的描边与浮层表面。
+     T3 Code 用 #ffffff14（8% 白）描边，Orca 用 #ffffff12（7%）装饰描边；两档 7%/8% 合成一档 8%。
+     控件描边不能用 Orca 的 15%：那档在卡面上只有 1.54:1，跌破验收 3:1 的可断言项。
+     36% 是在六档底色（画布/卡面/抬升/悬浮/内嵌/选中）上都过 3:1 的最低档：
+     35% 在 8 位合成后画布上只有 2.998，所以取 36%。
+     浮层表面取 Orca 的 #171717f5 做法，即 ink-6 #161618 的 96% 版本。
+     半透明只在浮层上用：卡片仍是实色 --theme-surface，否则文字对比度无法按单层计算。 */
+  --p-white-8: rgba(255, 255, 255, 0.08);
+  --p-white-36: rgba(255, 255, 255, 0.36);
+  --p-float-96: rgba(22, 22, 24, 0.96);
 
   /* 冷灰（亮色代码块与用户消息底，比中性偏一点蓝） */
   --p-slate-1: #f7f7f9;
@@ -89,19 +103,26 @@
   --theme-canvas: light-dark(var(--p-neutral-0), var(--p-ink-10));            /* [knob] */
   --theme-sidebar: light-dark(var(--p-neutral-1), var(--p-ink-10));           /* [knob] */
   --theme-surface: light-dark(var(--p-neutral-0), var(--p-ink-8));            /* [knob] */
-  --theme-border: light-dark(var(--p-neutral-5), var(--p-neutral-9));         /* [knob] */
+  /* 深色描边是白色 8% 叠加而不是实色灰：叠在画布上比叠在卡面上暗一档，边界跟着底走，
+     这正是 T3 Code / Orca 的层级做法。浅色仍用实色 neutral-5（浅底上白叠加不可见）。 */
+  --theme-border: light-dark(var(--p-neutral-5), var(--p-white-8));           /* [knob] */
   --theme-text: light-dark(var(--p-neutral-9), var(--p-ink-0));               /* [knob] */
   --theme-text-2: light-dark(var(--p-neutral-8), var(--p-ink-1));             /* [knob] */
   --theme-accent: light-dark(var(--p-blue-700), var(--p-blue-500));           /* [knob] */
   --theme-on-accent: light-dark(var(--p-neutral-0), var(--p-neutral-0));      /* [knob] */
 
-  --theme-surface-raised: light-dark(var(--p-neutral-1), var(--p-ink-7));
+  --theme-surface-raised: light-dark(var(--p-neutral-1), var(--p-ink-6));
   --theme-surface-hover: light-dark(var(--p-neutral-3), var(--p-ink-5));
   --theme-surface-inset: light-dark(var(--p-neutral-2), var(--p-ink-9));
   --theme-control-bg: light-dark(var(--p-neutral-0), var(--p-ink-8));
-  --theme-nav-active: light-dark(var(--p-neutral-4), var(--p-ink-6));
-  --theme-border-control: light-dark(var(--p-neutral-6), var(--p-ink-3));
-  --theme-text-muted: light-dark(var(--p-neutral-7), var(--p-ink-2));
+  --theme-nav-active: light-dark(var(--p-neutral-4), var(--p-ink-3));
+  --theme-border-control: light-dark(var(--p-slate-control), var(--p-white-36));
+  /* 浮层（对话框、气泡面板、抽屉）表面：深色用 96% 不透明的 ink-6，透出一点底下的内容，
+     与 Orca 的 #171717f5 同法；浅色保持实白。 */
+  --theme-surface-float: light-dark(var(--p-neutral-0), var(--p-float-96));
+  /* 深色弱化文字取 ink-2 与 ink-1 的中间值：卡面 #111113 上 5.7、悬浮 #1a1a1d 上 5.2、
+     选中 #242428 上 4.6，三档都过 4.5:1；直接用 ink-2 时后两档会跌破。 */
+  --theme-text-muted: light-dark(var(--p-neutral-7), color-mix(in srgb, var(--p-ink-2), var(--p-ink-1)));
   --theme-accent-hover: light-dark(var(--p-blue-650), var(--p-blue-550));
   --theme-accent-subtle: light-dark(var(--p-blue-100), var(--p-blue-950));
   --theme-accent-alt: light-dark(var(--p-teal-600), var(--p-emerald-400));
@@ -192,6 +213,7 @@
   --surface-hover: var(--theme-surface-hover);
   --surface-inset: var(--theme-surface-inset);
   --surface-raised: var(--theme-surface-raised);
+  --surface-float: var(--theme-surface-float);
   --control-bg: var(--theme-control-bg);
   --nav-active: var(--theme-nav-active);
 

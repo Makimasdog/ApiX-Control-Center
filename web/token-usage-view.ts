@@ -2,6 +2,7 @@ import {html} from './html.js';
 import type {TokenUsageReport} from '../src/assistant/token-usage.js';
 import type {RequestDiagnostic} from '../src/models/prompt-diagnostics.js';
 import type {UsageDetails} from '../src/models/model-usage.js';
+import {usageBar} from './ui.js';
 // 缺失计数显示“未知”，不能用零替代，也不能把估算冒充供应商实际计数。
 const number=(value:unknown)=>typeof value==='number'?value.toLocaleString():'未知';
 const purposes:Record<string,string>={assistant_loop:'任务推理',compaction:'历史压缩',format_repair:'格式纠正',planning:'规划',discussion:'讨论',connection_test:'连接测试',legacy_director:'遗留规划'};
@@ -26,7 +27,8 @@ function requestDiagnosticView(value:unknown){
 export function tokenUsageView(value:TokenUsageReport){
   const task=value.task;
   const metrics=[['inputTokens','输入（含缓存）'],['outputTokens','输出（含推理）'],['cachedInputTokens','缓存读取'],['cacheWriteTokens','缓存写入'],['reasoningTokens','推理输出']] as const;
-  return html`<p>当前任务 · ${task.calls} 次请求 · ${task.retries} 次重试 · ${task.failed} 次失败 · ${task.pending} 次待确认</p><dl>`+
+  return html`<p>当前任务 · ${task.calls} 次请求 · ${task.retries} 次重试 · ${task.failed} 次失败 · ${task.pending} 次待确认</p>`+
+    usageBar({label:'任务用量观测覆盖',used:Math.max(0,task.calls-task.incomplete),max:task.calls,detail:`${Math.max(0,task.calls-task.incomplete)} / ${task.calls} 次请求有完整用量`,unit:' 次'})+html`<dl>`+
     metrics.map(([key,label])=>html`<div><dt>${label}</dt><dd>${number(task[key])} Token <small>（${task.coverage[key]} / ${task.calls} 次已观测）</small></dd></div>`).join('')+
     html`</dl><p>已观测请求中的输入缓存占比：${task.cacheRead?.ratio==null?'未知':(task.cacheRead.ratio*100).toFixed(2)+'%'}；${task.cacheRead?.coverageComplete?'完整覆盖':'部分覆盖'} ${task.cacheRead?.eligibleCalls??0}/${task.calls}。</p>`+
     html`<p>${task.incomplete} 次请求缺少完整用量。已观测数为已知小计；缓存、推理是细分项，不能重复相加。费用未知，沿用原有预算结算。</p><details><summary>会话与项目累计</summary><p>本对话：${value.session.calls} 次请求；输入 ${number(value.session.inputTokens)} / 输出 ${number(value.session.outputTokens)} Token；${value.session.incomplete} 次不完整。</p><p>本项目 ApiX API：${value.project.calls} 次请求；输入 ${number(value.project.inputTokens)} / 输出 ${number(value.project.outputTokens)} Token；${value.project.incomplete} 次不完整。</p><p>外部 CLI 用量未知；升级前的历史调用不补造。</p></details><details><summary>当前任务最近 ${value.recent.length} 次请求（最多 ${value.historyLimit} 次）</summary>`+
