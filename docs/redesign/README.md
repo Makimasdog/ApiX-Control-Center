@@ -32,6 +32,7 @@
 | 7 | [`07-acceptance.md`](07-acceptance.md) | 9 组共 56 条可勾选验收项，`[u]` 可断言 / `[m]` 人工二值 | 验收清单 |
 | 8 | [`08-out-of-scope.md`](08-out-of-scope.md) | 20 条主动放弃的方向，含"最优不可行 → 次优"说明 | 明确不做 |
 | 9 | [`../../web/styles/tokens.css`](../../web/styles/tokens.css) | 令牌层参考实现：新增空间/排版/圆角/动效/层级 + 现有色值副本 + 两处对比度修正 | 令牌落地 |
+| 10 | [`09-interaction-motion-refresh.md`](09-interaction-motion-refresh.md) | 2026-12-07 交互与动效落地记录：共享基元、Bot 面板状态、B4 过程分组、72 组合验收与未验证项 | 改动记录 |
 
 阅读顺序：01 → 02 → 03 → 04 → 05 → 06 → 07 → 08。排期看 06，实现细节看 03/04，提测看 05/07。
 
@@ -76,7 +77,8 @@
 | B1 令牌层冻结 | 已执行 | `tokens.css` 由 `design-system.css` 顶部 `@import` 引入，并加入静态文件白名单；`design-system.css` 重写为单一分层文件（16 节 / 425 条规则）；浅色 `--border-control` 由 `#8b95a6` 改为 `#848e9f`（对画布 2.80 → 3.06） | `npm run check`；`test/static-files.test.mjs`；浏览器实测深色 7 组对比度 |
 | B2 空间语法 + 页面头 | 部分执行 | 页面头统一到 `--fs-h1` / `--gutter` / `--w-wide` 与 4 档断点（1360 / 1024 / 767）；`overview.css` 的 17/18px 圆角与 18/22/54px 间距归并到 `--r-*` / `--s-*` | 1262×946 下 9 个路由无横向溢出 |
 | B3 组件层替换 | 部分执行 | 15 类组件取值收敛进 `design-system.css`：胶囊（圆点 + 文字）、空态与内联错误成对、表格 40px 行高与粘性表头、状态胶囊 `tabular-nums`、焦点环统一、可见控件最小 32px | 浏览器扫描可见控件尺寸与 11px 以下文本 |
-| B4–B6 | 未执行 | 事件分组、11→6 页合并、命令条 | — |
+| B4 过程分组 | 已执行（2026-12-07） | `groupRunEvents` + `runGroupsView`；工具起止配对、输出增量合并、异常与投递常驻、事件条数守恒；运行过程与任务详情共用 | `npm run test:ui:browser`；`verify-bot-ui.mjs` 的纯函数与 DOM 守恒断言 |
+| B5–B6 | 未执行 | 11→6 页合并、命令条 | — |
 
 硬编码色值：改造前 115 处（73 处绕过令牌），改造后仅 `tokens.css` 内 60 处定义，其余 11 个 CSS 文件为 0。
 
