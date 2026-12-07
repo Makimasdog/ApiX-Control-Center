@@ -12,8 +12,8 @@
  * （派生会得到 #e0e6f7 → #e4eafa 这类肉眼难辨但不相等的值）。
  *
  * 色板来源：T3 Code 实机界面色板。
- * - 深色：纯黑无界画布（侧栏/画布 #000000，仅一道 #18181b 细竖线），抬升三个核心表面：
- *   右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#141416）、用户消息胶囊（#1d1d20）；
+ * - 深色：纯黑无界画布（侧栏/画布 #000000，仅一道 #242428 细竖线），抬升三个核心表面：
+ *   右侧悬浮圆角信息卡（#111113）、底部大圆角输入区（#161618）、用户消息胶囊（#1d1d20）；
  * - 浅色：纯白画布 #ffffff、柔灰侧栏 #f7f7f4、无描边轻底激活项 #ebebea、细描边 #eaeae5。
  *
  * 约束：其余样式文件不得出现十六进制色值；亮暗双主题语义对比度均 ≥ 4.5:1。 */
@@ -89,19 +89,21 @@
   --theme-canvas: light-dark(var(--p-neutral-0), var(--p-ink-10));            /* [knob] */
   --theme-sidebar: light-dark(var(--p-neutral-1), var(--p-ink-10));           /* [knob] */
   --theme-surface: light-dark(var(--p-neutral-0), var(--p-ink-8));            /* [knob] */
-  --theme-border: light-dark(var(--p-neutral-5), var(--p-neutral-9));         /* [knob] */
+  --theme-border: light-dark(var(--p-neutral-5), var(--p-ink-3));             /* [knob] */
   --theme-text: light-dark(var(--p-neutral-9), var(--p-ink-0));               /* [knob] */
   --theme-text-2: light-dark(var(--p-neutral-8), var(--p-ink-1));             /* [knob] */
   --theme-accent: light-dark(var(--p-blue-700), var(--p-blue-500));           /* [knob] */
   --theme-on-accent: light-dark(var(--p-neutral-0), var(--p-neutral-0));      /* [knob] */
 
-  --theme-surface-raised: light-dark(var(--p-neutral-1), var(--p-ink-7));
+  --theme-surface-raised: light-dark(var(--p-neutral-1), var(--p-ink-6));
   --theme-surface-hover: light-dark(var(--p-neutral-3), var(--p-ink-5));
   --theme-surface-inset: light-dark(var(--p-neutral-2), var(--p-ink-9));
   --theme-control-bg: light-dark(var(--p-neutral-0), var(--p-ink-8));
-  --theme-nav-active: light-dark(var(--p-neutral-4), var(--p-ink-6));
+  --theme-nav-active: light-dark(var(--p-neutral-4), var(--p-ink-3));
   --theme-border-control: light-dark(var(--p-neutral-6), var(--p-ink-3));
-  --theme-text-muted: light-dark(var(--p-neutral-7), var(--p-ink-2));
+  /* 深色弱化文字取 ink-2 与 ink-1 的中间值：卡面 #111113 上 5.7、悬浮 #1a1a1d 上 5.2、
+     选中 #242428 上 4.6，三档都过 4.5:1；直接用 ink-2 时后两档会跌破。 */
+  --theme-text-muted: light-dark(var(--p-neutral-7), color-mix(in srgb, var(--p-ink-2), var(--p-ink-1)));
   --theme-accent-hover: light-dark(var(--p-blue-650), var(--p-blue-550));
   --theme-accent-subtle: light-dark(var(--p-blue-100), var(--p-blue-950));
   --theme-accent-alt: light-dark(var(--p-teal-600), var(--p-emerald-400));

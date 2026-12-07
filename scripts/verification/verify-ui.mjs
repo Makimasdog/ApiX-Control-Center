@@ -14,6 +14,9 @@ let browser;
 const report = {cases:[],errors:[],contrasts:{}};
 function contrast(a,b) {
   const channels = value => {
+    // color-mix() 在 Chromium 里序列化为 color(srgb r g b)，分量是 0..1 浮点。
+    const srgb = String(value).match(/color\(srgb\s+([^)]+)\)/);
+    if (srgb) return srgb[1].split(/\s+/).filter(Boolean).slice(0,3).map(Number);
     const rgb = String(value).match(/rgba?\(([^)]+)\)/);
     if (rgb) return rgb[1].split(',').slice(0,3).map(v=>parseFloat(v)/255);
     const hex = String(value).trim().replace('#','');
