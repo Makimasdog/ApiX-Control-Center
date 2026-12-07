@@ -50,10 +50,6 @@ function payloadText(payload: unknown): string {
   try { return JSON.stringify(payload); } catch { return String(payload); }
 }
 
-function clip(value: string, limit = 600): string {
-  return value.length > limit ? value.slice(0, limit) + '…' : value;
-}
-
 function append(group: RunGroup, event: RunEvent, line: string): void {
   group.count += 1;
   group.eventIds.push(event.id);
@@ -150,16 +146,16 @@ export function groupRunEvents(runId: string, events: RunEvent[]): RunGrouping {
     }
 
     if (event.kind === 'message.delivery') {
-      groups.set(`delivery:${event.id}`, {id:`delivery:${event.id}`,kind:'delivery',title:'消息投递',summary:String(payload.summary ?? payload.state ?? '已投递'),status:String(payload.state ?? ''),count:1,running:false,error:false,body:clip(payloadText(payload)),eventIds:[event.id]});
+      groups.set(`delivery:${event.id}`, {id:`delivery:${event.id}`,kind:'delivery',title:'消息投递',summary:String(payload.summary ?? payload.state ?? '已投递'),status:String(payload.state ?? ''),count:1,running:false,error:false,body:payloadText(payload),eventIds:[event.id]});
       continue;
     }
 
     if (event.kind === 'runtime.error') {
-      groups.set(`error:${event.id}`, {id:`error:${event.id}`,kind:'error',title:'运行异常',summary:String(payload.message ?? '运行失败'),status:'失败',count:1,running:false,error:true,body:clip(payloadText(payload)),eventIds:[event.id]});
+      groups.set(`error:${event.id}`, {id:`error:${event.id}`,kind:'error',title:'运行异常',summary:String(payload.message ?? '运行失败'),status:'失败',count:1,running:false,error:true,body:payloadText(payload),eventIds:[event.id]});
       continue;
     }
 
-    groups.set(`event:${event.id}`, {id:`event:${event.id}`,kind:'unknown',title:event.kind,summary:'',status:'',count:1,running:false,error:false,body:clip(payloadText(payload)),eventIds:[event.id]});
+    groups.set(`event:${event.id}`, {id:`event:${event.id}`,kind:'unknown',title:event.kind,summary:'',status:'',count:1,running:false,error:false,body:payloadText(payload),eventIds:[event.id]});
   }
 
   const groupList = [...groups.values()];

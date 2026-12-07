@@ -144,8 +144,12 @@ export function installDialogMotion(dialog: HTMLDialogElement): void {
 }
 
 const installExistingDialogs = () => document.querySelectorAll<HTMLDialogElement>('dialog').forEach(installDialogMotion);
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', installExistingDialogs, {once: true});
-else installExistingDialogs();
+// Node 里导入本模块（例如 dist/web/*.js 的单测）没有 document，只有浏览器才自动安装。
+// 别删这段：页面加载时给已有 dialog 装动效仍由它完成。
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', installExistingDialogs, {once: true});
+  else installExistingDialogs();
+}
 
 export function skeletonList(rows = 3, label = '正在读取'): string {
   const rowMarkup = Array.from({length: rows}, () => html`<span class="apix-skeleton apix-skeleton-row" aria-hidden="true"></span>`).join('');

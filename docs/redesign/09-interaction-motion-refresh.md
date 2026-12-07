@@ -223,3 +223,42 @@ dark  {"text-primary":16,"text-secondary":6.93,"text-muted":6.31,"on-accent":4.6
 - 悬浮与选中态在深色下的明度差没有单独量化，只做了肉眼复核。
 - 浮层半透明在内容滚动时的实际观感未逐页截图，只在对话框与抽屉上核对。对比度已按六档底色合成断言，但滚动时透出的内容本身不在断言范围内。
 - 深色描边改为白叠加后，浅色主题的描边是实色 `#848e9f`（B1 值），两套主题的描边观感不完全对称。
+
+## 9. Node 导入回归与 B4 测试契约（2026-12-07 第三轮）
+
+### 9.1 回归
+
+任务明细页的两个模块 `web/token-usage-view.ts`、`web/task-events.ts` 都 `import` `./ui.js`。`web/ui.ts` 在模块顶层无条件执行 `document.querySelectorAll('dialog').forEach(...)` 与 `document.readyState` 检查，Node 里没有 `document`，导入即抛 `ReferenceError: document is not defined`。`test/conversation-model.test.mjs`、`test/html.test.mjs`、`test/prompt-diagnostics.test.mjs`、`test/token-usage.test.mjs` 都在 Node 里导入这两个视图，于是四个文件一起红。
+
+修法是把「页面加载时给已有 dialog 装动效」包进 `typeof document !== 'undefined'`，浏览器里行为不变，Node 里跳过自动安装；`toast`、`confirmAction`、`closeDialog`、`installDialogMotion` 里的 DOM 引用本来就在函数体内，只在被调用时才执行，不用改。
+
+其余顶层 DOM 引用都在页面入口模块里：`web/agent-run-view.ts`、`web/assistant.ts`、`web/agent-skills.ts`、`web/chat-history.ts` 在模块顶层创建 dialog 或查询固定容器。它们只由 `index.html` 在浏览器里加载，没有任何 Node 测试导入，不存在同样的导入崩溃路径，本轮不动。
+
+### 9.2 为什么漏掉
+
+上一轮和这一轮的门禁都只跑 `npm run build`、`npm run check` 和 `npm run test:ui:browser`。`npm test` 不在 `test:ui:browser` 链上，`npm run check` 也只到 `tsc --noEmit` 和 `eslint`，不执行测试。所以「Node 里能导入 `dist/web/*.js`」这条约束没有任何门禁覆盖，视觉和浏览器回归全绿也发现不了它。CI 的 `check` 作业会跑 `npm test`，推上去必然红。
+
+从这一轮起，改到 `web/**` 的提交要单独跑一遍受影响的 `node --test`，不只依赖浏览器门禁。
+
+### 9.3 顺带修的两个 B4 测试契约
+
+同一次 `npm test` 还暴露两处 B4 落地时没同步的测试：
+
+- `test/html.test.mjs` 还在断言旧平铺卡片的 `<details class="task-event-card">`。B4 之后未知 kind 走兜底组，实际渲染是 `<details class="run-group run-group--unknown" data-run-group="event:1">`。断言改为新结构，转义与「不出现原始 `<img>`」两条保留。
+- `test/conversation-model.test.mjs` 断言 3000 字长日志原样出现在列表里。旧实现是预览 180 字 + 完整正文；B4 的分组正文对未知 kind 截到 600 字。这里选择让分组正文保留完整内容（`web/agent-run-model.ts` 去掉 `clip`，投递/异常/未知三类都不截断），正文区已有 `max-height: 280px` + 滚动，不需要在数据层再截一刀。事件内容本来就要给诊断看，截掉反而要再点开原始日志才能查到。
+
+`test/conversation-model.test.mjs` 的用例名从「escapes both previews and complete long logs」改为「keeps the complete long log escaped」，与现在只有正文、没有独立预览的实现一致。
+
+### 9.4 验证
+
+```
+npm run build        → 通过（tsc，退出码 0）
+npm run check        → 通过（tsc --noEmit、node --check、stale-dist、eslint --quiet）
+node --test test/conversation-model.test.mjs → tests 9 / pass 9 / fail 0
+node --test test/html.test.mjs               → tests 10 / pass 10 / fail 0
+node --test test/prompt-diagnostics.test.mjs → tests 5 / pass 5 / fail 0
+node --test test/token-usage.test.mjs        → tests 25 / pass 25 / fail 0
+node --test test/static-files.test.mjs       → tests 2 / pass 2 / fail 0
+APIX_PLAYWRIGHT_MODULE=... npm run test:ui:browser
+  → {"passed":true,"cases":72}，三套 Bot 面板回归通过
+```
