@@ -95,3 +95,119 @@ APIX_PLAYWRIGHT_MODULE=E:/Projects/wyy/ApiX-Control-Center/.tmp/apix-full-playwr
 ## 7. 回滚
 
 按主题拆分提交：交互基元与样式、Bot 面板、B4 分组、全站视觉、验收脚本。回滚单个主题不会影响后端；`components.css` 可从 `index.html` 与静态白名单同时移除，页面回到原生 dialog 与旧状态文案。
+
+## 8. 视觉层级与版式节奏（2026-12-07 第二轮）
+
+在交互基元之上补一层纯视觉调整：深色表面层级、页头/区块/卡片的三级节奏、标题字号阶梯，以及 390px 英雄态压字缺陷。不碰逻辑、不动 DOM id、不加依赖。
+
+### 8.1 深色表面层级
+
+参照 T3 Code 与 Orca 的实际取值：深色描边是白色低透明度叠加，浮层是 96% 不透明的卡面。ApiX 原来是实色灰描边 + 全不透明浮层，所以边界与层次都读不出来。
+
+| 角色 | 改前 | 改后 | 依据 |
+| --- | --- | --- | --- |
+| `--theme-border`（深色） | `--p-neutral-5` 实色灰 | `--p-white-8` = `rgba(255,255,255,.08)` | T3 Code `#ffffff14`、Orca `#ffffff12`，两档合成 8% |
+| `--theme-border-control`（深色） | `--p-neutral-6` 实色灰 | `--p-white-15` = `rgba(255,255,255,.15)` | Orca 输入描边 `#ffffff26` |
+| `--theme-surface-float`（深色） | 无，浮层用 `--surface-raised` 实色 | `--p-float-96` = `rgba(22,22,24,.96)` | Orca 对话框 `#171717f5` |
+| 浅色三档 | 不变 | 不变 | 浅底上白叠加不可见，继续用实色 neutral |
+
+叠加的意义是边界跟着底走：同一条 8% 白线叠在画布上比叠在卡面上暗一档，卡片边界自然浮出来，不需要为每一层单独调灰。
+
+半透明只给浮层（对话框、气泡面板、抽屉），卡片仍是实色 `--theme-surface`。原因是 `verify-ui.mjs` 的对比度探针按单层颜色计算，不做 alpha 合成；卡片一旦半透明，探针读到的比值就不代表真实观感。
+
+落点 5 个文件：`tokens.css`（第 1 层新增三个 rgba 值，第 2 层改引用）、`design-system.css`（`dialog`/`.assistant-dialog`/`.editor-dialog`/`.sidebar-popover-panel`）、`assistant.css`、`desktop.css`（供应商抽屉）、`agent-workbench.css`（运行详情对话框）。提交 `8618bf7 style(web): 半透明描边与浮层表面`。
+
+### 8.2 版式节奏
+
+改前各页的页头到首块间距在 24/25/28px 之间漂移，卡片标题与正文直接贴住，同一层级的区块在不同页用不同的 gap。现在统一成一张表：
+
+| 关系 | 值 | 令牌 |
+| --- | --- | --- |
+| 页头 → 首个区块 | 32 | `--s-6` |
+| 区块 → 区块 | 24 | `--s-5` |
+| 区块内卡片之间 | 16 | `--s-4` |
+| 卡片内边距 | 12 | `--s-3` |
+| 卡片标题 → 说明 | 8 | `--s-1` |
+| 说明 → 内容 | 12 | `--s-3` |
+| 标签 → 控件 | 4 | `--s-1` |
+
+实测（1440px，隔离夹具）：总览页头 → 内容 32、指标卡 → 双列区 16、双列区 → 任务流转 24、区块标题 → 说明 8；设置、运行记录、能力中心页头 → 首块均为 32；能力中心标签栏 → 内容 16（原来标签栏无下边距、内容自带 25px 上内边距，两边各给一半）。
+
+`.page-intro` 与 `.overview-header` 合并为同一条规则，并把标题组包进 `.page-intro-copy`（`index.html` 五处、`knowledge.ts`、`employee.ts` 各一处），这样右侧操作在窄屏换行时不会挤压标题组。`.page > :first-child + .section-block { margin-top: 0 }` 取代原来只针对设置页的选择器，所有页的首块都不再叠加上边距。
+
+### 8.3 标题阶梯
+
+`design-system.css` 第 4 节新增全局规则：
+
+```css
+h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); }   /* 19/26 */
+h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); }   /* 15/22 */
+h3 { font-size: var(--fs-h3); line-height: var(--lh-h3); }   /* 14/20 */
+h1, h2, h3 { font-weight: 600; }
+```
+
+各页遗留的 15–30px 硬编码标题随之删除：总览、设置、运行记录、知识库、项目、能力中心、协作进度、与 ApiX 沟通、工作流图、运行详情、对话框标题。探测结果（1440 与 390 两档，九个路由全部可见 h1/h2/h3）没有落在阶梯外的字号：
+
+```
+1440 overview: H1 19px/600, H2 15px/600 ×3, H3 14px/600 ×5
+1440 settings: H1 19px/600, H2 15px/600
+1440 missions: H1 19px/600, H2 15px/600 ×3, H3 14px/600
+390  overview: 同 1440
+```
+
+助手英雄态是唯一例外：欢迎语 h1 用 `--fs-display`（24px），窄屏降到 `--fs-h1`（19px）。这是英雄态标题，不是页标题。
+
+### 8.4 390px 英雄态压字
+
+main 分支就有的缺陷：「协作工作台 · 尚未委派 Agent 任务」这一条在英雄态下 `position: absolute; inset: 44px 0 auto 0`，正好落在居中的「今天想完成什么？」上。窄屏标题栏折成两行后偏移更不够。
+
+改法是让这条回到文档流，只保留视觉降权（`opacity: .65`，展开时恢复 1），不再用绝对定位抢位置。窄屏另外把 `.assistant-main:has(.assistant-welcome)` 的 `padding-top` 归零、标题栏改 `position: static`，欢迎区在剩余高度里居中。
+
+对比图 `dark-390-assistant.png`：改前「协作工作台」与标题叠在一起，改后两者分行。
+
+### 8.5 before/after 截图
+
+截图用 `visual-capture.mjs`，隔离夹具（`ApiX 界面验收项目`），不读个人数据。明暗 × 1440/390 × 五个路由，共 20 组：
+
+| 目录 | 说明 |
+| --- | --- |
+| [`visual-refresh-2026-12/before/`](visual-refresh-2026-12/before/) | 改前（`7f9e61f` 深色表面层级提交之前） |
+| [`visual-refresh-2026-12/after/`](visual-refresh-2026-12/after/) | 改后（`786876c` 版式节奏提交之后） |
+
+文件名 `${theme}-${width}-${route}.png`，route 取 `assistant`、`overview`、`settings`、`missions`、`knowledge`。
+
+肉眼可见的差异：
+
+- **总览（1440）**：改前卡片与画布之间只有一层极淡的实色描边，指标卡、双列区、任务流转三块挤在 18px 的间隔里；改后卡片边界清楚，三块间距拉开到 16/24，页头与内容之间留出 32。
+- **设置（1440）**：改前标题 24px 配 13px 说明且中间只有 6px，供应商中心卡片离标签栏 25px；改后标题 19px、说明与标题之间 8px、标签栏到卡片 16。
+- **运行记录（1440）**：「任务」区块标题与状态下拉之间原来贴住，改后 12px；「运行时连接」的 h3 从 15px 收敛到 14px，与卡片标题同级。
+- **知识库（深色）**：改前卡片浮在纯黑上几乎看不到边，改后 8% 白描边让卡片与画布分层；左右两栏 gap 从 24 收到 16。
+- **助手（390）**：改前协作工作台条压住 h1，改后分行显示。
+
+### 8.6 验收
+
+```bash
+npm run build        # 通过
+npm run check        # 通过：tsc --noEmit、node --check、stale-dist、eslint --quiet
+APIX_PLAYWRIGHT_MODULE=E:/Projects/wyy/ApiX-Control-Center/.tmp/apix-full-playwright.mjs npm run test:ui:browser
+```
+
+`test:ui:browser` 输出 `{"passed":true,"cases":72,...}`，三套 Bot 面板回归全部通过。
+
+对比度探针（两套主题，七个前景/背景组合）：
+
+```
+light {text-primary/surface 17.72, text-secondary/surface 7.73, text-muted/surface 5.68,
+       on-accent/accent 6.71, success/surface 5.02, warning/surface 6.1, danger/surface 6.42}  min 5.02
+dark  {text-primary/surface 16, text-secondary/surface 6.93, text-muted/surface 5.66,
+       on-accent/accent 4.65, success/surface 10.82, warning/surface 10.95, danger/surface 6.53}  min 4.65
+```
+
+全部 ≥ 4.5:1。深色最低项是主按钮文字（4.65），浅色最低项是成功色（5.02），两者都不是本轮引入的色值。
+
+### 8.7 未覆盖
+
+- 高 DPI、真实移动设备、屏幕阅读器未验收；截图只覆盖明暗两套主题的标准 DPI。
+- 悬浮与选中态在深色下的明度差没有单独量化，只做了肉眼复核。
+- 浮层半透明在内容滚动时的实际观感未逐页截图，只在对话框与抽屉上核对。
+- 深色描边改为白叠加后，浅色主题的描边未同步调整（浅底上白叠加不可见），两套主题的描边观感不完全对称。
