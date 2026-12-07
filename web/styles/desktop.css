@@ -231,7 +231,7 @@ body:has(#page-coordinator.active-page) .main-shell { min-height:0; }
 .settings-field-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:12px 16px; }
 .settings-currency-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,140px); gap:12px 16px; }
 .settings-currency-row label { min-width:0; }
-#application-settings .provider-drawer { position:fixed; inset:0 0 0 auto; border-radius:0; width:min(480px,100%); z-index:9; overflow:auto; padding:14px 18px 32px; background:var(--surface); color:var(--text-primary); border:0; border-left:1px solid var(--border); box-shadow:var(--shadow-3); animation:desktop-arrive var(--motion-row) ease-out; }
+#application-settings .provider-drawer { position:fixed; inset:0 0 0 auto; border-radius:0; width:min(480px,100%); z-index:9; overflow:auto; padding:14px 18px 32px; background:var(--surface-float); color:var(--text-primary); border:0; border-left:1px solid var(--border); box-shadow:var(--shadow-3); animation:desktop-arrive var(--motion-row) ease-out; }
 #application-settings .provider-drawer { margin:0; height:100%; max-height:none; max-width:none; box-sizing:border-box; }
 .provider-drawer::backdrop { background:color-mix(in srgb,var(--text-primary) 30%,transparent); }
 .provider-drawer:not([open]) { display:none; }

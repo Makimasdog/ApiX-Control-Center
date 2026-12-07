@@ -49,6 +49,14 @@
   --p-ink-9: #0a0a0c;
   --p-ink-10: #000000;
 
+  /* 半透明叠加（rgba 不是十六进制，仍归第 1 层）：深色界面的描边与浮层表面。
+     T3 Code 用 #ffffff14（8% 白）描边，Orca 用 #ffffff12（7%）与 #ffffff26（15%）控件描边；
+     两档 7%/8% 合成一档 8%。浮层表面取 Orca 的 #171717f5 做法，即 ink-6 #161618 的 96% 版本。
+     半透明只在浮层上用：卡片仍是实色 --theme-surface，否则文字对比度无法按单层计算。 */
+  --p-white-8: rgba(255, 255, 255, 0.08);
+  --p-white-15: rgba(255, 255, 255, 0.15);
+  --p-float-96: rgba(22, 22, 24, 0.96);
+
   /* 冷灰（亮色代码块与用户消息底，比中性偏一点蓝） */
   --p-slate-1: #f7f7f9;
   --p-slate-2: #f1f1f4;
@@ -89,7 +97,9 @@
   --theme-canvas: light-dark(var(--p-neutral-0), var(--p-ink-10));            /* [knob] */
   --theme-sidebar: light-dark(var(--p-neutral-1), var(--p-ink-10));           /* [knob] */
   --theme-surface: light-dark(var(--p-neutral-0), var(--p-ink-8));            /* [knob] */
-  --theme-border: light-dark(var(--p-neutral-5), var(--p-ink-3));             /* [knob] */
+  /* 深色描边是白色 8% 叠加而不是实色灰：叠在画布上比叠在卡面上暗一档，边界跟着底走，
+     这正是 T3 Code / Orca 的层级做法。浅色仍用实色 neutral-5（浅底上白叠加不可见）。 */
+  --theme-border: light-dark(var(--p-neutral-5), var(--p-white-8));           /* [knob] */
   --theme-text: light-dark(var(--p-neutral-9), var(--p-ink-0));               /* [knob] */
   --theme-text-2: light-dark(var(--p-neutral-8), var(--p-ink-1));             /* [knob] */
   --theme-accent: light-dark(var(--p-blue-700), var(--p-blue-500));           /* [knob] */
@@ -100,7 +110,10 @@
   --theme-surface-inset: light-dark(var(--p-neutral-2), var(--p-ink-9));
   --theme-control-bg: light-dark(var(--p-neutral-0), var(--p-ink-8));
   --theme-nav-active: light-dark(var(--p-neutral-4), var(--p-ink-3));
-  --theme-border-control: light-dark(var(--p-neutral-6), var(--p-ink-3));
+  --theme-border-control: light-dark(var(--p-neutral-6), var(--p-white-15));
+  /* 浮层（对话框、气泡面板、抽屉）表面：深色用 96% 不透明的 ink-6，透出一点底下的内容，
+     与 Orca 的 #171717f5 同法；浅色保持实白。 */
+  --theme-surface-float: light-dark(var(--p-neutral-0), var(--p-float-96));
   /* 深色弱化文字取 ink-2 与 ink-1 的中间值：卡面 #111113 上 5.7、悬浮 #1a1a1d 上 5.2、
      选中 #242428 上 4.6，三档都过 4.5:1；直接用 ink-2 时后两档会跌破。 */
   --theme-text-muted: light-dark(var(--p-neutral-7), color-mix(in srgb, var(--p-ink-2), var(--p-ink-1)));
@@ -194,6 +207,7 @@
   --surface-hover: var(--theme-surface-hover);
   --surface-inset: var(--theme-surface-inset);
   --surface-raised: var(--theme-surface-raised);
+  --surface-float: var(--theme-surface-float);
   --control-bg: var(--theme-control-bg);
   --nav-active: var(--theme-nav-active);
 
