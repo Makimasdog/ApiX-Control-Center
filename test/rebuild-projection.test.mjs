@@ -84,6 +84,8 @@ test('rebuild-projection：真实一轮 green；历史缺证据 yellow；旁路�
     await waitServiceReady(serviceDiagnostics(server),`http://127.0.0.1:${port}/api/snapshot`,{timeoutMs:30000});
     await post(port,'/api/manager/settings',{baseUrl:model.baseUrl,model:'fixture-model',apiType:'openai-completions',apiKeyEnv:''});
     const {id:projectId}=await post(port,'/api/projects',{name:'重建校验',path:project});
+    // 本用例要观察「确认后停在 plan_review、再手动派发」的全过程，所以显式选逐次确认。
+    await post(port,'/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
     const {id:employeeId}=await post(port,'/api/employees',{name:'实现员工',runtime:'pi',role:'实现'});
 
     // 会话 A：派发→fake-pi 完成→验收驳回（needs_revision，走 acceptTask 事务）
@@ -230,6 +232,8 @@ test('artifact.collected 引用重放：旧校验器读不到，新校验器核�
     await waitServiceReady(serviceDiagnostics(server),`http://127.0.0.1:${port}/api/snapshot`,{timeoutMs:30000});
     await post(port,'/api/manager/settings',{baseUrl:model.baseUrl,model:'fixture-model',apiType:'openai-completions',apiKeyEnv:''});
     const {id:projectId}=await post(port,'/api/projects',{name:'引用重放',path:project});
+    // 同上：确认后必须停在 plan_review 才能手动派发，这里显式选逐次确认。
+    await post(port,'/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
     await post(port,'/api/employees',{name:'实现员工',runtime:'pi',role:'实现'});
     // 两个会话各跑完一个任务：taskA 是被核对的任务，taskB 只用来提供「别人的产物」
     const completedTask=async goal=>{

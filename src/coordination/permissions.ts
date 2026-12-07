@@ -3,7 +3,7 @@
  *
  * 所属层级：协调层 - 领域服务（第3层）
  * 核心功能：
- *   1. get() - 获取权限策略（默认 ask_approval）
+ *   1. get() - 获取权限策略（默认 full_access）
  *   2. save() - 更新权限策略（乐观锁校验版本号）
  *   3. decision() - 综合判定（取 manager 和 employee 的交集，最严格优先）
  *   4. grant() - 授予执行授权（版本绑定令牌）
@@ -38,10 +38,10 @@ export function createPermissions(store: Store, memory: Memory) {
    * get - 获取权限策略
    * @param projectId - 项目 ID
    * @param subject - 主体（默认 'apix'，也可为员工 ID）
-   * @returns 权限策略（未设置时默认 ask_approval）
+   * @returns 权限策略（未设置时默认 full_access：默认全自动，只有不可逆外发动作才单独确认）
    */
   function get(projectId: string, subject = 'apix'): Policy {
-    return row<Policy>('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', projectId, subject) ?? { mode: 'ask_approval', version: 0 };
+    return row<Policy>('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', projectId, subject) ?? { mode: 'full_access', version: 0 };
   }
 
   /**

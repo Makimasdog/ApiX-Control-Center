@@ -16,7 +16,7 @@ const fixture=await startDeliveryFixture({startupMs:20000,setup:async root=>{
  return (state.step=(state.step??0)+1)>1?{action:'finish',outcome:'completed',message:'现有测试已通过。'}:command;
 }});
 // This project deliberately starts in the old per-operation mode.
-await fixture.request('/api/permissions',{projectId:fixture.projectId,subject:'apix',mode:'ask_approval',version:1});
+await fixture.request('/api/permissions',{projectId:fixture.projectId,subject:'apix',mode:'ask_approval',version:0});
 let browser;
 try {
  browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1440,height:960}});

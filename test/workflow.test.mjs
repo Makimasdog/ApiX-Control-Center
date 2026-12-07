@@ -24,16 +24,20 @@ test('current full permissions allow automation for every active status without 
   }
 }));
 test('permission elevation remains blocked for running, queued and unknown tasks with concrete diagnostics and rollback',()=>fixture(({db,permissions,workflow,request})=>{
+  // 默认已是 full_access，需要显式收紧才有「提升」这一步可验证。
+  permissions.save('p','apix','ask_approval',0);permissions.save('p','worker','ask_approval',0);
+  const events=db.prepare('SELECT COUNT(*) AS n FROM events').get().n;
   for(const status of ['running','starting','stopping','queued','unknown']){
     db.prepare('INSERT INTO tasks VALUES (?,?,?,?)').run('active','p','worker',status);
     assert.throws(()=>workflow.save('p',request()),error=>error.message.includes('active')&&error.message.includes(status)&&error.message.includes('不能提升'));
-    assert.equal(workflow.get('p').version,0);assert.equal(permissions.get('p').version,0);assert.equal(permissions.get('p','worker').version,0);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n,0);
+    assert.equal(workflow.get('p').version,0);assert.equal(permissions.get('p').version,1);assert.equal(permissions.get('p','worker').version,1);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM events').get().n,events);
     db.exec('DELETE FROM tasks');
   }
 }));
 test('idle activation changes only necessary permissions and other projects do not block it',()=>fixture(({db,permissions,workflow,request})=>{
-  permissions.save('p','apix','full_access',0);db.exec("INSERT INTO tasks VALUES ('elsewhere','q','worker','unknown')");
-  workflow.save('p',request());assert.equal(permissions.get('p').version,1);assert.equal(permissions.get('p','worker').version,1);
+  // 默认已是 full_access，这里把员工显式收紧，才能验证「只提升必要的那个主体」。
+  permissions.save('p','apix','full_access',0);permissions.save('p','worker','ask_approval',0);db.exec("INSERT INTO tasks VALUES ('elsewhere','q','worker','unknown')");
+  workflow.save('p',request());assert.equal(permissions.get('p').version,1);assert.equal(permissions.get('p','worker').version,2);
 }));
 test('unchanged permissions still require fresh versions, explicit approval and eligible unique employees',()=>fixture(({permissions,workflow,request})=>{
   permissions.save('p','apix','full_access',0);permissions.save('p','worker','full_access',0);

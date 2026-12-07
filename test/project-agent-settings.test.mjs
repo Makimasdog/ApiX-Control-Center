@@ -56,7 +56,6 @@ test('HTTP project creation, employee settings, runtime quota, UTF-8 JSONL and s
     const ledger=new DatabaseSync(join(temp,'db','apix.sqlite'));try{ledger.prepare("INSERT INTO scheduling_reservations VALUES (?,?,?,NULL,'CNY','unmeasured',NULL,?)").run('unknown-fee',project.id,'api-budget',new Date().toISOString());}finally{ledger.close();}
     const unknown=await get(`/api/employees/${employee.id}/details`);assert.equal(unknown.accounts[0].budgetRemainingMinor,null);assert.equal(unknown.accounts[0].unknownCount,1);
     const task=await post('/api/tasks',{projectId:project.id,employeeId:employee.id,prompt:'输出中文报告'});
-    await post(`/api/approvals/${task.approvalId}`,{approved:true});
     const done=await waitFor(async()=>{const s=await get('/api/snapshot');const t=s.tasks.find(t=>t.id===task.taskId);return t?.status==='completed'?t:null;});
     assert.match(done.result,/员工报告：中文完整，已完成 R1-R3；检查 fit 边界/);assert(!done.result.includes('�'));assert.match(done.result,/"pythonUTF8":"1"/);
     const run=await get(`/api/tasks/${task.taskId}/details`);const args=run.events.find(e=>e.kind==='run_started').payload.executionArgs;assert(args.includes('fixture-model'));assert(args.includes('model_reasoning_effort="medium"'));

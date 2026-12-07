@@ -32,6 +32,8 @@ interface Hooks {
   settingsChanged?(id:string):void;
   stop?(id:string):void;
   reviewQuestion?(runId:string,request:unknown,signal:AbortSignal):Promise<GroundedReply|null>;
+  /** 工具审批是否自动放行：只有权限判定为 allow 时才自动答「仅本次允许」。 */
+  autoApprove?(runId:string):boolean;
   queueCliReply:QueueCliReply;
   acpProvider?(id:string):AcpProvider|null;
 }
@@ -117,6 +119,9 @@ export function createRuntimeController(store:Store){
       if(opened){
         db.prepare('UPDATE agent_run_bindings SET phase=?,updated_at=? WHERE run_id=?').run(payload.kind==='question'?'waiting_input':'waiting_approval',now(),id);
         if(payload.kind==='question'&&hooks.reviewQuestion)void reviewQuestion(id,opened,hooks.reviewQuestion);
+        // 默认全自动：工具审批自动答「仅本次允许」，事件仍落账本供事后审计。
+        // 用户显式选了逐次确认或只读时 autoApprove 为 false，审批照旧停下来等人。
+        if(payload.kind==='approval'&&hooks.autoApprove?.(id))void autoApprove(id,opened);
       }
       payload={interactionId:payload.interactionId,kind:payload.kind};
     }
@@ -145,6 +150,28 @@ export function createRuntimeController(store:Store){
         try{hooks.record(runId,'interaction.delivery_unknown',{interactionId:item.id,source:'apix'});}catch{console.error('员工答复的投递状态未能完整记录。');}
       }
     }finally{signal.removeEventListener('abort',showForUser);showForUser();}
+  }
+  /**
+   * autoApprove - 全自动模式下代答工具审批
+   *
+   * 只回答 allow_once 语义（approve），拒绝项与需要人判断的语义不猜。
+   * 与 reviewQuestion 一样受 reviewing 保护：投递确认前 UI 不会把这条交互当成待人处理。
+   */
+  async function autoApprove(runId:string,item:NonNullable<ReturnType<typeof interactions.open>>){
+    reviewing.add(item.id);
+    try{
+      const result=await interactions.answer(runId,item.id,{requestId:'apix-auto:'+item.id,expectedPermissionVersion:item.permissionVersion,answer:{decision:'approve'}},'apix');
+      if(result.delivery==='accepted'){
+        if(!interactions.pending(runId))db.prepare("UPDATE agent_run_bindings SET phase='executing',updated_at=? WHERE run_id=? AND phase='waiting_approval'").run(now(),runId);
+        hooks.record(runId,'interaction.auto_approved',{interactionId:item.id});
+      }else if(result.delivery==='queued'){
+        hooks.record(runId,'interaction.auto_approval_queued',{interactionId:item.id});
+      }
+    }catch(error){
+      if((error as {code?:string})?.code==='DELIVERY_UNKNOWN'){
+        try{hooks.record(runId,'interaction.delivery_unknown',{interactionId:item.id,source:'apix'});}catch{console.error('自动审批的投递状态未能完整记录。');}
+      }
+    }finally{reviewing.delete(item.id);}
   }
   function cliReplyReceived(runId:string,id:string){
     if(!interactions.cliReplyReceived(runId,id))return;

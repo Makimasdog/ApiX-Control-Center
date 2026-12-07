@@ -612,7 +612,7 @@ function scopedActor(projectId,id){
   return isSubagent(id) && !!row(`SELECT task_id FROM apix_grants g
     LEFT JOIN apix_policies p ON p.project_id=g.project_id AND p.subject='apix'
     WHERE g.project_id=? AND g.employee_id=? AND g.source='assistant'
-      AND g.manager_version=COALESCE(p.version,0) AND COALESCE(p.mode,'ask_approval')<>'read_only'`,projectId,id);
+      AND g.manager_version=COALESCE(p.version,0) AND COALESCE(p.mode,'full_access')<>'read_only'`,projectId,id);
 }
 const agentMailbox = createAgentMailbox(store);
 const codeHandoffs = createCodeHandoffs({...store,dataDir,recordTask:(...args)=>coordinator.recordTask(...args)});
@@ -1403,8 +1403,10 @@ export function updateProject(id, input) {
  * @param {Object} input - { projectId, employeeId, prompt, conversationId, resumesTaskId }
  * @returns {Object} { taskId, approvalId, conversationId }
  *
- * 任务创建后进入 'awaiting_approval' 状态，需要人工审批后才能执行
- * 审批记录包含目标路径和提示词哈希，防止篡改后再批准
+ * 权限判定为 allow（默认 full_access）时任务直接进 'queued'，审批行同时写成 'approved'，
+ * 调度器原样放行，不需要人再点一次；只有用户显式选了逐次确认（decision='ask'）或只读时，
+ * 才保留 'awaiting_approval' 与 pending 审批，并开一张「待你拍板」的决策门。
+ * 审批记录始终包含目标路径和提示词哈希，防止篡改后再批准。
  *
  * withinTransaction 仅供内部调用者（如 ACP 续跑）在同一个事务里追加绑定；
  * HTTP 路由只传请求体，不会从这个位置拿到第二个参数。
@@ -1424,29 +1426,40 @@ function createTask(input, withinTransaction, approvalAction = 'start-agent-in-p
   if (input.resumesTaskId && (!resumed || !["failed", "cancelled", "unknown", "needs_revision"].includes(resumed.status))) throw new Error("只能从当前对话中已中断或失败的普通任务继续");
   const id = randomUUID(); const approvalId = randomUUID();
   const conversationId = conversation?.id ?? randomUUID();
+  // 默认全自动：权限判定为 allow 时任务直接排队，审批行同时落成 approved。
+  // 用户显式选了逐次确认（ask）或只读（deny）时，保留原有的人工审批路径。
+  const autoRun = !withinTransaction && approvalAction !== sessionTurnApproval && permissions.decision(project.id, employee.id) === 'allow';
+  const status = autoRun ? 'queued' : 'awaiting_approval';
   {
     // 任务行、审批行与（可选）同事务的后续写入一起提交；任何一步失败都整体回滚。
     const commit = () => {
-      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)").run(approvalId, id, approvalAction, "pending", now(), project.path, createHash("sha256").update(prompt).digest("hex"));
+      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?,?)").run(approvalId, id, approvalAction, autoRun ? "approved" : "pending", now(), autoRun ? now() : null, project.path, createHash("sha256").update(prompt).digest("hex"));
       withinTransaction?.(id);
     };
     db.exec("BEGIN");
     try {
       if (!conversation) db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(conversationId, project.id, prompt.slice(0, 80), now(), now());
       else db.prepare("UPDATE conversations SET title=CASE WHEN title='新对话' THEN ? ELSE title END,updated_at=? WHERE id=?").run(prompt.slice(0, 80), now(), conversationId);
-      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, "awaiting_approval", now(), now(), employee.id, conversationId, resumed?.id ?? null);
+      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, status, now(), now(), employee.id, conversationId, resumed?.id ?? null);
       commit();
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
+  // 自动放行的任务补一条与调度器同口径的状态事件，投影重建时能重放出 queued，
+  // 并立即触发一次队列复核：用户不点任何按钮也应该马上看到运行开始，而不是等下一个 5 秒轮询。
+  if (autoRun) {
+    coordinator.recordTask(id, 'task.status_changed', {status: 'queued', reason: 'auto-allow'});
+    // 与 5 秒轮询同口径：派发失败由调度器自己记 task.launch_failed，不能把已建好的任务变成请求错误。
+    try { pumpTasks(); } catch (error) { process.stderr.write(`任务队列复核失败：${error instanceof Error ? error.message : error}\n`); }
+  }
   // 需要人工审批的任务同时开一张决策门，让它在「待你拍板」里可见可直接处理。
   // 决策门写在任务提交之后：门失败不能回滚已建任务，也不能吞掉审批记录。
-  if (approvalAction === sessionTurnApproval || withinTransaction || permissions.decision(project.id, employee.id) !== 'allow') {
+  if (!autoRun) {
     try {
       decisionGates.open({projectId: project.id, key: `approval:${id}`, kind: 'approval', source: 'task', title: `任务等待批准：${prompt.replace(/\s+/g, ' ').slice(0, 60)}`, taskId: id, options: ['allow', 'deny'], recommend: 'allow'});
     } catch (error) { process.stderr.write(`决策门未能登记待审批任务：${error instanceof Error ? error.message : error}\n`); }
   }
-  return { taskId: id, approvalId, conversationId };
+  return { taskId: id, approvalId, conversationId, status };
 }
 /** 对外暴露的入口只接受请求体；同事务回调仅限内部调用者（如 ACP 续跑），不读 HTTP body。 */
 export function createTaskFromRequest(input) { return createTask(input); }
@@ -2224,6 +2237,12 @@ runtimeController.setHooks({
   snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id),backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeSettings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,task.employee_id),decision:permissions.decision(task.project_id,task.employee_id),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:backend==='acp'?acpExecutor(task.employee_id):runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
   assert:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=run?row('SELECT * FROM tasks WHERE id=?',run.task_id):null;if(!task||run.status!=='running'||task.status!=='running')throw new ToolError('RUN_NOT_ACTIVE','运行不再接收输入','inspect_result',{},409);coordinator.assertExecution(task);},
   reviewQuestion:reviewNativeWorkerQuestion,
+  // 默认全自动：只有权限判定为 allow 的运行才代答工具审批；
+  // 用户显式选了逐次确认或只读时，审批照旧停下来等人。
+  autoApprove:runId=>{
+    const task=row("SELECT t.project_id,t.employee_id FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
+    return !!task&&!isSubagent(task.employee_id)&&permissions.decision(task.project_id,task.employee_id)==='allow';
+  },
   queueCliReply:(runId,questionId,content,source)=>{
     const question=row("SELECT * FROM agent_messages WHERE id=? AND source_run_id=? AND to_agent='apix-director' AND type='request' AND json_extract(payload,'$.kind')='worker_question' AND status IN ('queued','processing')",questionId,runId);
     if(!question)throw new Error('员工问题不再等待答复');
@@ -2682,7 +2701,7 @@ export const searchCoordinationMemory = memory.search;
 function policyProvenance(projectId,subject='apix'){
   const policy=permissions.get(projectId,subject);
   const saved=row("SELECT actor,payload,created_at FROM apix_ledger WHERE project_id=? AND kind='permission.changed' AND json_extract(payload,'$.subject')=? ORDER BY sequence DESC LIMIT 1",projectId,subject);
-  if(!saved)return {source:'default',mode:policy.mode,at:null,actor:null,previousMode:null,note:policy.mode==='ask_approval'?'没有授权记录，按默认的逐次确认执行':'没有找到变更记录，当前档位来自更早的初始化'};
+  if(!saved)return {source:'default',mode:policy.mode,at:null,actor:null,previousMode:null,note:'没有找到变更记录，当前档位来自默认值或更早的初始化'};
   const payload=JSON.parse(saved.payload);
   return {source:String(payload.source??'user'),mode:policy.mode,at:saved.created_at,actor:saved.actor,previousMode:String(payload.previous?.mode??''),version:Number(payload.version??policy.version)};
 }

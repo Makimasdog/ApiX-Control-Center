@@ -44,6 +44,8 @@ test('HTTP assistant discovers and executes a real MCP tool through explicit app
   const post=async(path,body,status=200)=>{const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const value=await r.json();assert.equal(r.status,status,JSON.stringify(value));return value;};
   try{server=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:String(p),APIX_DATA_DIR:join(dir,'db'),MCP_TEST_LOG:join(project,'mcp-calls.jsonl')},stdio:['ignore','ignore','pipe']});server.stderr.on('data',c=>errors+=c);await wait(async()=>{try{return (await fetch(base+'/api/snapshot')).ok;}catch{return false;}});
     const projectId=(await post('/api/projects',{name:'MCP 集成验证',path:project})).id;
+    // 本用例验证「显式批准后才调用 MCP 工具」的链路，因此显式选逐次确认；默认全自动会直接执行。
+    await post('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
     await post('/api/manager/settings',{baseUrl:model.baseUrl,model:'qwen3.8-27b',apiType:'openai-completions',apiKeyEnv:''});
     const config={id:'fixture',name:'回显服务',transport:'stdio',command:process.execPath,args:[resolve('test/fake-mcp.mjs')],env:['MCP_TEST_LOG'],enabled:true,version:0};
     await post(`/api/projects/${projectId}/mcp`,config,400);await post(`/api/projects/${projectId}/mcp`,{...config,approved:true});

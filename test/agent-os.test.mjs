@@ -80,6 +80,8 @@ test("P0 task lifecycle, both adapters, stop, review, and restart history", asyn
     const initial = await snapshot(port);
     assert(["pi", "codex", "claude"].every((id) => initial.runtimes.some((item) => item.id === id && item.available && item.managed)));
     const { id: projectId } = await post(port, "/api/projects", { name: "Test project", path: root });
+    // 本用例验证人工审批链路：显式选择逐次确认，保持每个任务都要点一次批准
+    await post(port, "/api/permissions", { projectId, subject: "apix", mode: "ask_approval", version: 0 });
     const employees = {};
     for (const runtime of ["pi", "codex"]) {
       employees[runtime] = (await post(port, "/api/employees", { name: `${runtime} reviewer`, runtime, role: "Reviewer", department: "Engineering" })).id;
@@ -331,13 +333,12 @@ test("Codex runs in an approved non-Git project and keeps CLI failures visible",
     server = await startServer(port, dataDir);
     const projectId = (await post(port, "/api/projects", { name: "Non-Git project", path: projectPath })).id;
     const employeeId = (await post(port, "/api/employees", { name: "Codex", runtime: "codex", role: "Analyst" })).id;
+    // 默认全自动：不点审批，任务直接排队并启动
     const first = await post(port, "/api/tasks", { projectId, employeeId, prompt: "inspect" });
-    await post(port, `/api/approvals/${first.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === first.taskId)?.status === "completed");
     const details = await (await fetch(`http://127.0.0.1:${port}/api/tasks/${first.taskId}/details`)).json();
     assert.equal(details.events.find((item) => item.kind === "run_started").payload.gitRepoCheckSkipped, true);
     const failed = await post(port, "/api/tasks", { projectId, employeeId, prompt: "cli-error" });
-    await post(port, `/api/approvals/${failed.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === failed.taskId)?.status === "failed");
     assert.match((await snapshot(port)).tasks.find((item) => item.id === failed.taskId).result, /fixture failed before a response/);
   } finally {
@@ -366,7 +367,6 @@ test("Phase 4 conversations, memory lifecycle, employee removal, and explicit re
     const second = await post(port, "/api/tasks", { projectId, conversationId: secondConversation, employeeId: secondEmployee, prompt: "beta task" });
     const activeDuplicate = await fetch(`http://127.0.0.1:${port}/api/tasks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, conversationId: firstConversation, employeeId: firstEmployee, prompt: "too early" }) });
     assert.equal(activeDuplicate.status, 400);
-    for (const item of [first, second]) await post(port, `/api/approvals/${item.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.filter((item) => [first.taskId, second.taskId].includes(item.id)).every((item) => item.status === "completed"));
     assert.doesNotMatch((await snapshot(port)).tasks.find((item) => item.id === second.taskId).result, /alpha secret context/);
     const taskMemory = (await post(port, "/api/memories", { projectId, taskId: first.taskId, scope: "task", category: "decision", title: "Private thread decision", content: "Use the alpha-only approach" })).id;
@@ -377,7 +377,6 @@ test("Phase 4 conversations, memory lifecycle, employee removal, and explicit re
     const search = await (await fetch(`http://127.0.0.1:${port}/api/memories/search?projectId=${projectId}&q=architecture`)).json();
     assert.deepEqual(search.map((item) => item.id), [projectMemory]);
     const followUp = await post(port, "/api/tasks", { projectId, conversationId: firstConversation, employeeId: firstEmployee, prompt: "follow up" });
-    await post(port, `/api/approvals/${followUp.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === followUp.taskId)?.status === "completed");
     const followUpResult = (await snapshot(port)).tasks.find((item) => item.id === followUp.taskId).result;
     assert.doesNotMatch(followUpResult, /alpha secret context/);
@@ -385,7 +384,6 @@ test("Phase 4 conversations, memory lifecycle, employee removal, and explicit re
     assert.match(followUpResult, /Project continuity/);
     assert.doesNotMatch(followUpResult, /beta task/);
     const crossProject = await post(port, "/api/tasks", { projectId: otherProjectId, employeeId: secondEmployee, prompt: "other project" });
-    await post(port, `/api/approvals/${crossProject.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === crossProject.taskId)?.status === "completed");
     assert.doesNotMatch((await snapshot(port)).tasks.find((item) => item.id === crossProject.taskId).result, /layered architecture|Project continuity/);
     const changed = await post(port, `/api/memories/${projectMemory}`, { version: 1, title: "Architecture", content: "Use modular architecture" });
@@ -408,12 +406,11 @@ test("Phase 4 conversations, memory lifecycle, employee removal, and explicit re
     assert.equal((await snapshot(port)).employees.some((item) => item.id === firstEmployee), false);
     assert.equal((await snapshot(port)).tasks.find((item) => item.id === first.taskId).employee_name, "Analyst");
     const failure = await post(port, "/api/tasks", { projectId, conversationId: secondConversation, employeeId: secondEmployee, prompt: "provider-error" });
-    await post(port, `/api/approvals/${failure.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === failure.taskId)?.status === "failed");
     const resumed = await post(port, `/api/tasks/${failure.taskId}/resume`, { employeeId: secondEmployee, instruction: "check existing work" });
     assert.equal((await snapshot(port)).tasks.find((item) => item.id === resumed.taskId).resumes_task_id, failure.taskId);
-    assert.equal((await snapshot(port)).tasks.find((item) => item.id === resumed.taskId).status, "awaiting_approval");
-    await post(port, `/api/approvals/${resumed.approvalId}`, { approved: true });
+    // 默认全自动：续跑任务不再停在待审批，创建后直接排队或被调度器立刻拉起。
+    assert.ok(["queued", "running"].includes((await snapshot(port)).tasks.find((item) => item.id === resumed.taskId).status));
     await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === resumed.taskId)?.status === "completed");
     await stopService(server);
     server = await startServer(port, dataDir);
@@ -509,8 +506,6 @@ test("two Codex roles run concurrently in separate project conversations", async
     const first = await post(port, "/api/tasks", { projectId, employeeId: firstEmployee, prompt: "hold-codex:build" });
     const second = await post(port, "/api/tasks", { projectId, employeeId: secondEmployee, prompt: "hold-codex:verify" });
     assert.notEqual(first.conversationId, second.conversationId);
-    await post(port, `/api/approvals/${first.approvalId}`, { approved: true });
-    await post(port, `/api/approvals/${second.approvalId}`, { approved: true });
     await waitFor(async () => (await snapshot(port)).tasks.filter((item) => [first.taskId, second.taskId].includes(item.id)).every((item) => item.status === "running"));
     await waitFor(async () => (await snapshot(port)).tasks.filter((item) => [first.taskId, second.taskId].includes(item.id)).every((item) => item.status === "completed"), 7000);
   } finally {
