@@ -76,7 +76,6 @@ test("message protocol persists mailbox, correlation, idempotency, retry, timeou
     assert.equal((await get(port,inbox))[0].id,batchTwo.id);
     await post(port,`/api/messages/${batchTwo.id}/complete`,{agentId:bob});
     const task = await post(port, "/api/tasks", { projectId, employeeId: alice, prompt: "inspect messaging" });
-    await post(port, `/api/approvals/${task.approvalId}`, { approved: true });
     await waitForTask(async () => (await get(port, "/api/snapshot")).tasks.find((item) => item.id === task.taskId)?.status === "completed");
     const taskMessages = (await get(port, "/api/snapshot")).messages.filter((item) => item.task_id === task.taskId);
     const dispatch = taskMessages.find((item) => item.type === "request" && item.from_agent === "apix-director");

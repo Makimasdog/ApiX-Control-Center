@@ -25,12 +25,21 @@ test('审批类决策门的回答会解开待审审批并让任务继续', {time
     await writeFile(worker, 'process.stdout.write("worker done")');
     await h.request('/api/adapters', {id:'dg-runtime', name:'dg-runtime', executable:process.execPath, args:[worker], format:'plain'});
     const employee = await h.request('/api/employees', {name:'dg worker', runtime:'dg-runtime', role:'implement'});
+    // 默认全自动：不显式选逐次确认时任务直接排队，不该出现审批门
+    const autoCreated = await h.request('/api/tasks', {projectId:h.projectId, employeeId:employee.id, prompt:'默认全自动直接排队'});
+    const autoTask = await h.request(`/api/tasks/${autoCreated.taskId}/details`);
+    assert(['queued','running','completed','accepted'].includes(autoTask.task.status), `自动放行任务应直接执行，实际 ${autoTask.task.status}`);
+    const autoGates = await h.request(`/api/projects/${h.projectId}/decision-gates`);
+    assert(!autoGates.visible.some(item => item.taskId === autoCreated.taskId), '自动放行的任务不应开审批门');
+
+    // 显式选逐次确认后才走人工审批
+    await h.request('/api/permissions', {projectId:h.projectId, subject:'apix', mode:'ask_approval', version:1});
     const created = await h.request('/api/tasks', {projectId:h.projectId, employeeId:employee.id, prompt:'验证决策门回答能解开审批'});
     const task = {id: created.taskId};
     const initial = await h.request(`/api/tasks/${task.id}/details`);
     assert.equal(initial.task.status, 'awaiting_approval');
 
-    // 建任务时应自动开一张审批门（员工策略默认 ask_approval）
+    // 逐次确认下建任务应自动开一张审批门
     const listed = await h.request(`/api/projects/${h.projectId}/decision-gates`);
     const gate = listed.visible.find(item => item.kind === 'approval' && item.taskId === task.id);
     assert.ok(gate, '待审批任务应自动出现在待办里');

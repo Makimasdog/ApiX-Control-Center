@@ -52,6 +52,18 @@ done / canceled 为终态，不再接受写入
 
 `GET /api/bots/:id/workers` 返回该 Bot 每个工作项的 worker/task/run 关联和 `active` 标记，供 UI 判断能否再次开工。
 
+## 员工提问先由 Bot 代答
+
+工作项关联的任务在运行中提出结构化问题时，`control-plane.mjs` 的 `reviewNativeWorkerQuestion` 先看协调计划范围；没有计划需求可引用的工作项任务走 `reviewBotItemQuestion`：
+
+1. 用 `botItems.itemsForRun(runId)` 找到工作项和它的 Bot，读取该 Bot 的 SOUL / MEMORY 摘要（`botRegistry.contextFor`）与任务事实（任务说明、项目名称与说明）。
+2. 交给 `src/coordination/bot-question.ts` 的 `answerBotQuestion`：模型必须给出一段能在材料中逐字找到的 `basis`，答案还要符合运行时格式（codex 为 `{answers:[...]}`，claude / cli 为字符串）；有候选项时必须命中候选项。
+3. 依据不存在、回复不可解析、问题涉及推送/开 PR/合并/删除/发布/扣费等不可逆外发，或涉及密码、密钥、令牌、提权时，一律视为「不确定」。
+
+不确定时把问题写进工作项（`botItems.ask`），工作项转到 `needs-you`，同时原交互仍留在「待你拍板」，与手工提问走同一条回答路径。代答成功会记录 `interaction.auto_answered`（含 `sources`），用量记在 `bot_answer` 目的下。
+
+边界：只对**已关联工作项**的运行生效；普通任务没有工作项时保持原行为（问题直接交给 owner）。Bot 代答不等于授权：审批仍由权限层和交互层处理，Bot 不会替人批准对外动作。
+
 ## 结果回写
 
 `finishRuntime` 收尾的 `onTaskStatus` 钩子调用 `syncBotItemTask(taskId)`，读取任务终态与最近一次 run，经 `recordWorkerItemOutcome(items, ...)` 进入 `applyWorkerOutcome`：

@@ -210,13 +210,15 @@ test('Assistant HTTP defaults to a general loop and repairs real file checks wit
   await h.restart();assert.equal((await h.request(`/api/assistant/sessions/${s.id}`)).status,'completed');
 }));
 
-test('Assistant HTTP choice survives refresh and default permission asks before a side effect',async()=>harness(async h=>{
+test('Assistant HTTP choice survives refresh and an explicit approval policy still gates a side effect',async()=>harness(async h=>{
   const projectId=(await h.request('/api/projects',{name:'assistant approval',path:h.project})).id;
   let s=await h.request('/api/assistant/sessions',{projectId});await h.request(`/api/assistant/sessions/${s.id}/messages`,{content:'fixture-loop-choice'});
   s=await waitFor(async()=>{const current=await h.request(`/api/assistant/sessions/${s.id}`);return current.status==='waiting_user'?current:null;});
   await h.restart();s=await h.request(`/api/assistant/sessions/${s.id}`);assert.equal(s.pending.multiple,true);
   await h.request(`/api/assistant/sessions/${s.id}/reply`,{version:s.version,requestId:s.pending.id,selected:['后端','文档'],content:'保持兼容'});
   await waitFor(async()=>(await h.request(`/api/assistant/sessions/${s.id}`)).status==='completed');
+  // 默认已是全自动；本用例验证「用户显式选择逐次确认」时写文件仍要先问。
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
   let write=await h.request('/api/assistant/sessions',{projectId});await h.request(`/api/assistant/sessions/${write.id}/messages`,{content:'fixture-loop-write'});
   write=await waitFor(async()=>{const current=await h.request(`/api/assistant/sessions/${write.id}`);return current.status==='waiting_user'?current:null;});
   assert.equal(write.pending.tool,'write_file');await assert.rejects(()=>readFile(join(h.project,'a.txt')));
@@ -228,8 +230,9 @@ test('Main assistant dispatches discovered subagents with only its own scoped au
   assert.equal(snapshot.employees.length,0);
   assert(snapshot.runtimes.some(runtime=>runtime.id==='codex'&&runtime.available&&runtime.managed));
   const projectId=(await h.request('/api/projects',{name:'scoped delegation',path:h.project})).id;
+  // 默认是全自动，所以第一档必须先显式切到逐次确认，才能验证审批真的拦住了副作用。
   for(const [version,mode] of ['ask_approval','full_access','read_only'].entries()){
-    if(version)await h.request('/api/permissions',{projectId,subject:'apix',mode,version:version-1});
+    await h.request('/api/permissions',{projectId,subject:'apix',mode,version});
     const initial=await h.request('/api/permissions?projectId='+projectId);
     const before=(await h.request('/api/snapshot')).runs.length;
     const parent=await h.request('/api/assistant/sessions',{projectId});
@@ -287,7 +290,7 @@ test('Main assistant dispatches discovered subagents with only its own scoped au
     }finally{audit.close();}
     assert(result.reports.some(report=>report.payload.includes('fixture mailbox evidence')));
   }
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:2});
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:3});
   const parent=await h.request('/api/assistant/sessions',{projectId});
   const path='/api/assistant/sessions/'+parent.id;
   await h.request(path+'/messages',{content:'fixture-auto-subagent stop-run'});
@@ -320,7 +323,7 @@ test('Main assistant dispatches discovered subagents with only its own scoped au
   });
   const beforeRevocation=await h.request('/api/tasks/'+queuedTask.id+'/details');
   assert.equal(beforeRevocation.runs.length,0);
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:3});
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:4});
   await h.request(executionPath,{version:1,paused:false});
   const revoked=await waitFor(async()=>{
     const s=await h.request(queuedPath);
@@ -869,7 +872,7 @@ test('explicit work creates a real review plan without automatic authorization',
   s=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:s.revision,content:'开始工作：安排项目检查'});
   assert.equal(s.status,'plan_review');assert.equal(s.tasks.length,1);assert.equal(s.tasks[0].status,'awaiting_approval');
   assert.equal((await h.request('/api/snapshot')).runs.length,0);
-  assert.equal(s.policy.mode,'ask_approval');assert.equal(s.workflow.enabled,false);
+  assert.equal(s.policy.mode,'full_access');assert.equal(s.workflow.enabled,false);
 }));
 
 test('API planning dispatches without invoking native CLI tools',async()=>harness(async h=>{
@@ -888,10 +891,13 @@ test('project workflow turns one work message into an approved run and keeps que
   const employeeId=(await h.request('/api/employees',{name:'工作员工',runtime:'pi',role:'开发'})).id;
   const other=(await h.request('/api/employees',{name:'未授权的熟悉员工',runtime:'pi',role:'开发'})).id;
   await h.request(`/api/employees/${other}/capabilities`,{version:0,projectIds:[projectId]});
+  // 默认已是全自动；这里先显式收回成逐次确认，才能验证「未批准的 workflow 保存不会提升权限」。
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
+  await h.request('/api/permissions',{projectId,subject:employeeId,mode:'ask_approval',version:0});
   let w=await h.request(`/api/projects/${projectId}/workflow`);
   await h.request(`/api/projects/${projectId}/workflow`,{version:0,enabled:true,employees:[{id:employeeId,version:0}],managerVersion:0},400);
   assert.equal((await h.request(`/api/projects/${projectId}/workflow`)).manager.mode,'ask_approval');
-  w=await h.request(`/api/projects/${projectId}/workflow`,{version:0,enabled:true,approved:true,employees:[{id:employeeId,version:0}],managerVersion:0});
+  w=await h.request(`/api/projects/${projectId}/workflow`,{version:0,enabled:true,approved:true,employees:[{id:employeeId,version:1}],managerVersion:1});
   let question=await h.request('/api/coordination/sessions',{projectId,goal:'解释项目'});
   question=await h.request(`/api/coordination/sessions/${question.id}/messages`,{revision:question.revision,content:'这个项目是做什么的？'});
   assert.equal(question.plan_id,null);assert.equal((await h.request('/api/snapshot')).runs.length,0);
@@ -917,9 +923,10 @@ test('automatic work respects strict fee approval and stop cancels queued work b
   let s=await h.request('/api/coordination/sessions',{projectId,goal:'开始工作：检查项目'});
   s=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:s.revision,content:'开始工作：检查项目'});
   assert.equal(s.tasks[0].status,'queued');
-  await h.request(`/api/projects/${projectId}/workflow`,{version:1,enabled:true,approved:true,employees:[{id:employeeId,version:1}],managerVersion:1});
+  // 默认全自动下两侧本来就是 full_access（version 0），重新保存工作流不会提升版本。
+  await h.request(`/api/projects/${projectId}/workflow`,{version:1,enabled:true,approved:true,employees:[{id:employeeId,version:0}],managerVersion:0});
   const unchanged=await h.request(`/api/projects/${projectId}/workflow`);
-  assert.equal(unchanged.manager.version,1);assert.equal(unchanged.employees.find(e=>e.id===employeeId).version,1);
+  assert.equal(unchanged.manager.version,0);assert.equal(unchanged.employees.find(e=>e.id===employeeId).version,0);
   s=await h.request(`/api/coordination/sessions/${s.id}/stop`,{revision:s.revision});assert.equal(s.status,'cancelled');assert.equal(s.tasks[0].status,'cancelled');
   await h.request(`/api/projects/${projectId}/execution`,{version:1,paused:false});assert.equal((await h.request('/api/snapshot')).runs.length,0);
   await h.request('/api/scheduling/accounts',{id:'api',alias:'收费账户',type:'api',currency:'USD',version:0});
@@ -929,7 +936,7 @@ test('automatic work respects strict fee approval and stop cancels queued work b
   s=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:s.revision,content:'开始工作：检查项目'});
   assert.equal(s.status,'plan_review');assert.equal((await h.request('/api/snapshot')).runs.length,0);
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:s.planVersion},400);
-  await h.request('/api/permissions',{projectId,subject:employeeId,version:1,mode:'read_only'});
+  await h.request('/api/permissions',{projectId,subject:employeeId,version:0,mode:'read_only'});
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:s.planVersion},400);
 }));
 
@@ -943,9 +950,10 @@ test('reenabling automation with existing permissions preserves queued grants an
   await h.request(`/api/projects/${projectId}/workflow`,{version:1,enabled:false});
   const db=new DatabaseSync(join(h.dir,'data','apix.sqlite'));
   try{db.prepare('UPDATE tasks SET status=? WHERE id=?').run('unknown',s.tasks[0].id);}finally{db.close();}
-  await h.request(`/api/projects/${projectId}/workflow`,{version:2,enabled:true,approved:true,managerVersion:1,employees:[{id:employeeId,version:1}]});
+  // 默认已是全自动，两侧权限本来就是 full_access：重新开启不应再提升版本，授权令牌保持有效。
+  await h.request(`/api/projects/${projectId}/workflow`,{version:2,enabled:true,approved:true,managerVersion:0,employees:[{id:employeeId,version:0}]});
   const enabled=await h.request(`/api/projects/${projectId}/workflow`);
-  assert.equal(enabled.enabled,true);assert.equal(enabled.manager.version,1);assert.equal(enabled.employees.find(e=>e.id===employeeId).version,1);
+  assert.equal(enabled.enabled,true);assert.equal(enabled.manager.version,0);assert.equal(enabled.employees.find(e=>e.id===employeeId).version,0);
   assert.equal((await h.request(`/api/coordination/sessions/${s.id}`)).tasks[0].status,'unknown');assert.equal((await h.request('/api/snapshot')).runs.length,0);
   const restore=new DatabaseSync(join(h.dir,'data','apix.sqlite'));try{restore.prepare('UPDATE tasks SET status=? WHERE id=?').run('queued',s.tasks[0].id);}finally{restore.close();}
   await h.request(`/api/projects/${projectId}/execution`,{version:1,paused:false});
@@ -1019,7 +1027,7 @@ test('queued reassignment requires fresh inspection and respects paused executio
   assert.equal((await h.request('/api/snapshot')).runs.length,1);
 }));
 test('read-only ApiX can draft a plan but cannot launch consultation or execution workers',async()=>harness(async h=>{
-  const {projectId,employeeId,s}=await setup(h);await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:0});
+  const {projectId,employeeId,s}=await setup(h);await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:1});
   const p=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});assert.equal(p.status,'plan_review');
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:p.planVersion},400);
   await h.request(`/api/coordination/sessions/${s.id}/planning-meetings`,{revision:p.revision,planVersion:p.planVersion,approved:true,participants:[{employeeId}]},400);
@@ -1064,6 +1072,9 @@ function streamRequest(h,s,content) {
 }
 async function setup(h,runtime='pi') {
   const projectId=(await h.request('/api/projects',{name:'协调系统',path:h.project})).id;
+  // 这些用例验证的是「逐次确认」链路：确认计划后必须停在 plan_review 等人工派发。
+  // 默认已改为全自动，所以这里显式选择逐次确认，让每个用例只测自己要测的东西。
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
   const employeeId=(await h.request('/api/employees',{name:'执行员工',runtime,role:'开发与验证'})).id;
   let s=await h.request('/api/coordination/sessions',{projectId,goal:'检查项目并汇总发现'});
   s=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:s.revision,content:JSON.stringify(answers)});
@@ -1121,6 +1132,9 @@ test('non-Git projects run isolated tasks, freeze delivery, hand off code and pr
   await writeFile(join(project,'README.md'),'original');await writeFile(join(project,'.env'),'never copy');
   const projectId=(await h.request('/api/projects',{name:'non Git',path:project})).id;
   const employeeId=(await h.request('/api/employees',{name:'worker',runtime:'pi',role:'开发'})).id;
+  // 本用例验证的是人工改计划再派发：默认全自动会在确认时直接派发，所以这里显式选逐次确认。
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:0});
+  await h.request('/api/permissions',{projectId,subject:employeeId,mode:'ask_approval',version:0});
   let s=await h.request('/api/coordination/sessions',{projectId,goal:'检查项目'});
   s=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:s.revision,content:JSON.stringify(answers)});
   s=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});
@@ -1163,9 +1177,9 @@ test('ApiX requires complete confirmed requirements; approvals, independent memo
   assert.equal(plan.status,'plan_review');assert.equal((await h.request('/api/snapshot')).runs.length,0);
   const approval=(await h.request('/api/snapshot')).approvals.find(a=>a.task_id===plan.tasks[0].id);
   await h.request(`/api/approvals/${approval.id}`,{approved:true},400);
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:0});
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:1});
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:plan.planVersion},400);
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:1});
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:2});
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:plan.planVersion});
   plan=await waitFor(async()=>{const p=await h.request(`/api/coordination/sessions/${s.id}`);return p.derivedStatus==='awaiting_acceptance'&&p;});
   const discussed=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:plan.revision,content:'fixture-progress-state'});
@@ -1197,16 +1211,18 @@ test('ApiX requires complete confirmed requirements; approvals, independent memo
 }));
 test('full access requires explicit worker permission; automatic dispatch and permission revocation are enforced',async()=>harness(async h=>{
   const {projectId,employeeId,s}=await setup(h);
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:0});
+  // 员工显式收回成逐次确认，才能验证 ApiX 的完全授权不会顺带放行员工。
+  await h.request('/api/permissions',{projectId,subject:employeeId,mode:'ask_approval',version:0});
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:1});
   let p=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});
   assert.equal(p.status,'plan_review','worker does not inherit full access');
   p=await h.request(`/api/coordination/sessions/${s.id}/revise`,{revision:p.revision,reason:'使用已授权员工'});
-  await h.request('/api/permissions',{projectId,subject:employeeId,mode:'full_access',version:0});
+  await h.request('/api/permissions',{projectId,subject:employeeId,mode:'full_access',version:1});
   p=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:p.revision});
   assert.equal(p.status,'running');
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:1});
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:2});
   await waitFor(async()=>{const state=await h.request(`/api/coordination/sessions/${s.id}`);return state.tasks.every(t=>t.status==='cancelled');});
-  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:1},400);
+  await h.request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:2},400);
 },{APIX_FIXTURE_HOLD:'1'}));
 test('plan edits create a new immutable plan; model config is persisted; Claude adapter returns artifacts',async()=>harness(async h=>{
   const {s}=await setup(h,'claude');
@@ -1308,7 +1324,7 @@ test('ordinary workflow recovery replaces a failed worker without manual approva
   const replacement=(await h.request('/api/employees',{name:'recovery worker',runtime:'pi',role:'开发与验证'})).id;
   let plan=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});
   plan=await h.request(`/api/coordination/sessions/${s.id}/plan`,{revision:plan.revision,planVersion:plan.planVersion,steps:[{prompt:'first report',employeeId,dependsOn:[]},{prompt:'dependent report',employeeId:replacement,dependsOn:[0]}]});
-  await h.request(`/api/projects/${projectId}/workflow`,{version:0,enabled:true,approved:true,managerVersion:0,employees:[{id:employeeId,version:0},{id:replacement,version:0}]});
+  await h.request(`/api/projects/${projectId}/workflow`,{version:0,enabled:true,approved:true,managerVersion:1,employees:[{id:employeeId,version:0},{id:replacement,version:0}]});
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:plan.planVersion});
   let recovered;
   for(let i=0;i<300;i++){const current=await h.request(`/api/coordination/sessions/${s.id}`);if(current.tasks[0].status==='completed' && current.tasks[0].employee_id===replacement){recovered=current;break;}await delay(100);}

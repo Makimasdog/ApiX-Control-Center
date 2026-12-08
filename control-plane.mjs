@@ -612,7 +612,7 @@ function scopedActor(projectId,id){
   return isSubagent(id) && !!row(`SELECT task_id FROM apix_grants g
     LEFT JOIN apix_policies p ON p.project_id=g.project_id AND p.subject='apix'
     WHERE g.project_id=? AND g.employee_id=? AND g.source='assistant'
-      AND g.manager_version=COALESCE(p.version,0) AND COALESCE(p.mode,'ask_approval')<>'read_only'`,projectId,id);
+      AND g.manager_version=COALESCE(p.version,0) AND COALESCE(p.mode,'full_access')<>'read_only'`,projectId,id);
 }
 const agentMailbox = createAgentMailbox(store);
 const codeHandoffs = createCodeHandoffs({...store,dataDir,recordTask:(...args)=>coordinator.recordTask(...args)});
@@ -1037,8 +1037,11 @@ async function launch(task) {
     }
   } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
   finally{preparingRuns.delete(runId);}
-  const fullAccess = !isSubagent(task.employee_id) && permissions.decision(task.project_id, task.employee_id) === "allow";
-  if(backend==='acp'&&!fullAccess){setRun(runId,'failed','configuration');throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，仅允许在完全授权（full_access）下运行','inspect_result',{},409);}
+  const policy = !isSubagent(task.employee_id) ? permissions.decision(task.project_id, task.employee_id) : 'deny';
+  const fullAccess = policy === "allow";
+  // ACP 代理没有文件沙箱：只读下不能启动，「只读」否则只是名义上的。
+  // 逐次确认（ask）与全自动都放行，工具审批由交互层处理。
+  if(backend==='acp'&&policy==='deny'){setRun(runId,'failed','configuration');throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能启动','inspect_result',{},409);}
   const args = backend==='acp'?[]:runtimeAdapters.args(task.runtime, fullAccess, skipGitRepoCheck);
   try { if(task.employee_id&&backend!=='acp')args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); }
   catch(error){setRun(runId,'failed','configuration');throw error;}
@@ -1047,7 +1050,7 @@ async function launch(task) {
   const mailboxUrl=`http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent`;
   // 委托桥的令牌只在 ACP 的 mcpServers env 里传给 MCP 子进程，不进 argv、日志或模型上下文。
   const mcpServers=delegationAvailable?apixMcpServers(acpProviders.get(task.employee_id),{url:mailboxUrl,token,employeeId:task.employee_id,taskId:task.id}):[];
-  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,mcpServers,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
+  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,readOnly:policy==='deny',mcpServers,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
   catch (error) { setRun(runId, "failed", "spawn"); event(runId, "apix", "spawn_error", { message: error.message }); throw error; }
   if(mcpServers.length)event(runId,'apix','delegation.injected',{serverNames:mcpServers.map(server=>server.name),depth:delegationDepth,employeeId:task.employee_id});
   running.set(runId, { handle, runtime: task.runtime, output: "", stderr: "", stopped: false, settled: false });
@@ -1403,8 +1406,10 @@ export function updateProject(id, input) {
  * @param {Object} input - { projectId, employeeId, prompt, conversationId, resumesTaskId }
  * @returns {Object} { taskId, approvalId, conversationId }
  *
- * 任务创建后进入 'awaiting_approval' 状态，需要人工审批后才能执行
- * 审批记录包含目标路径和提示词哈希，防止篡改后再批准
+ * 权限判定为 allow（默认 full_access）时任务直接进 'queued'，审批行同时写成 'approved'，
+ * 调度器原样放行，不需要人再点一次；只有用户显式选了逐次确认（decision='ask'）或只读时，
+ * 才保留 'awaiting_approval' 与 pending 审批，并开一张「待你拍板」的决策门。
+ * 审批记录始终包含目标路径和提示词哈希，防止篡改后再批准。
  *
  * withinTransaction 仅供内部调用者（如 ACP 续跑）在同一个事务里追加绑定；
  * HTTP 路由只传请求体，不会从这个位置拿到第二个参数。
@@ -1424,29 +1429,40 @@ function createTask(input, withinTransaction, approvalAction = 'start-agent-in-p
   if (input.resumesTaskId && (!resumed || !["failed", "cancelled", "unknown", "needs_revision"].includes(resumed.status))) throw new Error("只能从当前对话中已中断或失败的普通任务继续");
   const id = randomUUID(); const approvalId = randomUUID();
   const conversationId = conversation?.id ?? randomUUID();
+  // 默认全自动：权限判定为 allow 时任务直接排队，审批行同时落成 approved。
+  // 用户显式选了逐次确认（ask）或只读（deny）时，保留原有的人工审批路径。
+  const autoRun = !withinTransaction && approvalAction !== sessionTurnApproval && permissions.decision(project.id, employee.id) === 'allow';
+  const status = autoRun ? 'queued' : 'awaiting_approval';
   {
     // 任务行、审批行与（可选）同事务的后续写入一起提交；任何一步失败都整体回滚。
     const commit = () => {
-      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)").run(approvalId, id, approvalAction, "pending", now(), project.path, createHash("sha256").update(prompt).digest("hex"));
+      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?,?)").run(approvalId, id, approvalAction, autoRun ? "approved" : "pending", now(), autoRun ? now() : null, project.path, createHash("sha256").update(prompt).digest("hex"));
       withinTransaction?.(id);
     };
     db.exec("BEGIN");
     try {
       if (!conversation) db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(conversationId, project.id, prompt.slice(0, 80), now(), now());
       else db.prepare("UPDATE conversations SET title=CASE WHEN title='新对话' THEN ? ELSE title END,updated_at=? WHERE id=?").run(prompt.slice(0, 80), now(), conversationId);
-      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, "awaiting_approval", now(), now(), employee.id, conversationId, resumed?.id ?? null);
+      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, status, now(), now(), employee.id, conversationId, resumed?.id ?? null);
       commit();
       db.exec("COMMIT");
     } catch (error) { db.exec("ROLLBACK"); throw error; }
   }
+  // 自动放行的任务补一条与调度器同口径的状态事件，投影重建时能重放出 queued，
+  // 并立即触发一次队列复核：用户不点任何按钮也应该马上看到运行开始，而不是等下一个 5 秒轮询。
+  if (autoRun) {
+    coordinator.recordTask(id, 'task.status_changed', {status: 'queued', reason: 'auto-allow'});
+    // 与 5 秒轮询同口径：派发失败由调度器自己记 task.launch_failed，不能把已建好的任务变成请求错误。
+    try { pumpTasks(); } catch (error) { process.stderr.write(`任务队列复核失败：${error instanceof Error ? error.message : error}\n`); }
+  }
   // 需要人工审批的任务同时开一张决策门，让它在「待你拍板」里可见可直接处理。
   // 决策门写在任务提交之后：门失败不能回滚已建任务，也不能吞掉审批记录。
-  if (approvalAction === sessionTurnApproval || withinTransaction || permissions.decision(project.id, employee.id) !== 'allow') {
+  if (!autoRun) {
     try {
       decisionGates.open({projectId: project.id, key: `approval:${id}`, kind: 'approval', source: 'task', title: `任务等待批准：${prompt.replace(/\s+/g, ' ').slice(0, 60)}`, taskId: id, options: ['allow', 'deny'], recommend: 'allow'});
     } catch (error) { process.stderr.write(`决策门未能登记待审批任务：${error instanceof Error ? error.message : error}\n`); }
   }
-  return { taskId: id, approvalId, conversationId };
+  return { taskId: id, approvalId, conversationId, status };
 }
 /** 对外暴露的入口只接受请求体；同事务回调仅限内部调用者（如 ACP 续跑），不读 HTTP body。 */
 export function createTaskFromRequest(input) { return createTask(input); }
@@ -2224,6 +2240,12 @@ runtimeController.setHooks({
   snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id),backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeSettings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,task.employee_id),decision:permissions.decision(task.project_id,task.employee_id),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:backend==='acp'?acpExecutor(task.employee_id):runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
   assert:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=run?row('SELECT * FROM tasks WHERE id=?',run.task_id):null;if(!task||run.status!=='running'||task.status!=='running')throw new ToolError('RUN_NOT_ACTIVE','运行不再接收输入','inspect_result',{},409);coordinator.assertExecution(task);},
   reviewQuestion:reviewNativeWorkerQuestion,
+  // 默认全自动：只有权限判定为 allow 的运行才代答工具审批；
+  // 用户显式选了逐次确认或只读时，审批照旧停下来等人。
+  autoApprove:runId=>{
+    const task=row("SELECT t.project_id,t.employee_id FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
+    return !!task&&!isSubagent(task.employee_id)&&permissions.decision(task.project_id,task.employee_id)==='allow';
+  },
   queueCliReply:(runId,questionId,content,source)=>{
     const question=row("SELECT * FROM agent_messages WHERE id=? AND source_run_id=? AND to_agent='apix-director' AND type='request' AND json_extract(payload,'$.kind')='worker_question' AND status IN ('queued','processing')",questionId,runId);
     if(!question)throw new Error('员工问题不再等待答复');
@@ -2247,7 +2269,7 @@ async function reviewNativeWorkerQuestion(runId,request,signal){
   const taskForRun=()=>row("SELECT t.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
   const task=taskForRun();
   const scope=task&&coordinator.workerQuestionScope(task);
-  if(!scope)return null;
+  if(!scope)return task?await reviewBotItemQuestion(runId,task,request,signal):null;
   const evidence=await workerQuestionEvidence(task,scope,signal);
   if(!evidence||signal.aborted)return null;
   const reply=await coordinator.resolveWorkerQuestion(task,request,scope,evidence,signal);
@@ -2257,6 +2279,37 @@ async function reviewNativeWorkerQuestion(runId,request,signal){
   if(!updated||current.plan_id!==task.plan_id||updated.workflowVersion!==scope.workflowVersion||
     updated.autonomyVersion!==scope.autonomyVersion)return null;
   return reply;
+}
+/**
+ * reviewBotItemQuestion - 工作项任务的提问交给 Bot 自己回答
+ *
+ * 只有关联了 Bot 工作项的运行才走这条路径：Bot 有材料依据就代答，
+ * 没依据或涉及不可逆外发就把问题写进工作项，工作项转入 needs-you，
+ * 回到 owner 原来的「待你拍板」路径。
+ */
+async function reviewBotItemQuestion(runId,task,request,signal){
+  const item=botItems.itemsForRun(runId)[0];
+  if(!item)return null;
+  const bot=row('SELECT id,name,purpose,template,status FROM bots WHERE id=?',item.bot_id);
+  if(!bot||bot.status!=='active')return null;
+  const home=botRegistry.contextFor(bot.id);
+  const project=row('SELECT name,description FROM projects WHERE id=?',task.project_id);
+  const reply=await coordinator.resolveBotQuestion(task,request,{
+    bot:{name:bot.name,purpose:bot.purpose,template:bot.template},
+    soul:home?.soul?.text??null,
+    memory:[...(home?.memory.titles??[]),...(home?.memory.firstLines??[])],
+    task:task.prompt,
+    project:[project?.name,project?.description].filter(Boolean).join('：'),
+  },signal);
+  if(signal.aborted)return null;
+  if(reply)return reply;
+  const questions=Array.isArray(request?.questions)?request.questions:[];
+  if(!questions.length)return null;
+  const question=(questions.length===1?String(questions[0].question??''):questions.map((q,index)=>`${index+1}. ${String(q.question??'')}`).join('\n')).slice(0,2000);
+  const options=[...new Set(questions.flatMap(q=>Array.isArray(q.options)?q.options.map(option=>String(option.label??'')).filter(Boolean):[]))].slice(0,20);
+  try{botItems.ask(bot.id,item.id,{question,options});}
+  catch(error){event(runId,'apix','bot_item_ask_failed',{message:error.message});}
+  return null;
 }
 async function workerQuestionEvidence(task,scope,signal){
   const parent=rows(`WITH delegation AS (
@@ -2606,6 +2659,35 @@ const history=createChatHistory(store,(kind,id)=>{
 });
 export const chatHistory=(projectId,view)=>history.list(projectId,view);
 export const changeChatHistory=(kind,id,input)=>history.change(kind,id,input);
+// Schema 迁移版本 17：一次性释放历史待审任务
+// 用途：默认全自动之前创建的任务停在 awaiting_approval，升级后没人再点批准就会永久卡死。
+// 放行口径与 createTask 的自动放行一致：任务置 queued、待审审批置 approved 并补 resolved_at，
+// 每条任务补一条 task.status_changed {status:'queued', reason:'migration-auto-allow'}，
+// 投影重建才能重放出同一状态；同 key 的审批决策门一并关闭，否则「待你拍板」留下僵尸卡。
+// 只处理没有任何活动运行的任务；版本号保证重复启动不再执行。
+// 位置说明：这里要写账本、关决策门、迁移后复核队列，所以不放在文件顶部的结构迁移序列里，
+// 而是放到所有服务与调度器都建好之后、开始接请求之前。
+if(!row('SELECT version FROM schema_migrations WHERE version=17')) {
+  const legacyTasks=rows(`SELECT t.id,t.project_id FROM tasks t
+    WHERE t.status='awaiting_approval'
+      AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
+      AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id=t.id AND r.status IN ('starting','running','stopping'))
+    ORDER BY t.rowid`);
+  db.exec('BEGIN');
+  try {
+    for(const task of legacyTasks) {
+      db.prepare("UPDATE tasks SET status='queued',queue_reason=NULL,updated_at=? WHERE id=? AND status='awaiting_approval'").run(now(),task.id);
+      db.prepare("UPDATE approvals SET status='approved',resolved_at=? WHERE task_id=? AND status='pending'").run(now(),task.id);
+      memory.append(task.project_id,task.id,'task.status_changed',{status:'queued',reason:'migration-auto-allow'});
+      const gate=row("SELECT id FROM decision_gates WHERE project_id=? AND gate_key=? AND kind='approval' AND state='open'",task.project_id,`approval:${task.id}`);
+      if(gate)decisionGates.resolve(gate.id,{answeredBy:'auto',note:'升级迁移：历史待审任务已按默认全自动放行'});
+    }
+    db.exec('INSERT INTO schema_migrations(version) VALUES (17)');
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  if(legacyTasks.length)process.stderr.write(`ApiX 迁移：${legacyTasks.length} 个历史待审任务已按默认全自动放行\n`);
+  try { pumpTasks(); } catch (error) { process.stderr.write(`迁移后任务队列复核失败：${error instanceof Error ? error.message : error}\n`); }
+}
 // 定时任务：任务队列复核（每 5 秒）
 // 用途：服务重启后或错过通知时，重新调度已批准但未启动的任务
 // Reconcile approved queued work after restart or missed completion notifications; admission still enforces pauses and quotas.
@@ -2682,7 +2764,7 @@ export const searchCoordinationMemory = memory.search;
 function policyProvenance(projectId,subject='apix'){
   const policy=permissions.get(projectId,subject);
   const saved=row("SELECT actor,payload,created_at FROM apix_ledger WHERE project_id=? AND kind='permission.changed' AND json_extract(payload,'$.subject')=? ORDER BY sequence DESC LIMIT 1",projectId,subject);
-  if(!saved)return {source:'default',mode:policy.mode,at:null,actor:null,previousMode:null,note:policy.mode==='ask_approval'?'没有授权记录，按默认的逐次确认执行':'没有找到变更记录，当前档位来自更早的初始化'};
+  if(!saved)return {source:'default',mode:policy.mode,at:null,actor:null,previousMode:null,note:'没有找到变更记录，当前档位来自默认值或更早的初始化'};
   const payload=JSON.parse(saved.payload);
   return {source:String(payload.source??'user'),mode:policy.mode,at:saved.created_at,actor:saved.actor,previousMode:String(payload.previous?.mode??''),version:Number(payload.version??policy.version)};
 }
@@ -2699,8 +2781,9 @@ export const acpProvider = id => acpProviders.get(id);
 /**
  * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
  *
- * 只允许「已选 ACP、已登记代理、项目完全授权」的员工；目录取项目自身的路径。
+ * 只允许「已选 ACP、已登记代理、未被设为只读」的员工；目录取项目自身的路径。
  * 不带 plan 的直属任务就运行在项目路径，历史会话列表也用同一路径查询。
+ * 逐次确认与全自动都放行：ACP 的工具审批由交互层处理，只读下没有文件沙箱可用，拒绝。
  */
 function acpResumeScope(projectId,employeeId){
   const project=row("SELECT id,path FROM projects WHERE id=?",projectId);
@@ -2710,7 +2793,7 @@ function acpResumeScope(projectId,employeeId){
   if(runtimeController.settings(employee.id).backend!=='acp')throw new ToolError('RUNTIME_INCOMPATIBLE','该员工未选择 ACP 运行方式','inspect_result',{},409);
   const provider=acpProviders.get(employee.id);
   if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
-  if(permissions.decision(projectId,employee.id)!=='allow')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 续跑要求项目对该员工完全授权','inspect_result',{},409);
+  if(permissions.decision(projectId,employee.id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能续跑','inspect_result',{},409);
   if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
   return {project,employee,provider};
 }
@@ -2724,7 +2807,7 @@ export function acpEmployeeOptions(projectId){
   if(!project)throw new Error('项目不存在');
   const employees=rows("SELECT id,name,runtime FROM employees WHERE enabled=1 AND deleted_at IS NULL").flatMap(employee=>{
     if(runtimeController.settings(employee.id).backend!=='acp'||!acpProviders.get(employee.id))return [];
-    if(permissions.decision(projectId,employee.id)!=='allow')return [];
+    if(permissions.decision(projectId,employee.id)==='deny')return [];
     return [{id:employee.id,name:employee.name,runtime:employee.runtime}];
   });
   return {projectId,cwd:project.path,employees};
@@ -2775,7 +2858,7 @@ function assertAcpDirectExecution(task){
   let savedArgs=[];try{savedArgs=JSON.parse(saved.provider_args_json);}catch{throw new ToolError('RUNTIME_INCOMPATIBLE','导入的 ACP 代理配置已损坏，请重新创建任务','inspect_result',{},409);}
   if(!Array.isArray(savedArgs))savedArgs=[];
   if(provider.command!==saved.provider_command||JSON.stringify(provider.args)!==JSON.stringify(savedArgs)||provider.version!==saved.provider_version)throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理配置已变更，导入的会话不能继续，请重新创建任务','inspect_result',{},409);
-  if(permissions.decision(task.project_id,task.employee_id)!=='allow')throw new ToolError('RUNTIME_INCOMPATIBLE','项目对该员工不再完全授权，停止启动','inspect_result',{},409);
+  if(permissions.decision(task.project_id,task.employee_id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','项目已把该员工设为只读，ACP 代理不能启动','inspect_result',{},409);
   const approval=row("SELECT target_path,prompt_hash FROM approvals WHERE task_id=? AND action='start-agent-in-project' AND status IN ('pending','approved') ORDER BY rowid DESC LIMIT 1",task.id);
   if(!approval||approval.target_path!==project.path||approval.prompt_hash!==createHash('sha256').update(task.prompt).digest('hex'))throw new Error('启动审批与当前任务内容或目录不一致，请重新创建任务并审批');
   return true;

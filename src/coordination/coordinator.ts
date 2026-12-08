@@ -36,6 +36,7 @@ import {taskAcceptanceRequest} from './task-review.js';
 import {historyColumns} from '../assistant/chat-history.js';
 import {redact} from '../assistant/tool-governance.js';
 import type {QuestionEvidence} from './worker-question.js';
+import type {BotQuestionContext} from './bot-question.js';
 import type {createRuntimeInteractions} from '../agents/runtime-interactions.js';
 
 import {ensureModuleSchema} from '../infrastructure/schema.js';
@@ -709,6 +710,10 @@ export function createCoordinator(deps: Dependencies) {
   async function resolveWorkerQuestion(task:Task,request:unknown,scope:NonNullable<ReturnType<typeof workerQuestionScope>>,evidence:QuestionEvidence[],signal:AbortSignal){
     return await metered(task.project_id,()=>agent.reviewWorkerQuestion(request,evidence,{sessionId:scope.sessionId,projectId:task.project_id,purpose:'worker_question',signal}));
   }
+  /** 工作项任务由 Bot 自己作答；返回 null 表示 Bot 不确定，由调用方交给 owner。 */
+  async function resolveBotQuestion(task:Task,request:unknown,context:BotQuestionContext,signal:AbortSignal){
+    return await metered(task.project_id,()=>agent.answerAsBot(request,context,{projectId:task.project_id,purpose:'bot_answer',signal}));
+  }
   /** 获取当前正在运行的任务（用于监督指导） */
   function activeTask(sessionId: string, taskId: string, revision: unknown): {s: Session; task: Task} {
     const s = editable(sessionId, revision);
@@ -913,7 +918,7 @@ export function createCoordinator(deps: Dependencies) {
    * 前置条件：所有任务已 accepted，自主交付计划已 completed
    */
   function delivered(sessionId:string,planId:string){const s=session(sessionId);if(s.plan_id!==planId || !tasksOf(s).every(t=>t.status==='accepted') || row<{state:string}>('SELECT state FROM autonomy_plans WHERE plan_id=?',planId)?.state!=='completed')throw new Error('当前目标尚未完成系统验收');transaction(()=>{db.prepare("UPDATE coordination_sessions SET status='completed',updated_at=? WHERE id=?").run(now(),sessionId);turn(session(sessionId),'apix','delivery_completed','全部模块和系统集成已通过实际检查与 ApiX 自审，交付版本已冻结。成果保存在托管工作区，代码差异、验收证据和修复记录见工作详情。');checkpoint(sessionId);});}
-  return {collaborationActivity,delivered,reassignPending,qualityReview,testModelConnection,workerQuestionScope,resolveWorkerQuestion, workflowSettings:workflow.get,saveWorkflow:workflow.save,stopSession,createSession, answerSession, discuss, setInteractionMode, confirmSession, dispatchSession, delegateSubagent, reviseSession, editPlan, runPlanningMeeting,applyPlanningMeeting,changePolicy, assertExecution, recordTask, instructEmployee, superviseWorkerMessage, superviseActiveRuns,assertRetry,authorizeRetry,
+  return {collaborationActivity,delivered,reassignPending,qualityReview,testModelConnection,workerQuestionScope,resolveWorkerQuestion,resolveBotQuestion, workflowSettings:workflow.get,saveWorkflow:workflow.save,stopSession,createSession, answerSession, discuss, setInteractionMode, confirmSession, dispatchSession, delegateSubagent, reviseSession, editPlan, runPlanningMeeting,applyPlanningMeeting,changePolicy, assertExecution, recordTask, instructEmployee, superviseWorkerMessage, superviseActiveRuns,assertRetry,authorizeRetry,
     listSessions: (projectId: string, summary = false) => rows<Session>('SELECT * FROM coordination_sessions WHERE project_id=? AND archived_at IS NULL AND deleted_at IS NULL ORDER BY updated_at DESC,rowid DESC',projectId).map(s=>summary ? {id:s.id,title:s.title,project_id:s.project_id,plan_id:s.plan_id,status:s.status,derivedStatus:derivedStatus(s,tasksOf(s)),discussionIssue:discussionIssue(s)} : details(s.id)),
     sessionDetails: details, timeline, getSettings, saveSettings };
 }

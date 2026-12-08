@@ -5,7 +5,7 @@ import type {UsageDetails} from '../src/models/model-usage.js';
 import {usageBar} from './ui.js';
 // 缺失计数显示“未知”，不能用零替代，也不能把估算冒充供应商实际计数。
 const number=(value:unknown)=>typeof value==='number'?value.toLocaleString():'未知';
-const purposes:Record<string,string>={assistant_loop:'任务推理',compaction:'历史压缩',format_repair:'格式纠正',planning:'规划',discussion:'讨论',connection_test:'连接测试',legacy_director:'遗留规划'};
+const purposes:Record<string,string>={assistant_loop:'任务推理',compaction:'历史压缩',format_repair:'格式纠正',planning:'规划',discussion:'讨论',connection_test:'连接测试',legacy_director:'遗留规划',worker_question:'员工提问',bot_answer:'Bot 代答'};
 function usageDetailsView(value:unknown){
   if(!value)return '';
   const d=value as UsageDetails,sources={standard:'标准字段',native:'原生字段',both:'标准与原生字段',missing:'未知'};

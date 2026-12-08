@@ -108,7 +108,9 @@ test('createSession：账本首次或中途写失败，会话/交互/快照全�
   assert.deepEqual(calls.onCreated,[created.id]);
 }));
 
-test('confirmSession：plan.created 写失败时计划/任务/审批/会话状态一并回滚',()=>fixture(async ({db,coordinator,armLedgerFault,counts,seedSession})=>{
+test('confirmSession：plan.created 写失败时计划/任务/审批/会话状态一并回滚',()=>fixture(async ({db,coordinator,permissions,armLedgerFault,counts,seedSession})=>{
+  // 本用例只验账本原子性：显式选逐次确认，让确认后停在 plan_review，而不是默认全自动直接派发。
+  permissions.save('p','apix','ask_approval',0);
   seedSession('ready');
   const before=counts();
   const disarm=armLedgerFault(0); // 事务内第一条账本写入即 plan.created

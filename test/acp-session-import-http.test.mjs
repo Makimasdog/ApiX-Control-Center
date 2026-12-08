@@ -53,8 +53,7 @@ test('ACP session resume runs through the non-legacy project entry and loads his
 
     const {runId} = await h.request('/api/approvals/' + created.approvalId, {approved: true});
     const base = '/api/runs/' + runId;
-    const interaction = await until(async () => (await h.request(base + '/interactions')).find(i => i.state === 'pending'));
-    await h.request(base + '/interactions/' + interaction.id + '/answer', {requestId: 'acp-import-1', expectedPermissionVersion: interaction.permissionVersion, answer: {decision: 'approve'}});
+    // 默认全自动：夹具的权限请求由 ApiX 代答 allow_once，不再等人工点。
     const finished = await until(async () => {
       const d = await h.request('/api/tasks/' + created.taskId + '/details');
       return d.task.status === 'completed' && d;
@@ -121,10 +120,8 @@ test('ACP resume runs without invoking the legacy codex CLI binary', {timeout: 1
     const sessionId = listed.sessions[0].sessionId;
     const created = await h.request(`/api/projects/${h.projectId}/acp-session-tasks`, {employeeId: employee, prompt: '无 CLI 续跑', sessionId});
     const {runId} = await h.request('/api/approvals/' + created.approvalId, {approved: true});
-    // 夹具会请求一次审批：批准后才会给出回合结果。
+    // 夹具会请求一次审批：默认全自动下由 ApiX 代答，不再等人工点。
     const base = '/api/runs/' + runId;
-    const interaction = await until(async () => (await h.request(base + '/interactions')).find(i => i.state === 'pending'));
-    await h.request(base + '/interactions/' + interaction.id + '/answer', {requestId: 'acp-unused-1', expectedPermissionVersion: interaction.permissionVersion, answer: {decision: 'approve'}});
     const finished = await until(async () => {
       const d = await h.request('/api/tasks/' + created.taskId + '/details');
       return d.task.status === 'completed' && d;
