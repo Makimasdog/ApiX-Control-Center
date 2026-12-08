@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:net";
+import { ensureModuleSchema } from '../dist/src/infrastructure/schema.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 async function isolatedProject(dataDir) {
@@ -146,13 +147,15 @@ test("P0 task lifecycle, both adapters, stop, review, and restart history", asyn
   }
 });
 
-test("schema migration preserves a pending task from version 1", async () => {
+test("schema migration releases a pending task from version 1 exactly once", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "apix-os-migrate-"));
   const port = await freePort();
   const projectId = "legacy-project";
   const taskId = "legacy-task";
   const approvalId = "legacy-approval";
-  const old = new DatabaseSync(join(dataDir, "apix.sqlite"));
+  const gateId = "legacy-gate";
+  const dbPath = join(dataDir, "apix.sqlite");
+  const old = new DatabaseSync(dbPath);
   old.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
     INSERT INTO schema_migrations(version) VALUES (1);
     CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
@@ -161,18 +164,48 @@ test("schema migration preserves a pending task from version 1", async () => {
   old.prepare("INSERT INTO projects VALUES (?,?,?,?,?)").run(projectId, "Legacy", root, "", new Date().toISOString());
   old.prepare("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)").run(taskId, projectId, "pi", "inspect", "awaiting_approval", "", new Date().toISOString(), new Date().toISOString());
   old.prepare("INSERT INTO approvals VALUES (?,?,?,?,?,?)").run(approvalId, taskId, "start-agent-in-project", "pending", new Date().toISOString(), null);
+  // 用真实模块建表语句补出决策门，避免在测试里抄一份 DDL；迁移必须关掉这张历史卡。
+  ensureModuleSchema(old, "coordination-decision-gates");
+  old.prepare("INSERT INTO decision_gates(id,project_id,gate_key,kind,source,title,task_id,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'open',?,?)")
+    .run(gateId, projectId, `approval:${taskId}`, "approval", "task", "任务等待批准", taskId, new Date().toISOString(), new Date().toISOString());
   old.close();
+  const readLegacy = () => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return {
+        approval: db.prepare("SELECT status,resolved_at FROM approvals WHERE id=?").get(approvalId),
+        gate: db.prepare("SELECT state,answered_by FROM decision_gates WHERE id=?").get(gateId),
+        events: db.prepare("SELECT COUNT(*) AS n FROM apix_ledger WHERE aggregate_id=? AND kind='task.status_changed' AND json_extract(payload,'$.reason')='migration-auto-allow'").get(taskId).n,
+        version: db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE version=17").get().n,
+      };
+    } finally { db.close(); }
+  };
   let server;
   try {
     server = await startServer(port, dataDir);
     const migrated = await snapshot(port);
-    assert.equal(migrated.tasks.find((item) => item.id === taskId).status, "awaiting_approval");
+    // 历史待审任务按默认全自动放行：审批通过并留下放行时间、审批卡关闭、账本记 queued。
+    // 迁移后的队列复核会立刻派发这个任务（本夹具的运行时可用），所以线上状态可能已越过 queued。
+    assert.notEqual(migrated.tasks.find((item) => item.id === taskId).status, "awaiting_approval");
+    assert(["queued", "running", "completed", "accepted"].includes(migrated.tasks.find((item) => item.id === taskId).status));
     assert.equal(migrated.approvals.find((item) => item.id === approvalId).target_path, root);
+    const released = readLegacy();
+    assert.equal(released.approval.status, "approved");
+    assert.ok(released.approval.resolved_at, "审批应补上 resolved_at");
+    assert.equal(released.gate.state, "closed");
+    assert.equal(released.gate.answered_by, "auto");
+    assert.equal(released.events, 1, "迁移应只写一条放行事件");
+    assert.equal(released.version, 1);
     assert.equal(migrated.employees.length, 0);
     assert.equal(migrated.conversations.length, 1);
     assert.equal(migrated.tasks.find((item) => item.id === taskId).conversation_id, migrated.conversations[0].id);
-    await post(port, `/api/approvals/${approvalId}`, { approved: true });
-    await waitFor(async () => (await snapshot(port)).tasks.find((item) => item.id === taskId)?.status === "completed");
+    // 重复启动不再执行迁移，也不重复写放行事件。
+    await stopService(server);
+    server = await startServer(port, dataDir);
+    const restarted = readLegacy();
+    assert.equal(restarted.events, 1, "迁移重复执行会重复写事件");
+    assert.equal(restarted.gate.state, "closed");
+    assert.equal(restarted.version, 1);
   } finally {
     await stopService(server);
     const absolute = resolve(dataDir);

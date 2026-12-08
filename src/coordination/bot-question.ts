@@ -30,6 +30,14 @@ export type BotQuestionAnswer=(request:unknown,context:BotQuestionContext,infere
 /**
  * 不可逆外发：与决策门白名单（push-branch / open-pr / merge / delete）同口径，外加发布与扣费。
  * 宁可多问 owner，也不能让 Bot 替人批准对外动作；误判的代价只是多一次人工确认。
+ *
+ * 与 spec 的偏差，别把这里当成白名单已落地：
+ *   spec（docs/设计/2026-11-29-多Agent编码工具竞品调研与下一阶段目标.md 的 B2）
+ *   要求的动作级白名单 push-branch / open-pr / merge / delete，在本仓库没有任何调用方，
+ *   没有可挂判定的动作入口，因此本轮没有按动作名实现门控。
+ *   当前实际行为只有两条：不自动放行的任务才开审批门（control-plane.mjs 的 createTask），
+ *   以及这条正则拒绝外发/凭据类提问。后续真接入外发动作时，必须在动作入口按名判定，
+ *   不能只依赖这里的提问正则。
  */
 const outbound=/(?:推送|push|force[- ]?push|开\s*pr|创建\s*(?:pr|pull\s*request)|open\s*pr|merge|合并|delete|删除|发布|publish|部署到生产|production\s+deploy|对外发送|付款|扣费)/iu;
 /** 凭据与提权不属于 Bot 的判断范围，即使 SOUL 里写了规则也交回 owner。 */

@@ -2659,6 +2659,35 @@ const history=createChatHistory(store,(kind,id)=>{
 });
 export const chatHistory=(projectId,view)=>history.list(projectId,view);
 export const changeChatHistory=(kind,id,input)=>history.change(kind,id,input);
+// Schema 迁移版本 17：一次性释放历史待审任务
+// 用途：默认全自动之前创建的任务停在 awaiting_approval，升级后没人再点批准就会永久卡死。
+// 放行口径与 createTask 的自动放行一致：任务置 queued、待审审批置 approved 并补 resolved_at，
+// 每条任务补一条 task.status_changed {status:'queued', reason:'migration-auto-allow'}，
+// 投影重建才能重放出同一状态；同 key 的审批决策门一并关闭，否则「待你拍板」留下僵尸卡。
+// 只处理没有任何活动运行的任务；版本号保证重复启动不再执行。
+// 位置说明：这里要写账本、关决策门、迁移后复核队列，所以不放在文件顶部的结构迁移序列里，
+// 而是放到所有服务与调度器都建好之后、开始接请求之前。
+if(!row('SELECT version FROM schema_migrations WHERE version=17')) {
+  const legacyTasks=rows(`SELECT t.id,t.project_id FROM tasks t
+    WHERE t.status='awaiting_approval'
+      AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
+      AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id=t.id AND r.status IN ('starting','running','stopping'))
+    ORDER BY t.rowid`);
+  db.exec('BEGIN');
+  try {
+    for(const task of legacyTasks) {
+      db.prepare("UPDATE tasks SET status='queued',queue_reason=NULL,updated_at=? WHERE id=? AND status='awaiting_approval'").run(now(),task.id);
+      db.prepare("UPDATE approvals SET status='approved',resolved_at=? WHERE task_id=? AND status='pending'").run(now(),task.id);
+      memory.append(task.project_id,task.id,'task.status_changed',{status:'queued',reason:'migration-auto-allow'});
+      const gate=row("SELECT id FROM decision_gates WHERE project_id=? AND gate_key=? AND kind='approval' AND state='open'",task.project_id,`approval:${task.id}`);
+      if(gate)decisionGates.resolve(gate.id,{answeredBy:'auto',note:'升级迁移：历史待审任务已按默认全自动放行'});
+    }
+    db.exec('INSERT INTO schema_migrations(version) VALUES (17)');
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  if(legacyTasks.length)process.stderr.write(`ApiX 迁移：${legacyTasks.length} 个历史待审任务已按默认全自动放行\n`);
+  try { pumpTasks(); } catch (error) { process.stderr.write(`迁移后任务队列复核失败：${error instanceof Error ? error.message : error}\n`); }
+}
 // 定时任务：任务队列复核（每 5 秒）
 // 用途：服务重启后或错过通知时，重新调度已批准但未启动的任务
 // Reconcile approved queued work after restart or missed completion notifications; admission still enforces pauses and quotas.
