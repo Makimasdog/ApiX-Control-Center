@@ -372,9 +372,9 @@ export function mountProjectFiles(
       dirCache.clear();
       selectedPath = '';
       currentPreview = null;
+      renderTree();
       renderPreview();
       if (open && projectId) refresh();
-      else renderTree();
     },
     setOpen(nextOpen: boolean, persist = false) {
       open = nextOpen;
