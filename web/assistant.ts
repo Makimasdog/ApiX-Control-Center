@@ -302,6 +302,11 @@ async function showChanges(){
   }catch(value){if(current?.id===id)box.textContent=value instanceof Error?value.message:String(value);}
 }
 function render(s:Session){
+  if(current?.id!==s.id||current?.task_id!==s.task_id){
+    const form=$<HTMLFormElement>('#assistant-task-form');
+    form.reset();
+    form.closest('details')!.open=false;
+  }
   if(current?.id!==s.id)collaborationSpeech=[];
   const pendingMessage=messageRequests.get(s.id);
   if(pendingMessage&&s.events.some(e=>e.role==='user'&&e.kind==='message'&&e.body.requestId===pendingMessage.requestId)){
@@ -321,7 +326,7 @@ function render(s:Session){
   $('#assistant-project').textContent=s.title?.trim()||projectName;
   $('#assistant-inspect-status').textContent=`${({verified:s.acceptanceStatus==='accepted'?'可信检查通过 · 当前交付已验收':'可信检查通过 · 尚未正式验收',needs_review:'未验证 · 待审查',unverified:'尚缺可信检查',failed:'可信检查失败',unknown:'检查结果未知',not_required:'本轮无需代码验证'} as Record<string,string>)[s.verificationStatus??'']??'未验证'} · 本轮 ${s.steps}/${s.limits?.maxCalls??24} 步 · ${s.policy.mode==='full_access'?'项目完全访问':s.policy.mode==='read_only'?'只读':'按次批准'}`;
   if(s.capabilities?.managedCommands.available===false)$('#assistant-inspect-status').textContent+=' · '+s.capabilities.managedCommands.reason;
-  const reviewKey=JSON.stringify([s.id,s.review,s.busy,s.version]);if(reviewSignature!==reviewKey){const previousDelivery=root.querySelector<HTMLElement>('[data-reviewed-delivery]')?.dataset.reviewedDelivery;const draft=root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??'';root.querySelector<HTMLElement>('#assistant-delivery')!.innerHTML=deliveryView(s.review,s.busy);const field=root.querySelector<HTMLTextAreaElement>('#delivery-feedback');if(field&&previousDelivery===s.review?.latestDelivery?.id)field.value=draft;reviewSignature=reviewKey;}
+  const reviewKey=JSON.stringify([s.id,s.review,s.busy,s.version]);if(reviewSignature!==reviewKey){const previousDelivery=root.querySelector<HTMLElement>('[data-reviewed-delivery]')?.dataset.reviewedDelivery;const draft=root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??'';root.querySelector<HTMLElement>('#assistant-delivery')!.innerHTML=deliveryView(s.review,sessionBusy||Boolean(s.message_channel));const field=root.querySelector<HTMLTextAreaElement>('#delivery-feedback');if(field&&previousDelivery===s.review?.latestDelivery?.id)field.value=draft;reviewSignature=reviewKey;}
   renderTranscript(s);
   $('#assistant-context').textContent=s.summary||'暂无压缩摘要；原始记录持续保存。';
   $('#assistant-activity').innerHTML=s.events.filter(e=>['tool_started','tool_result'].includes(e.kind)).slice(-10).map(e=>html`<div class="assistant-tool-row ${e.kind==='tool_result'&&!toolResultSucceeded(e.body)?'failed':''}"><span>${e.kind==='tool_started'?'↗':toolResultSucceeded(e.body)?'✓':'!'}</span>${e.body.tool}</div>`).join('')||'<p>工具调用会显示在这里。</p>';
@@ -428,7 +433,10 @@ function npmError(e:unknown){npmPlan=null;$('#npm-plan').textContent=e instanceo
 $('#npm-diagnose').addEventListener('click',()=>{if(!current)return;const id=current.id,rev=generation;void api<any>('/api/assistant/sessions/'+id+'/project-diagnosis').then(d=>{if(current?.id!==id||rev!==generation)return;const summary=document.createElement('p');summary.textContent=({needs_approval:'需要批准准备与检查',needs_review:'等待核对',configuration_incomplete:'配置不完整',unsupported:'暂不支持',scan_incomplete:'扫描未完成'} as Record<string,string>)[d.status]??d.status;const pre=document.createElement('pre');pre.textContent=JSON.stringify({blocks:d.blocks,runtime:d.runtime,project:d.project,source:d.source?{files:d.source.files.length,bytes:d.source.bytes,hash:d.source.hash,complete:d.scanComplete}:null,dependencies:d.dependencies,git:d.git,artifacts:d.artifactCandidates?.map((a:any)=>({path:a.path,files:a.items,bytes:a.bytes}))},null,2);$('#npm-diagnosis').replaceChildren(summary,pre);}).catch(error);});
 $('#npm-proposal').addEventListener('submit',event=>{event.preventDefault();if(!current)return;const id=current.id,rev=generation,data=new FormData(event.currentTarget as HTMLFormElement);void api<any>('/api/assistant/sessions/'+id+'/npm-proposal',{network:data.has('network'),writablePaths:String(data.get('paths')).split(',').map(p=>p.trim())}).then(c=>{if(current?.id!==id||rev!==generation)return;npmPlan=c;$('#npm-plan').innerHTML=html`<p>在任务副本中 npm ci；关闭安装脚本。按序执行下列全部 pre/main/post 检查；不授予模型费用。项目脚本可访问本机，当前环境不是 OS 沙箱。</p><pre>${JSON.stringify(c,null,2)}</pre><button id="npm-approve" type="button" class="outline-button">批准此版本的准备与全部检查</button>`;}).catch(npmError);});
 root.addEventListener('click',event=>{if(!(event.target instanceof Element)||!event.target.closest('#npm-approve')||!current||!npmPlan||posting)return;const s=current,c=npmPlan;setPosting(true);void api<Session>('/api/assistant/sessions/'+s.id+'/npm-approval',{version:s.version,approved:true,contractVersion:c.version,network:c.npm.network,writablePaths:c.writablePaths}).then(next=>{applyCurrent(next);npmPlan=null;$('#npm-plan').textContent='已批准；发送修复目标后，使用现有 run_check 检查和交付审阅。';}).catch(npmError).finally(()=>setPosting(false));});
-$('#assistant-task-form').addEventListener('submit',event=>{event.preventDefault();if(!current||posting)return;const s=current,description=String(new FormData(event.currentTarget as HTMLFormElement).get('description')??'');setPosting(true);void api<Session>('/api/assistant/sessions/'+s.id+'/tasks',{version:s.version,description}).then(async next=>{applyCurrent(next);await sendMessage(next,description);await refresh();}).catch(error).finally(()=>setPosting(false));});
+$('#assistant-task-form').addEventListener('submit',event=>{event.preventDefault();if(!current||posting||current.message_channel)return;
+  const field=$<HTMLInputElement>('#assistant-task-form [name=description]'),description=field.value.trim();
+  if(!description){field.value='';field.reportValidity();return;}
+  setPosting(true);void sendMessage(current,'下一任务：'+description).then(()=>refresh()).catch(error).finally(()=>setPosting(false));});
 async function sendMessage(s:Session,content:string,format='plain',attachments:Awaited<ReturnType<typeof readAttachments>>=[]){
   const version=generation;if(s.project_id!==projectId)throw new Error('项目已切换，请重新发送');
   const mode=executionMode.value;
@@ -488,9 +496,24 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
   if(target.closest('[data-refresh-changes]')){changesKey='';void showChanges();return;}
   const undo=target.closest<HTMLButtonElement>('[data-undo-changes]');if(undo&&current&&!posting){const id=current.id;if(!window.confirm('把本会话文件工具改过的文件还原到本轮之前？改动后被再次修改的文件会跳过。'))return;undo.disabled=true;void api<{restored:string[];skipped:{path:string;reason:string}[]}>('/api/assistant/sessions/'+id+'/changes/undo',{confirm:true}).then(result=>{if(current?.id!==id)return;const box=$('#assistant-changes');box.innerHTML=html`<p>已还原 ${result.restored.length} 个文件。</p>`+(result.skipped.length?html`<p class="assistant-evidence-warning">跳过 ${result.skipped.length} 个：${result.skipped.map(item=>item.path+'（'+item.reason+'）').join('；')}</p>`:'')+html`<button type="button" class="text-action" data-refresh-changes>重新检查</button>`;void refresh();}).catch(error).finally(()=>{undo.disabled=false;});}
   const downgrade=target.closest('[data-downgrade-mode]');if(downgrade&&current&&!posting){const s=current;if(!window.confirm('把本项目的执行方式降为「逐次确认」？运行中的任务会按停止请求处理。'))return;setPosting(true);void api<Session['policy']>('/api/permissions',{projectId:s.project_id,subject:'apix',mode:'ask_approval',version:s.policy.version}).then(policy=>{s.policy={mode:policy.mode,version:policy.version};modeDirty=false;executionMode.value=policy.mode;showExecutionRisk();renderPolicySource(s);void refresh();}).catch(error).finally(()=>setPosting(false));}
-  const historical=target.closest<HTMLButtonElement>('[data-delivery-history]');if(historical&&current){const id=current.id,revision=generation;void api<any>('/api/assistant/sessions/'+id+'/deliveries/'+historical.dataset.deliveryHistory).then(d=>{if(current?.id!==id||generation!==revision)return;const viewer=root.querySelector<HTMLElement>('#delivery-history-view');if(viewer){viewer.innerHTML='<h4>冻结历史版本（只读回看）</h4>'+deliveryView({task:{id:d.taskId,description:d.description},latestDelivery:d},true);viewer.querySelectorAll('button[data-delivery-action],#delivery-continue,label').forEach(element=>element.remove());}}).catch(error);}
+  const historical=target.closest<HTMLButtonElement>('[data-delivery-history]');if(historical&&current){const id=current.id,revision=generation;void api<any>('/api/assistant/sessions/'+id+'/deliveries/'+historical.dataset.deliveryHistory).then(d=>{if(current?.id!==id||generation!==revision)return;const viewer=root.querySelector<HTMLElement>('#delivery-history-view');if(viewer){viewer.innerHTML='<h4>冻结历史版本（只读回看）</h4>'+deliveryView({task:{id:d.taskId,description:d.description},latestDelivery:d},true,true);}}).catch(error);}
   const decision=target.closest<HTMLButtonElement>('[data-delivery-action]');if(decision&&current&&!posting){const s=current;setPosting(true);void api<Session>('/api/assistant/sessions/'+s.id+'/delivery-review',{version:s.version,deliveryId:decision.dataset.deliveryId,deliveryVersion:Number(decision.dataset.deliveryVersion),action:decision.dataset.deliveryAction,requestId:crypto.randomUUID(),comment:root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??''}).then(applyCurrent).catch(error).finally(()=>setPosting(false));}
-  if(target.closest('#delivery-continue')&&current&&!posting){const selected=current;setPosting(true);void sendMessage(selected,'请按本任务已保存的修改意见继续，重新检查并提交新的交付版本；沿用现有权限和预算。').then(()=>refresh()).catch(error).finally(()=>setPosting(false));}
+  if(target.closest('#delivery-next-task')&&current&&!posting){
+    const field=$<HTMLInputElement>('#assistant-task-form [name=description]');
+    field.closest('details')!.open=true;
+    field.focus();
+  }
+  if(target.closest('#delivery-continue')&&current&&!posting){
+    const field=$<HTMLTextAreaElement>('#delivery-feedback'),comment=field.value.trim();
+    const saved=current.review?.latestDelivery?.status==='changes_requested';
+    if(!comment&&!saved){
+      field.placeholder='写下希望修改的内容，再点「继续修改」';
+      field.focus();
+      return;
+    }
+    const content=comment?'请继续修改当前任务：'+comment:'请按本任务已保存的修改意见继续，重新检查并提交新的交付版本；沿用现有权限和预算。';
+    setPosting(true);void sendMessage(current,content).then(()=>refresh()).catch(error).finally(()=>setPosting(false));
+  }
   const file=target.closest<HTMLButtonElement>('[data-delivery-file]');if(file&&current){const id=current.id,revision=generation,deliveryId=file.dataset.deliveryId!;file.disabled=true;void api<{text:string|null;detail:string;nextOffset:number|null}>('/api/assistant/sessions/'+id+'/deliveries/'+deliveryId+'/files?version='+file.dataset.deliveryVersion+'&path='+encodeURIComponent(file.dataset.deliveryFile!)+'&side='+file.dataset.side+'&offset='+(file.dataset.offset??0)).then(page=>{if(generation!==revision||current?.id!==id||!root.querySelector('[data-reviewed-delivery="'+deliveryId+'"]'))return;const pre=document.createElement('pre');pre.textContent=page.text??'仅有冻结元数据：'+page.detail;file.after(pre);if(page.nextOffset!==null){const next=file.cloneNode(true) as HTMLButtonElement;next.disabled=false;next.dataset.offset=String(page.nextOffset);next.textContent='继续读取冻结内容';pre.after(next);}}).catch(error).finally(()=>file.disabled=false);}
   if(target.closest('[data-choose-conversation-model]')&&!posting){setPosting(true);void newSession().catch(error).finally(()=>setPosting(false));}
   if(target.closest('#assistant-open-request'))openRequest();
