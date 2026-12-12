@@ -4,6 +4,8 @@ type Task = {id:string;project_id:string;plan_id:string|null;conversation_id:str
 type Employee = {id:string;name:string;runtime:string;enabled:number};
 type Project = {id:string;name:string};
 type Goal = {id:string;title:string;plan_id:string|null;derivedStatus:string;status:string;discussionIssue?:'model_blocked'|null};
+type RecentSession = {id:string;title:string;status:string};
+const sessionLabels:Record<string,string>={idle:'等待消息',running:'正在执行',waiting_user:'等待你的决定',waiting_agents:'等待 Agent 结果',completed:'本轮完成',attention:'需要检查',stopped:'已停止'};
 type AssistantAction = {id:string;title:string} & (
   {action:'approve'|'answer'|'inspect'|'review'|'model_config';interactionId?:never;employee?:never}
   |{action:'worker_approve'|'worker_answer';interactionId:string;employee:string}
@@ -24,11 +26,14 @@ const lanes=[
 ];
 let snapshot:Snapshot={projects:[],tasks:[],employees:[],departments:[],runs:[]};let projectId='';let goals:Goal[]=[];let goalsProjectId='';let loadVersion=0;
 let assistantActions:AssistantAction[]=[];
+let recentSessions:RecentSession[]=[];
+let recentError=false;
 let actionsLoaded=false,actionErrors:string[]=[];
 root.innerHTML=html`<div class="overview-header"><div><div class="eyebrow">APIX · COMMAND CENTER</div><h1>管理总览</h1><p>查看目标、 Agent 与任务的真实进展，再决定下一步。</p></div><div class="overview-header-actions"><label>当前项目<select id="overview-project" aria-label="总览项目"></select></label><button id="overview-gateway" class="outline-button" aria-haspopup="dialog" disabled>主动提醒</button><button class="primary-button" data-overview-nav="assistant">提出新任务</button></div></div>
 <div id="overview-empty" class="surface-card overview-empty" hidden><h2>先添加项目</h2><p>ApiX 将在这里汇总该项目的目标、任务和 Agent 状态。</p><button class="outline-button" data-overview-nav="projects">添加项目</button></div>
 <div id="overview-content"><section class="overview-metrics" aria-label="项目概况"><article class="surface-card"><span>目标</span><strong id="overview-goal-count">0</strong><small>当前项目</small></article><article class="surface-card"><span>正在执行</span><strong id="overview-active-count">0</strong><small>真实运行任务</small></article><article class="surface-card"><span>等待你处理</span><strong id="overview-action-count">0</strong><small>澄清、确认、审批与验收</small></article><article class="surface-card"><span>参与 Agent </span><strong id="overview-employee-count">0</strong><small>当前项目计划</small></article></section>
 <div class="overview-grid"><section class="surface-card overview-attention"><div class="overview-section-head"><div><h2>ApiX 等待你的决定</h2><p>显示需要继续澄清、确认、审批、验收或处理阻塞的事项。</p></div><span id="overview-attention-count" class="coord-pill">0 项</span></div><div id="overview-action-list"></div></section><section class="surface-card overview-team"><div class="overview-section-head"><div><h2> Agent 动态</h2><p>基于任务和 Run 状态；点击 Agent 查看履历。</p></div><button class="text-action" data-overview-nav="missions">查看运行记录</button></div><div id="overview-team-list"></div></section></div>
+<section class="surface-card overview-board-section"><div class="overview-section-head"><h2>继续上次工作</h2></div><div id="overview-recent"></div></section>
 <section class="surface-card overview-board-section"><div class="overview-section-head"><div><h2>任务流转</h2><p>查看 Agent 会话与协作计划中的任务，按实际运行与验收状态更新。</p></div><span id="overview-board-count" class="coord-pill">0 个任务</span></div><div class="overview-filters"><label>查找任务<input id="overview-search" type="search" placeholder="按任务内容筛选"></label><label> Agent <select id="overview-employee-filter"><option value="">全部 Agent </option></select></label></div><div id="overview-board" class="overview-board"></div></section>
 <p id="overview-updated" class="overview-updated" aria-live="polite"></p></div>`;
 mountGateway(root,()=>projectId);
@@ -44,6 +49,11 @@ function render(){
   projectSelect.value=projectId;projectSelect.disabled=!snapshot.projects.length;
   if(!selected)return;
   const tasks=projectTasks();
+  const recentRows=recentSessions.map(session=>{
+    const review=assistantActions.some(action=>action.id===session.id&&action.action==='review');
+    return html`<button type="button" class="overview-action" data-overview-assistant="${session.id}" data-overview-action="${review?'review':''}"><span aria-hidden="true">↗</span><span><strong>${session.title}</strong><small>${review?'代码交付等待审阅':sessionLabels[session.status]??session.status}</small></span><span>${review?'查看交付':'打开对话'}</span></button>`;
+  }).join('');
+  setMarkup('#overview-recent',recentRows||html`<p>${recentError?'最近对话读取失败':actionsLoaded?'当前项目还没有对话':'正在读取最近对话…'}</p>`);
   const active=tasks.filter(task=>['running','stopping'].includes(task.status));
   const employeeIds=new Set(tasks.map(task=>task.employee_id));
   const goalActions=actionErrors.includes('协作待办')?[]:goals.filter(goal=>goalActionLabels[goal.discussionIssue??goal.derivedStatus]);
@@ -79,15 +89,18 @@ async function readList<T>(url:string):Promise<T[]>{
   return response.json();
 }
 async function update(){const selected=projectId;const version=++loadVersion;
-  if(selected!==goalsProjectId){goals=[];assistantActions=[];actionsLoaded=false;actionErrors=[];goalsProjectId=selected;}
+  if(selected!==goalsProjectId){goals=[];assistantActions=[];recentSessions=[];recentError=false;actionsLoaded=false;actionErrors=[];goalsProjectId=selected;}
   render();
   if(!selected)return;
   const query=`projectId=${encodeURIComponent(selected)}`;
-  const [coordination,assistant]=await Promise.allSettled([
+  const [coordination,assistant,recent]=await Promise.allSettled([
     readList<Goal>(`/api/coordination/sessions?${query}&summary=1`),
     readList<AssistantAction>(`/api/assistant/sessions?${query}&view=attention`),
+    readList<RecentSession>(`/api/assistant/sessions?${query}`),
   ]);
   if(version!==loadVersion||selected!==projectId)return;
+  recentError=recent.status==='rejected';
+  recentSessions=recent.status==='fulfilled'?recent.value.slice(0,3):[];
   actionErrors=[];
   if(coordination.status==='fulfilled')goals=coordination.value;
   else actionErrors.push('协作待办');
