@@ -3,13 +3,13 @@
  *
  * 所属层级：基础设施层
  * 核心功能：
- *   - 集中管理 140+ 条 API 路由声明，server.mjs 只保留执行管线
+ *   - 集中管理 140+ 条 API 路由声明，http-handler.mjs 只保留执行管线
  *   - 每条路由声明包含：HTTP 方法、URL 正则模式、请求体限额、处理函数、可选标志
  *   - 请求体限额分三档：对话消息 256KB、配置类 64KB、其余默认 30000 字符
  *   - 支持 legacy 标志：未设 APIX_LEGACY_API=1 时旧接口返回 409
  *   - 支持 raw 标志：处理器自行写响应（用于 SSE、ETag 等流式场景）
  * 依赖关系：
- *   - 被 [→ 见 server.mjs] 的路由匹配管线消费
+ *   - 被 [→ 见 http-handler.mjs] 的路由匹配管线消费
  *   - 导入 [→ 见 control-plane.mjs] 的大量业务处理函数
  *   - 导入 [→ 见 src/infrastructure/change-bus.mjs] 用于 SSE 事件订阅
  *   - 导入 [→ 见 src/projects/project-folders.mjs] 用于目录浏览
@@ -122,7 +122,7 @@ const post=(pattern,handler,limit=defaultLimit,extra={})=>({method:'POST',patter
  * 每条路由为一行紧凑声明，格式：方法(正则, 处理器, [限额], [额外选项])
  * 处理器收到的 ctx 对象：{ req, res, m(正则捕获组), query, body(POST 已解析), send }
  *
- * server.mjs 负责执行管线：匹配路由 → 解析参数 → 检查限额 → 调用处理器 → 序列化响应
+ * http-handler.mjs 负责执行管线：匹配路由 → 解析参数 → 检查限额 → 调用处理器 → 序列化响应
  */
 export const apiRoutes=[
   get(/^\/api\/gateway\/status$/,()=>assistantGateway.status()),
@@ -180,7 +180,7 @@ export const apiRoutes=[
   post(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,body})=>personalMemory.save(m[1],body,m[2],body.botId),configLimit),
   post(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)\/delete$/,({m,body})=>personalMemory.remove(m[1],m[2],body,body.botId),configLimit),
   // ===== 总览与事件流 =====
-  // raw:true 表示处理器自行写响应头和数据流（SSE/ETag），server.mjs 不再自动序列化
+  // raw:true 表示处理器自行写响应头和数据流（SSE/ETag），http-handler.mjs 不再自动序列化
   //
   // 全局快照：支持 ETag 条件请求，未修改时返回 304 节省带宽
   get(/^\/api\/snapshot$/,({req,res})=>{const value=snapshot(req.headers['if-none-match']);if(value.notModified){res.writeHead(304,{'ETag':value.etag,'Cache-Control':'no-cache'});res.end();}else{res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-cache','ETag':value.etag});res.end(JSON.stringify(value.data));}},{raw:true}),
@@ -427,7 +427,7 @@ export const apiRoutes=[
   post(/^\/api\/projects\/([^/]+)\/acp-session-tasks$/,async({m,body})=>createAcpSessionTask({...body,projectId:m[1]}),configLimit),
 
   // ===== 旧接口（legacy:true）=====
-  // 未设 APIX_LEGACY_API=1 时，server.mjs 对这些路由返回 409 Conflict，引导用户迁移到协调会话 API
+  // 未设 APIX_LEGACY_API=1 时，http-handler.mjs 对这些路由返回 409 Conflict，引导用户迁移到协调会话 API
   // 任务管理旧接口
   post(/^\/api\/tasks$/,({body})=>createTaskFromRequest(body),defaultLimit,{legacy:true}),
   post(/^\/api\/tasks\/([^/]+)\/resume$/,({m,body})=>resumeTask(m[1],body),defaultLimit,{legacy:true}),

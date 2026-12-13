@@ -13,8 +13,8 @@
 | `messaging/` | 信箱及员工消息通道；`mailbox.mjs` |
 | `projects/` | 项目身份、基线、工作区交接、交付检查 Worker 与就绪诊断；`project-folders.mjs` |
 | `validation/` | Node/npm 项目诊断及托管副本验证；`node-project.ts`、`npm-validation.ts` |
-| `infrastructure/` | 本机环境加载与 HTTP 静态文件映射 |
+| `infrastructure/` | 本机环境、HTTP 请求分发、身份校验与静态资源 |
 
-HTTP 路由和依赖装配仍在根 `server.mjs`、`control-plane.mjs`。使用直接相对导入，不增加聚合导出或兼容空壳；类型和模块契约随所属领域放置，跨领域引用保持显式。
+`server.mjs` 装配 HTTP 依赖并管理进程生命周期，`control-plane.mjs` 装配业务依赖。`infrastructure/http-handler.mjs` 的 `createHttpHandler` 接收路由表、所有者访问、Agent 和项目工具依赖，导入时不启动控制面。新增普通接口登记在 `api-routes.mjs`，专用路由和静态文件各自维护。使用直接相对导入，不增加聚合导出或兼容空壳；类型和模块契约随所属领域放置，跨领域引用保持显式。
 
 TS 由根 `tsconfig.json` 编译到 `dist/src/<领域>/`；mjs 和平台支持文件直接从 src 执行。不要编辑生成物。Windows `.ps1`/`.cs` 与执行模块同目录，交付检查 Worker 与项目模块同目录。模块索引见 [代码索引](../docs/参考/代码索引.md)。
