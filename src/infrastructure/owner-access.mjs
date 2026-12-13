@@ -49,21 +49,27 @@ export function readOwnerToken(directory) {
  * createOwnerAccess - 创建所有者认证控制器
  * @param {number} port - HTTP 服务端口号，用于生成唯一的 Cookie 名
  * @param {string} directory - 数据目录路径，默认 ~/.apix-agent-os
- * @returns {{authorized: Function, cookie: Function, equals: Function}}
- *   - authorized(request): 验证请求是否携带有效令牌
+ * @returns {{authorized: Function, cookie: Function, equals: Function, required: boolean}}
+ *   - authorized(request): 请求是否可访问所有者接口
  *   - cookie(): 生成 Set-Cookie 响应头值
  *   - equals(value): 安全比较令牌值（timingSafeEqual）
+ *   - required: 当前是否要求令牌
  *
- * 认证策略：
+ * 默认信任本机访问：服务只监听 127.0.0.1，Host 与 Origin 校验仍在入口把关，
+ * 浏览器打开即进入工作台，不再要求输入本机验证码。
+ * 设置 APIX_OWNER_TOKEN_REQUIRED=1 恢复令牌校验，用于自动化、远程调试或多人共用机器。
+ *
+ * 令牌校验策略（required 为真时）：
  *   - 如果请求携带 Authorization 头 → 必须用 Bearer 方式，不再尝试 Cookie（防降级攻击）
  *   - 否则从 Cookie 头中提取 apix_owner_<port> 的值进行比较
  */
 export function createOwnerAccess(port, directory=process.env.APIX_DATA_DIR??join(homedir(),'.apix-agent-os')) {
+  const required=process.env.APIX_OWNER_TOKEN_REQUIRED==='1';
   const token=readOwnerToken(directory);
   const cookieName='apix_owner_'+port;
   /** 使用 timingSafeEqual 进行常数时间比较，防止时序攻击泄漏令牌信息 */
   const equals=value=>typeof value==='string'&&Buffer.byteLength(value)===Buffer.byteLength(token)&&timingSafeEqual(Buffer.from(value),Buffer.from(token));
-  const authorized=request=>{
+  const authorized=!required?()=>true:request=>{
     // 安全策略：显式传入 Bearer 头就必须走 Bearer 验证，绝不降级到 Cookie
     if(request.headers.authorization)return request.headers.authorization.startsWith('Bearer ')&&equals(request.headers.authorization.slice(7));
     // 无 Authorization 头时，从 Cookie 中提取令牌并验证
@@ -72,7 +78,7 @@ export function createOwnerAccess(port, directory=process.env.APIX_DATA_DIR??joi
   };
   /** 生成 Set-Cookie 头：HttpOnly 防 XSS、SameSite=Strict 防 CSRF、Path=/ 全站有效 */
   const cookie=()=>`${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/`;
-  return {authorized,cookie,equals};
+  return {authorized,cookie,equals,required};
 }
 
 /**
