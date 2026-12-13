@@ -40,10 +40,10 @@ test('模块源码中不得内联 CREATE TABLE（kb_fts 除外）', () => {
     const relativePath = path.replace(root, '').replaceAll('\\', '/');
     // 这两处是设计上的例外：
     //   schema.ts   —— 集中存放模块 DDL 的注册表本身
-    //   control-plane.mjs —— 版本化迁移块（迁移 1..14），有 schema_migrations 管版本，
+    //   database.mjs —— 版本化迁移块，有 schema_migrations 管版本，
     //                        与模块表是两套机制，不属于本守卫的约束范围
     if (relativePath === '/src/infrastructure/schema.ts') continue;
-    if (relativePath === '/control-plane.mjs') continue;
+    if (relativePath === '/src/infrastructure/database.mjs') continue;
     const source = readFileSync(path, 'utf8');
     for (const match of source.matchAll(/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_]*)/g)) {
       // kb_fts 是 FTS5 能力探测，按设计保留在模块内
