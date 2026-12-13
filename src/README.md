@@ -15,6 +15,8 @@
 | `validation/` | Node/npm 项目诊断及托管副本验证；`node-project.ts`、`npm-validation.ts` |
 | `infrastructure/` | 本机环境、HTTP 请求分发、身份校验与静态资源 |
 
-`server.mjs` 装配 HTTP 依赖并管理进程生命周期，`control-plane.mjs` 装配业务依赖。`infrastructure/http-handler.mjs` 的 `createHttpHandler` 接收路由表、所有者访问、Agent 和项目工具依赖，导入时不启动控制面。新增普通接口登记在 `api-routes.mjs`，专用路由和静态文件各自维护。使用直接相对导入，不增加聚合导出或兼容空壳；类型和模块契约随所属领域放置，跨领域引用保持显式。
+`server.mjs` 装配 HTTP 依赖并管理进程生命周期，`control-plane.mjs` 装配业务依赖。`infrastructure/http-handler.mjs` 的 `createHttpHandler` 接收路由表、所有者访问、Agent 和项目工具依赖，导入时不启动控制面。新增普通接口登记在对应的 `infrastructure/routes-*.mjs`。`route-definition.mjs` 定义请求体限额与声明方式，`api-routes.mjs` 按匹配顺序装配各组。专用路由和静态文件各自维护。
+
+`coordination/plan-store.mjs` 管理 Director 计划、工作流模板和协作计划的事务。`assistant/assistant-loop.ts` 驱动会话，普通调用和审批后继续执行都经过 `assistant/tool-execution.ts` 的预算、权限与审计检查。使用直接相对导入，不增加聚合导出或兼容空壳；类型和模块契约随所属领域放置，跨领域引用保持显式。
 
 TS 由根 `tsconfig.json` 编译到 `dist/src/<领域>/`；mjs 和平台支持文件直接从 src 执行。不要编辑生成物。Windows `.ps1`/`.cs` 与执行模块同目录，交付检查 Worker 与项目模块同目录。模块索引见 [代码索引](../docs/参考/代码索引.md)。
