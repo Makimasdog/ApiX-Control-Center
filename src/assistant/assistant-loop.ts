@@ -19,23 +19,23 @@
  *   - 调用 [→ 见 src/assistant/assistant-result.ts] 判定执行结果
  */
 import {projectIo} from '../projects/project-io.js';
-import {createToolGovernance,ToolError,errorInfo,redact} from './tool-governance.js';
+import {createToolGovernance,ToolError,redact} from './tool-governance.js';
 import {createToolProgress} from './tool-progress.js';
 import {createKnowledgeBase} from './knowledge-base.js';
-import {setTimeout as delay} from 'node:timers/promises';
+import {createToolExecution} from './tool-execution.js';
 import {classifyFault,FaultError,PreflightError} from '../recovery/fault-policy.js';
 import {createEffectJournal} from './assistant-effects.js';
 import {randomUUID,createHash} from 'node:crypto';
 import {type Store,object,text,parseJsonObject,type Policy} from '../coordination/contracts.js';
 import type {createRuntimeInteractions} from '../agents/runtime-interactions.js';
 import {createToolRegistry,builtinTools,type ToolDefinition} from './tool-registry.js';
-import {createContextOutputs,compactPrefix,estimateTokens,contextWindow,contextBreakdown,trimHistory} from './assistant-context.js';
+import {createContextOutputs,compactPrefix,estimateTokens,contextWindow,contextTarget,promptBudget,trimHistory} from './assistant-context.js';
 import {createProjectMemory,sensitiveMemory,type ProjectMemory} from './project-memory.js';
 import {historyColumns} from './chat-history.js';
 import {verificationContract,contractCurrent,verificationFingerprint,isVerificationInputError,type VerificationContract} from './assistant-verification.js';
 import {CommandSafetyError} from './assistant-commands.js';
 import {commandCapabilities} from '../execution/command-capabilities.js';
-import {hostResultSummary,hostResultSucceeded} from './assistant-result.js';
+import {hostResultSummary} from './assistant-result.js';
 import {diagnoseNodeProject} from '../validation/node-project.js';
 import {createAssistantDelivery} from './assistant-delivery.js';
 import {createTokenUsage} from './token-usage.js';
@@ -134,20 +134,6 @@ export function createAssistantLoop(deps:Dependencies){
   /** controllers — 每个会话的 AbortController，用于中断正在进行的 LLM 推理或工具执行 */
   const controllers=new Map<string,AbortController>();
   const unsavedSafety=new Map<string,string>();
-  // 缓存安全前提：assistant_events.id 单调递增且事件不会被删除（归档/删除只改 assistant_sessions 行），
-  // 因此已有结果不会在 upto 之后被改写，只需扫描新增区间。
-  const changedFilesBySession=new Map<string,{upto:number;files:Record<string,string>}>();
-  /** 增量计算本会话的工具改动文件，只扫描 watermark 之后的新事件；返回浅拷贝避免调用方改到缓存。 */
-  function changedFilesOf(id:string){
-    const cached=changedFilesBySession.get(id)??{upto:0,files:{}};
-    const watermark=row<{id:number}>('SELECT MAX(id) AS id FROM assistant_events WHERE session_id=?',id)?.id??0;
-    if(watermark<=cached.upto)return {...cached.files};
-    const files={...cached.files};
-    for(const saved of rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND id>? AND id<=? AND kind='tool_result' AND json_extract(body,'$.result.afterSha256') IS NOT NULL ORDER BY id",id,cached.upto,watermark)){const r=JSON.parse(saved.body);if(r.ok!==false&&!r.reused&&r.result.path&&r.result.beforeSha256!==r.result.afterSha256)files[r.result.path]=r.result.afterSha256;}
-    changedFilesBySession.delete(id);changedFilesBySession.set(id,{upto:watermark,files});
-    const oldest=changedFilesBySession.keys().next().value;if(changedFilesBySession.size>64&&oldest!==undefined)changedFilesBySession.delete(oldest);
-    return {...files};
-  }
   ensureModuleSchema(db, "assistant-assistant-loop");
   const memory=deps.memory??createProjectMemory(deps), media=createMessageMedia(deps);
   ensureModuleSchema(db, "assistant-assistant-loop-2");
@@ -380,39 +366,10 @@ export function createAssistantLoop(deps:Dependencies){
     try{event(id,'system','tool_loop_stopped',{content:'达到本轮总执行时间预算，已请求中断；有副作用的未确认结果仍需检查',reason:'TOOL_TIME_BUDGET_EXCEEDED'});
     db.prepare('UPDATE assistant_sessions SET pending=NULL WHERE id=?').run(id);update(id,'attention');}catch(error){recordSafety(id,error,'time_budget');}finally{controllers.get(id)?.abort();}
   },remaining);}
-  /**
-   * execute - 执行单个工具调用，包含权限检查、审批流程、重试和结果记录
-   * @param id - 会话 ID
-   * @param tool - 工具名称
-   * @param args - 工具参数
-   * @param approved - 是否已经用户批准
-   * @param preparing - 是否处于澄清准备阶段（仅允许只读工具）
-   * @returns true=继续循环，false=停止循环
-   */
-  async function execute(id:string,tool:string,args:Record<string,unknown>,approved=false){
-    const s=get(id),access=governance.get(s.project_id);
-    const changedFiles=changedFilesOf(id);
-    const scopeVersion=JSON.stringify([access.version,deps.policy(s.project_id).version,Object.entries(changedFiles).sort()]);
-    const signature=progress.signature(tool,args,scopeVersion);
-    const before=row<{id:number}>('SELECT MAX(id) AS id FROM assistant_events WHERE session_id=?',id)?.id??0;const deadline=timeBudget(id);
-    try{
-      const permit=progress.check(id,s.project_id,tool,args,scopeVersion);
-      if(permit.delay)await delay(permit.delay,undefined,{signal:controllers.get(id)?.signal});
-      if(get(id).status!=='running')return false;
-      knowledge?.assertSession(id,s.project_id);
-      const definition=registry(s).get(tool);if(!definition)throw new ToolError('TOOL_NOT_FOUND','工具未注册');
-      registry(s).validate(tool,args);governance.check(s.project_id,'apix',definition,args);governance.audit(s.project_id,'apix',tool,args,'authorized');
-      const continued=await executeInner(id,tool,args,approved);
-      const saved=row<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='tool_result' AND id>? ORDER BY id DESC LIMIT 1",id,before);
-      if(saved){const body=JSON.parse(saved.body),code=body.ok===false||!hostResultSucceeded(body.result)?body.fault?.code??body.fault?.category??'EXECUTION_FAILED':undefined;progress.observe(id,signature,body,code);governance.audit(s.project_id,'apix',tool,args,code?'failed':'completed',code);}
-      else governance.audit(s.project_id,'apix',tool,args,'waiting_approval');
-      return continued;
-    }catch(error){
-      if(!(error instanceof ToolError)){governance.audit(s.project_id,'apix',tool,args,'execution_interrupted','EXECUTION_FAILED');throw error;}
-      const info=errorInfo(error);event(id,'tool','tool_result',{tool,ok:false,error:error.message,fault:info});progress.observe(id,signature,info,error.code,['TOOL_PATH_BLOCKED','TOOL_LOOP_STOPPED','TOOL_BUDGET_EXCEEDED'].includes(error.code));governance.audit(s.project_id,'apix',tool,args,'rejected',error.code);
-      if(['TOOL_LOOP_STOPPED','TOOL_BUDGET_EXCEEDED','KNOWLEDGE_SCOPE_CHANGED'].includes(error.code)){event(id,'system',error.code==='KNOWLEDGE_SCOPE_CHANGED'?'knowledge_scope_changed':'tool_loop_stopped',{content:error.message,reason:error.code});db.prepare('UPDATE assistant_sessions SET pending=NULL WHERE id=?').run(id);update(id,'attention');return false;}return true;
-    }finally{clearTimeout(deadline);}
-  }
+  const execute = createToolExecution<AssistantSession>({
+    store: deps, governance, progress, knowledge, get, registry, timeBudget,
+    signal: id => controllers.get(id)?.signal, event, update, dispatch: executeInner,
+  });
   /**
    * executeInner - 工具执行的内层实现，处理具体工具的分发逻辑
    * @param id - 会话 ID
@@ -491,7 +448,8 @@ export function createAssistantLoop(deps:Dependencies){
     }catch(error){if((error as {code?:string})?.code==='COMMAND_LIFECYCLE_UNKNOWN')throw error;const fault=classifyFault(error,{kind:'tool',sideEffects:!readonly||tool.startsWith('mcp_')});event(id,'tool','tool_result',{tool,ok:false,error:safeError(error),operationId:receipt?.id,fault});if(fault.strategy==='review'&&receipt){recordSafety(id,error,receipt.id);return false;}if(receipt&&error instanceof PreflightError)effects.rejectPreflight(receipt.id);if(fault.strategy==='stop'){update(id,'attention');return false;}if(tool.startsWith('mcp_')){event(id,'system','process_unknown',{error:'MCP 外部副作用需检查，不自动重放'});throw error;}if(safeError(error).includes('停止情况未知')||deps.policy(s.project_id).version!==policy.version)throw error;return get(id).status==='running';}finally{clearInterval(guard);}
   }
   async function assemble(s:AssistantSession,fold=true,record=false){
-    const window=contextWindow(deps.contextTokens?.(s.id)??32768),target=Math.min(Math.floor(window*memory.settings(s.project_id).threshold),stable(s.id)?Math.floor(512*1024/3)-256:Number.MAX_SAFE_INTEGER);
+    const window = contextWindow(deps.contextTokens?.(s.id) ?? 32768);
+    const target = contextTarget(window, memory.settings(s.project_id).threshold, stable(s.id));
     const history=stable(s.id)?projection.events(s):rows<Event>('SELECT id,role,kind,body FROM assistant_events WHERE session_id=? AND id>? ORDER BY id LIMIT 201',s.id,s.compacted_through);
       const initial=row<{id:number;body:string}>("SELECT id,body FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id LIMIT 1",s.id);
       const latest=row<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",s.id);
@@ -503,8 +461,7 @@ export function createAssistantLoop(deps:Dependencies){
     const projectionInput=stable(s.id)?{session:s,instruction,catalog:stableCatalog(s),discoveries:discoveredCatalog(s),mode:saving(s.id)?'saving':'standard',routeRevision:deps.promptRouteRevision?.(s.id)??null,value,history}:null;
     assertSession(s);knowledge?.assertSession(s.id,s.project_id);
     const rendered=projectionInput?projection.prepare(projectionInput):null;
-    const budget=contextBreakdown(instruction,catalog(s).tools,value);
-    if(rendered){budget.usedTokens=estimateTokens(rendered.prompt)+256;budget.categories={stableCore:estimateTokens(rendered.coreText),currentState:estimateTokens(rendered.prompt)-estimateTokens(rendered.coreText),other:256};}
+    const budget = promptBudget(instruction, catalog(s).tools, value, rendered);
     return {value,history,memories,overhead,window,target,budget,projectionInput,rendered};
   }
   async function contextInfo(id:string){const s=get(id);try{const {budget,value}=(await assemble(s));return {...budget,remainingTokens:Math.max(0,budget.windowTokens-budget.usedTokens),usage:usage.report(s.project_id,s.id,deliveries.current(s.id)?.id??null),compaction:compaction.status(s),optimization:{mode:saving(id)?'saving':'standard',...catalog(s),...projection.settings(id),tools:undefined},instructions:(value.context as any)?.instructions?.map?.(({content,...meta}:any)=>meta)??[],compressions:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='compacted' ORDER BY id DESC LIMIT 20",id).map(e=>JSON.parse(e.body))};}catch(e){return {error:safeError(e)};}}

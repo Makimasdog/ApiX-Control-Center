@@ -7,7 +7,8 @@ import {readAttachments} from './assistant-media.js';
 import {html} from './html.js';
 import {deliveryView} from './delivery-view.js';
 import {conversationModelPicker} from './conversation-model.js';
-import {assistantTimeline,approvalLabel,toolResultSucceeded} from './assistant-view.js';
+import {mountTranscript} from './assistant-transcript.js';
+import {approvalLabel,toolResultSucceeded} from './assistant-view.js';
 import {mountCollaborationScene,type CollaborationActivity,type CollaborationSpeech} from './collaboration-scene.js';
 import {mountProjectFiles} from './project-files.js';
 import {closeDialog,errorState,installDialogMotion,retryButton,skeletonList,toast,usageBar} from './ui.js';
@@ -57,7 +58,7 @@ filesToggle.addEventListener('click',()=>{
   filesController.setOpen(next,true);
 });
 const updateModel=conversationModelPicker(root.querySelector<HTMLElement>('#assistant-model')!, true);
-let projectId='',current:Session|null=null,threadId='',active=false,loading=false,generation=0,lastRender='',lastRequest='',lastChildAttention='',posting=false;
+let projectId='',current:Session|null=null,threadId='',active=false,loading=false,generation=0,lastRequest='',lastChildAttention='',posting=false;
 let olderEvents:Session['events']=[],olderCursor:number|null|undefined,notesSignature='';
 let collaborationSpeech:CollaborationSpeech[]=[];
 let modeProject='',modeDirty=false,contextGeneration=0;
@@ -227,39 +228,9 @@ function showWorkerInteractions(s:Session){
   }
   box.hidden=!items.length;
 }
-const renderedEventIds=new Set<number>();let renderedSession='';
-function renderTranscript(s:Session){
-  const events=[...new Map([...olderEvents,...s.events].map(event=>[event.id,event])).values()].sort((first,second)=>first.id-second.id);
-  const cursor=olderCursor===undefined?s.previousEventId:olderCursor;
-  // 收口块只在会话已静止时出现，所以静止与否要进入渲染签名，否则停止后不会重绘。
-  const settled=!Boolean(s.busy||['running','waiting_agents','waiting_user'].includes(s.status));
-  const blocked=['attention','stopped'].includes(s.status);
-  const signature=JSON.stringify([events,collaborationSpeech,cursor,settled,blocked]);
-  const box=$('#assistant-transcript'),selection=window.getSelection();
-  if(signature===lastRender||selection&&!selection.isCollapsed&&box.contains(selection.anchorNode))return;
-  const nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<100;
-  const openRecords=new Set(renderedSession===s.id?[...box.querySelectorAll<HTMLDetailsElement>('details[data-execution-record][open]')].map(node=>node.dataset.executionRecord):[]);
-  if(renderedSession!==s.id){renderedSession=s.id;renderedEventIds.clear();}
-  box.innerHTML=(cursor?'<button class="text-action" id="assistant-load-older">加载更早记录</button>':'')+assistantTimeline(events,collaborationSpeech,s.id,{settled,blocked});
-  for(const node of box.querySelectorAll<HTMLDetailsElement>('details[data-execution-record]'))node.open=openRecords.has(node.dataset.executionRecord);
-  // 只给本轮新到达的消息加入场动画；整段 innerHTML 每次刷新都是新节点，因此必须按事件 id 判定。
-  for(const node of box.querySelectorAll<HTMLElement>('[data-event-id]')){
-    const id=Number(node.dataset.eventId);
-    if(!renderedEventIds.has(id))node.classList.add('is-new');
-    renderedEventIds.add(id);
-  }
-  lastRender=signature;
-  const msgCount=events.filter(event=>event.kind==='message'||event.role==='user').length;
-  const msgBadge=$('#assistant-msg-count');
-  msgBadge.hidden=msgCount===0;
-  msgBadge.textContent=msgCount?`${msgCount} 条消息`:'';
-  const minimap=$('#assistant-minimap');
-  const jumps=[...box.querySelectorAll<HTMLElement>('.assistant-message.from-user, .assistant-turn')];
-  if(jumps.length>=2){
-    minimap.hidden=false;
-    minimap.innerHTML=jumps.map((node,idx)=>html`<button type="button" class="minimap-tick ${node.classList.contains('from-user')?'is-user':'is-agent'}" data-minimap-jump="${idx}" aria-label="跳到第 ${idx+1} 条消息" title="第 ${idx+1} 条"></button>`).join('');
-  }else{minimap.hidden=true;minimap.replaceChildren();}
-  if(nearBottom)box.scrollTop=box.scrollHeight;
+const transcript = mountTranscript(root);
+function renderTranscript(s: Session) {
+  transcript.render(s, olderEvents, olderCursor, collaborationSpeech);
 }
 const thinkingPhases:Record<string,string>={running:'正在思考并调用工具',waiting_agents:'等待子流程结果',waiting_user:'需要你的决定'};
 let thinkingSince=0;
@@ -523,10 +494,10 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
   const log=target.closest<HTMLButtonElement>('[data-command-log]');if(log&&current){const session=current.id,version=generation,operation=log.dataset.commandLog!,channel=log.dataset.logChannel??'stdout',mode=log.dataset.logMode??'head',offset=log.dataset.logOffset??'0';log.disabled=true;void api<{text:string;nextOffset:number|null;complete:boolean;status:string;reason?:string}>('/api/assistant/sessions/'+session+'/logs/'+encodeURIComponent(operation)+'?channel='+channel+'&mode='+mode+'&offset='+offset).then(page=>{if(generation!==version||current?.id!==session)return;const viewer=document.createElement('section'),label=document.createElement('p'),pre=document.createElement('pre');viewer.className='assistant-log-page';label.textContent=page.status==='recording'?'日志正在采集':page.complete?'已保存日志片段':'日志不完整 / 已过期：'+(page.reason??page.status);pre.textContent=page.text;viewer.append(label,pre);if(page.nextOffset!==null){const next=document.createElement('button');next.type='button';next.className='text-action';next.textContent='继续读取下一页';next.dataset.commandLog=operation;next.dataset.logChannel=channel;next.dataset.logMode=mode;next.dataset.logOffset=String(page.nextOffset);viewer.append(next);}log.after(viewer);}).catch(error).finally(()=>log.disabled=false);}
   const output=target.closest<HTMLButtonElement>('[data-output-reference]');if(output&&current){const id=current.id,offset=output.dataset.outputOffset??'0';output.disabled=true;void api<{text:string;nextOffset:number|null}>('/api/assistant/sessions/'+id+'/outputs/'+encodeURIComponent(output.dataset.outputReference!)+'?offset='+offset).then(page=>{const viewer=document.createElement('div'),pre=document.createElement('pre');pre.textContent=page.text;viewer.append(pre);if(page.nextOffset!==null){const next=document.createElement('button');next.type='button';next.className='text-action';next.textContent='继续读取下一段';next.dataset.outputReference=output.dataset.outputReference;next.dataset.outputOffset=String(page.nextOffset);viewer.append(next);}output.after(viewer);output.hidden=true;}).catch(error).finally(()=>{output.disabled=false;});}
   const child=target.closest<HTMLElement>('[data-child-goal]');if(child)document.dispatchEvent(new CustomEvent('apix:open-goal',{detail:child.dataset.childGoal}));
-  if(target.closest('#assistant-load-older')&&current){const id=current.id,version=generation,cursor=olderCursor===undefined?current.previousEventId:olderCursor;const box=$('#assistant-transcript'),height=box.scrollHeight,top=box.scrollTop;void api<{events:Session['events'];previousEventId:number|null}>('/api/assistant/sessions/'+id+'/events?before='+cursor).then(page=>{if(generation!==version||current?.id!==id)return;olderEvents=[...page.events,...olderEvents,...current.events];olderCursor=page.previousEventId;lastRender='';render(current);box.scrollTop=top+box.scrollHeight-height;}).catch(error);}
+  if(target.closest('#assistant-load-older')&&current){const id=current.id,version=generation,cursor=olderCursor===undefined?current.previousEventId:olderCursor;const box=$('#assistant-transcript'),height=box.scrollHeight,top=box.scrollTop;void api<{events:Session['events'];previousEventId:number|null}>('/api/assistant/sessions/'+id+'/events?before='+cursor).then(page=>{if(generation!==version||current?.id!==id)return;olderEvents=[...page.events,...olderEvents,...current.events];olderCursor=page.previousEventId;transcript.invalidate();render(current);box.scrollTop=top+box.scrollHeight-height;}).catch(error);}
   const note=target.closest<HTMLElement>('[data-delete-note]');if(note&&current)void api<Session>('/api/assistant/sessions/'+current.id+'/memory',{title:note.dataset.deleteNote,version:Number(note.dataset.version),delete:true}).then(applyCurrent).catch(error);
 });
-function clearSession(){destination=undefined;setThinking(false);renderedEventIds.clear();renderedSession='';root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;$<HTMLInputElement>('#assistant-attachments').value='';$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派Agent任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派Agent任务。向 ApiX 描述目标后，可在这里跟进参与Agent。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRender='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').innerHTML='<div class="assistant-welcome"><h1>今天想完成什么？</h1><p>直接描述目标，ApiX 会持续推进。</p></div>';$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();$('#assistant-context-pill').hidden=true;filesController.setChangeCount(0);}
+function clearSession(){destination=undefined;setThinking(false);transcript.reset();root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;$<HTMLInputElement>('#assistant-attachments').value='';$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派Agent任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派Agent任务。向 ApiX 描述目标后，可在这里跟进参与Agent。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').innerHTML='<div class="assistant-welcome"><h1>今天想完成什么？</h1><p>直接描述目标，ApiX 会持续推进。</p></div>';$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();$('#assistant-context-pill').hidden=true;filesController.setChangeCount(0);}
 document.addEventListener('apix:open-assistant',((event:CustomEvent<string|AssistantDestination>)=>{
   const target=typeof event.detail==='string'?{id:event.detail}:event.detail;
   if(!target.interactionId||current?.id!==target.id)selectSession(target.id);

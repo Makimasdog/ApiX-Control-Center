@@ -4,6 +4,27 @@ import { workerPrompt } from '../dist/src/agents/worker-context.js';
 import { coordinationStatus, progressSummary } from '../dist/src/coordination/task-tracker.js';
 import { createApiXAgent } from '../dist/src/coordination/apix-agent.js';
 import {normalizeWorkerEvent} from '../dist/src/agents/worker-events.js';
+import { normalizeDirectorSteps } from '../src/coordination/plan-store.mjs';
+
+test('Director 保留指定员工，过滤重复、自身和未来依赖', () => {
+  const employees = [{ id: 'dev', role: '开发', name: '甲' }, { id: 'qa', role: '测试', name: '乙' }];
+  const steps = normalizeDirectorSteps([
+    { prompt: '开发', employeeId: 'qa', dependsOn: [0] },
+    { prompt: '测试', employeeId: 'missing', dependsOn: [0, 0, -1, 1, 2, '0'] },
+  ], '目标', employees);
+  assert.deepEqual(steps, [
+    { prompt: '开发', employeeId: 'qa', dependsOn: [] },
+    { prompt: '测试', employeeId: 'qa', dependsOn: [0] },
+  ]);
+});
+
+test('Director 在提案缺失时按目标顺序匹配员工并串联依赖', () => {
+  const employees = [{ id: 'qa', role: '测试', name: '乙' }, { id: 'dev', role: '开发', name: '甲' }];
+  assert.deepEqual(normalizeDirectorSteps(null, '实现功能；测试功能', employees), [
+    { prompt: '实现功能', employeeId: 'dev', dependsOn: [] },
+    { prompt: '测试功能', employeeId: 'qa', dependsOn: [0] },
+  ]);
+});
 test('native Codex retry diagnostics stay observable while terminal failures still fail',()=>{
   assert.equal(normalizeWorkerEvent('codex',{type:'error',message:'Reconnecting... 5/5 (request timed out)'}).failed,false);
   assert.equal(normalizeWorkerEvent('codex',{type:'turn.failed'}).failed,true);

@@ -89,6 +89,23 @@ export function contextBreakdown(instruction:string,catalog:unknown,value:Record
   tokens.other=Math.max(0,total-Object.values(tokens).reduce((a,b)=>a+b,0));
   return {schema:1,estimated:true,estimator:'utf8_bytes_divided_by_3',categories:tokens,usedTokens:Object.values(tokens).reduce((a,b)=>a+b,0),windowTokens:value.contextBudget.windowTokens,targetTokens:value.contextBudget.inputTargetTokens};
 }
+// 稳定前缀还受 512 KiB 输入上限约束，预留协议开销。
+const protocolTokens = 256;
+export function contextTarget(window: number, threshold: number, stable: boolean) {
+  const target = Math.floor(window * threshold);
+  return stable ? Math.min(target, Math.floor(512 * 1024 / 3) - protocolTokens) : Math.min(target, Number.MAX_SAFE_INTEGER);
+}
+
+export function promptBudget(instruction: string, tools: unknown, value: Record<string, unknown>, rendered: {prompt: string; coreText: string} | null) {
+  const budget = contextBreakdown(instruction, tools, value);
+  if (!rendered) return budget;
+  const stableCore = estimateTokens(rendered.coreText);
+  const prompt = estimateTokens(rendered.prompt);
+  budget.usedTokens = prompt + protocolTokens;
+  budget.categories = { stableCore, currentState: prompt - stableCore, other: protocolTokens };
+  return budget;
+}
+
 /** 展示活动从首次模型投影就排除；其余事实不按事件年龄删除，UI 与原始事件不变。 */
 export function trimHistory(events:ContextEvent[]){return events.filter(e=>!['activity','context_budget','optimization_changed','supervision_waiting'].includes(e.kind));}
 /**

@@ -3,7 +3,7 @@
  *
  * 所属层级：装配层（服务初始化与业务函数聚合）
  * 核心功能：
- *   1. 初始化 SQLite 数据库、执行 schema 迁移（版本 1–12）
+ *   1. 通过 infrastructure/database.mjs 初始化 SQLite 并执行版本化迁移
  *   2. 创建所有服务实例：任务调度、员工管理、信箱、权限、推理、自主交付等
  *   3. 提供 100+ 个业务函数供 HTTP 入口（server.mjs）调用
  *   4. 管理 Agent 生命周期：启动、监控、健康检查、停止、恢复
@@ -11,7 +11,7 @@
  *
  * 依赖关系：
  *   - 调用 → src/** 和 dist/src/** 下所有服务模块
- *   - 调用 → agent-discovery.mjs（外部 Agent 扫描）
+ *   - 调用 → src/agents/runtime-catalog.mjs（外部 Agent 扫描）
  *   - 被调用 → server.mjs（HTTP 入口）
  *   - 被调用 → web/** 前端界面
  *
@@ -41,26 +41,29 @@ import {createRuntimeController} from './dist/src/agents/runtime-controller.js';
 import {createAcpProviders} from './dist/src/agents/acp-providers.js';
 import {createDelegations,DelegationError} from './dist/src/coordination/delegation.js';
 import {apixMcpServers,acceptsMcp} from './dist/src/agents/mcp-delegation.js';
-import {listAcpSessions} from './dist/src/agents/acp-session-list.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
 import {createDecisionGates,gateAnswerAllows} from './src/coordination/decision-gates.mjs';
-import {createProjectMemory,sensitiveMemory} from './dist/src/assistant/project-memory.js';
+import {createProjectMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
 import {createConversationModels} from './dist/src/models/conversation-models.js';
 import {loadEnvironment,workerEnvironment} from './src/infrastructure/environment.mjs';
 import {changeBus} from './src/infrastructure/change-bus.mjs';
 import {modelCredentials} from './src/infrastructure/model-credentials.mjs';
 import {createAgentProviders} from './src/models/agent-providers.mjs';
-import {projectDirectory,sameProjectDirectory} from './src/projects/project-folders.mjs';
-import {listProjectFiles,readProjectFilePreview} from './src/projects/project-files.mjs';
 import {inspectCodex,executionArgs} from './dist/src/agents/agent-settings.js';
 import { createHash, randomUUID } from "node:crypto";
+import { createPlanStore } from './src/coordination/plan-store.mjs';
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, relative, isAbsolute, sep } from "node:path";
 import { homedir } from "node:os";
-import { DatabaseSync } from "node:sqlite";
-import { externalAgents, scanExternalAgents } from "./agent-discovery.mjs";
+import { openDatabase } from './src/infrastructure/database.mjs';
+import { discoverRuntimeCatalog } from './src/agents/runtime-catalog.mjs';
+import { createProjectService } from './src/projects/project-service.mjs';
+import { createTaskService } from './src/execution/task-service.mjs';
+import { createDirectorService } from './src/coordination/director-service.mjs';
+import { createAgentMessaging } from './src/messaging/agent-service.mjs';
+import { createAcpSessions } from './src/agents/acp-sessions.mjs';
 import { createMailboxService } from "./src/messaging/mailbox.mjs";
 import {createTaskScheduler} from './src/coordination/task-scheduler.mjs';
 import {createRunFinalizer,TERMINAL_RUN_STATUSES} from './src/coordination/run-finalizer.mjs';
@@ -75,14 +78,12 @@ import { createMemory as createEventMemory } from "./dist/src/coordination/memor
 import { createPermissions, isSubagent } from "./dist/src/coordination/permissions.js";
 import { createApiXAgent } from "./dist/src/coordination/apix-agent.js";
 import { isLoopbackModelUrl,getProviderConfig } from "./dist/src/models/model-providers.js";
-import { createRuntimeAdapters } from "./dist/src/agents/runtime-adapters.js";
 import {inferModel,directModelSettings} from './dist/src/models/model-backend.js';
 import { normalizeWorkerEvent } from "./dist/src/agents/worker-events.js";
 import { createAgentMailbox } from "./dist/src/messaging/agent-mailbox.js";
 import { createEmployeeInsights } from "./dist/src/agents/employee-insights.js";
 import { workerPrompt } from "./dist/src/agents/worker-context.js";
 import {createScheduling,overlaps,taskProfile} from './dist/src/coordination/scheduling.js';
-import {applyAllModuleSchemas} from './dist/src/infrastructure/schema.js';
 import { consultClaude } from './src/models/consultation.mjs';
 import {projectReadiness} from './src/projects/readiness.mjs';
 import {createModelVerification} from './src/models/model-verification.mjs';
@@ -118,346 +119,7 @@ loadEnvironment();
 const dataDir = process.env.APIX_DATA_DIR ?? join(homedir(), ".apix-agent-os");
 mkdirSync(dataDir, { recursive: true });
 const credentials=modelCredentials(dataDir);
-// 创建 SQLite 数据库连接，启用 WAL 模式（并发读优化）和外键约束
-const db = new DatabaseSync(join(dataDir, "apix.sqlite"));
-// Schema 迁移版本 1：创建基础表（项目、任务、审批、运行、事件、产物）
-db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
-db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), runtime TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT);
-CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), runtime TEXT NOT NULL, status TEXT NOT NULL, status_source TEXT NOT NULL, pid INTEGER, started_at TEXT NOT NULL, ended_at TEXT, exit_code INTEGER, stop_requested_at TEXT);
-CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id), source TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id), kind TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL);`);
-db.prepare("INSERT OR IGNORE INTO schema_migrations(version) VALUES (1)").run();
-// Schema 迁移版本 2：为 approvals 表添加 target_path 和 prompt_hash 字段
-// 用途：审批时记录目标路径和提示词哈希，防止任务内容被篡改后再批准
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=2").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec("ALTER TABLE approvals ADD COLUMN target_path TEXT; ALTER TABLE approvals ADD COLUMN prompt_hash TEXT");
-    for (const pending of db.prepare("SELECT a.id,t.prompt,p.path FROM approvals a JOIN tasks t ON t.id=a.task_id JOIN projects p ON p.id=t.project_id WHERE a.status='pending'").all()) {
-      db.prepare("UPDATE approvals SET target_path=?,prompt_hash=? WHERE id=?").run(pending.path, createHash("sha256").update(pending.prompt).digest("hex"), pending.id);
-    }
-    db.prepare("INSERT INTO schema_migrations(version) VALUES (2)").run();
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 3：创建 employees 表，为 tasks 添加 employee_id 字段
-// 用途：引入「员工」概念，每个 Agent 实例对应一个员工账户
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=3").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec("CREATE TABLE employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, runtime TEXT NOT NULL, role TEXT NOT NULL, department TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
-    db.exec("ALTER TABLE tasks ADD COLUMN employee_id TEXT REFERENCES employees(id)");
-    db.prepare("INSERT INTO schema_migrations(version) VALUES (3)").run();
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 4：创建 plans、task_dependencies、workspaces 表
-// 用途：支持多步骤协作计划、任务依赖关系、Git worktree 隔离工作区
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=4").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec("CREATE TABLE plans (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), goal TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE task_dependencies (task_id TEXT NOT NULL REFERENCES tasks(id), depends_on_id TEXT NOT NULL REFERENCES tasks(id), PRIMARY KEY(task_id,depends_on_id)); CREATE TABLE workspaces (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL); ALTER TABLE tasks ADD COLUMN plan_id TEXT REFERENCES plans(id); ALTER TABLE tasks ADD COLUMN workspace_path TEXT; ALTER TABLE tasks ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'pending';");
-    db.prepare("INSERT INTO schema_migrations(version) VALUES (4)").run();
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 5：创建 departments、project_repositories、workflow_packs、meetings 等表
-// 用途：支持部门管理、多仓库协作、工作流模板、评审会议等高级功能
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=5").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec(`CREATE TABLE departments (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, manager_id TEXT REFERENCES employees(id), created_at TEXT NOT NULL);
-CREATE TABLE project_repositories (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(project_id,path));
-CREATE TABLE workflow_packs (id TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL, definition TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(id,version));
-CREATE TABLE meetings (id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id), topic TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);
-CREATE TABLE meeting_items (id TEXT PRIMARY KEY, meeting_id TEXT NOT NULL REFERENCES meetings(id), task_id TEXT NOT NULL REFERENCES tasks(id), UNIQUE(meeting_id,task_id));
-CREATE TABLE shared_artifacts (id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id), task_id TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL);
-CREATE TABLE integration_reviews (id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id), repository_path TEXT NOT NULL, status TEXT NOT NULL, report TEXT NOT NULL, workspace_path TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-ALTER TABLE workspaces ADD COLUMN base_sha TEXT;
-ALTER TABLE integration_reviews ADD COLUMN base_sha TEXT;
-ALTER TABLE tasks ADD COLUMN repository_id TEXT REFERENCES project_repositories(id);
-ALTER TABLE tasks ADD COLUMN department_id TEXT REFERENCES departments(id);
-ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'work';
-ALTER TABLE plans ADD COLUMN pack_id TEXT;
-ALTER TABLE plans ADD COLUMN pack_version INTEGER;
-ALTER TABLE plans ADD COLUMN mode TEXT NOT NULL DEFAULT 'director';`);
-    db.prepare("INSERT INTO schema_migrations(version) VALUES (5)").run();
-    db.prepare("INSERT INTO workflow_packs(id,version,name,definition,created_at) VALUES (?,?,?,?,?)").run("development", 1, "软件开发协作", JSON.stringify({ steps: [
-      { prompt: "分析需求并设计实施方案：{goal}", dependsOn: [] },
-      { prompt: "实现主要功能：{goal}", dependsOn: [0] },
-      { prompt: "并行编写测试并验证：{goal}", dependsOn: [0] },
-      { prompt: "审查实现与测试结果，给出结论：{goal}", dependsOn: [1, 2] },
-    ] }), new Date().toISOString());
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 6：创建 conversations、memories、memory_revisions、memory_fts 表
-// 用途：支持对话历史、项目记忆（带全文检索 FTS5）、记忆版本追踪
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=6").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec(`CREATE TABLE conversations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-ALTER TABLE tasks ADD COLUMN conversation_id TEXT REFERENCES conversations(id);
-ALTER TABLE tasks ADD COLUMN resumes_task_id TEXT REFERENCES tasks(id);
-ALTER TABLE employees ADD COLUMN deleted_at TEXT;
-CREATE TABLE project_profiles (project_id TEXT PRIMARY KEY REFERENCES projects(id), summary TEXT NOT NULL DEFAULT '', goals TEXT NOT NULL DEFAULT '', constraints TEXT NOT NULL DEFAULT '', decisions TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);
-CREATE TABLE memories (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), task_id TEXT REFERENCES tasks(id), scope TEXT NOT NULL CHECK(scope IN ('task','project')), category TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE TABLE memory_revisions (memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, version INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(memory_id,version));
-CREATE TABLE memory_fts(rowid INTEGER PRIMARY KEY,title TEXT NOT NULL,content TEXT NOT NULL);
-CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN INSERT INTO memory_fts(rowid,title,content) VALUES (new.rowid,new.title,new.content); END;
-CREATE TRIGGER memories_au AFTER UPDATE ON memories BEGIN DELETE FROM memory_fts WHERE rowid=old.rowid; INSERT INTO memory_fts(rowid,title,content) VALUES (new.rowid,new.title,new.content); END;
-CREATE TRIGGER memories_ad AFTER DELETE ON memories BEGIN DELETE FROM memory_fts WHERE rowid=old.rowid; END;`);
-    for (const task of db.prepare("SELECT id,project_id,prompt,created_at,updated_at FROM tasks WHERE plan_id IS NULL ORDER BY created_at,id").all()) {
-      const conversationId = randomUUID();
-      db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(conversationId, task.project_id, task.prompt.slice(0, 80), task.created_at, task.updated_at);
-      db.prepare("UPDATE tasks SET conversation_id=? WHERE id=?").run(conversationId, task.id);
-    }
-    db.prepare("INSERT INTO schema_migrations(version) VALUES (6)").run();
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 7：创建 director_threads、director_messages、director_proposals 表
-// 用途：支持 Director 主 Agent 对话线程、消息记录、规划提案
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=7").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec(`CREATE TABLE director_threads (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE TABLE director_messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES director_threads(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'complete', created_at TEXT NOT NULL);
-CREATE TABLE director_proposals (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES director_threads(id), source_message_id TEXT NOT NULL REFERENCES director_messages(id), goal TEXT NOT NULL, steps_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', version INTEGER NOT NULL DEFAULT 1, plan_id TEXT REFERENCES plans(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-ALTER TABLE memories ADD COLUMN source_message_id TEXT REFERENCES director_messages(id);`);
-    db.prepare("INSERT INTO schema_migrations(version) VALUES (7)").run();
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 8：创建 agent_mailboxes、agent_messages、agent_locks 等表
-// 用途：实现 Agent 间异步消息通信（信箱机制）和分布式锁（租约锁）
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=8").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec(`CREATE TABLE agent_mailboxes (
-      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      agent_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL,
-      PRIMARY KEY(project_id,agent_id)
-    );
-    CREATE TABLE agent_messages (
-      id TEXT PRIMARY KEY,
-      idempotency_key TEXT NOT NULL,
-      correlation_id TEXT,
-      reply_to TEXT REFERENCES agent_messages(id),
-      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      task_id TEXT REFERENCES tasks(id),
-      conversation_id TEXT REFERENCES conversations(id),
-      from_agent TEXT NOT NULL,
-      to_agent TEXT NOT NULL,
-      type TEXT NOT NULL,
-      status TEXT NOT NULL,
-      priority TEXT NOT NULL DEFAULT 'normal',
-      payload TEXT NOT NULL,
-      payload_bytes INTEGER NOT NULL,
-      context_tokens INTEGER,
-      timeout_ms INTEGER NOT NULL,
-      expires_at TEXT NOT NULL,
-      retry_count INTEGER NOT NULL DEFAULT 0,
-      max_retries INTEGER NOT NULL DEFAULT 3,
-      next_retry_at TEXT,
-      error TEXT,
-      created_at TEXT NOT NULL,
-      delivered_at TEXT,
-      acknowledged_at TEXT,
-      completed_at TEXT,
-      UNIQUE(project_id,idempotency_key)
-    );
-    CREATE INDEX agent_messages_inbox ON agent_messages(project_id,to_agent,status,created_at);
-    CREATE INDEX agent_messages_correlation ON agent_messages(project_id,correlation_id,created_at);
-    CREATE TABLE agent_message_attempts (
-      id TEXT PRIMARY KEY,
-      message_id TEXT NOT NULL REFERENCES agent_messages(id) ON DELETE CASCADE,
-      attempt_no INTEGER NOT NULL,
-      status TEXT NOT NULL,
-      error TEXT,
-      created_at TEXT NOT NULL,
-      UNIQUE(message_id,attempt_no)
-    );
-    CREATE TABLE agent_message_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      message_id TEXT REFERENCES agent_messages(id) ON DELETE CASCADE,
-      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      event_type TEXT NOT NULL,
-      actor_agent TEXT,
-      payload TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX agent_message_events_project ON agent_message_events(project_id,id);
-    CREATE TABLE agent_message_artifacts (
-      message_id TEXT NOT NULL REFERENCES agent_messages(id) ON DELETE CASCADE,
-      artifact_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      digest TEXT NOT NULL,
-      excerpt TEXT NOT NULL DEFAULT '',
-      source_task_id TEXT,
-      created_at TEXT NOT NULL,
-      PRIMARY KEY(message_id,artifact_id)
-    );
-    CREATE TABLE agent_locks (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-      resource_type TEXT NOT NULL,
-      resource_key TEXT NOT NULL,
-      owner_agent_id TEXT NOT NULL,
-      task_id TEXT REFERENCES tasks(id),
-      lease_id TEXT NOT NULL,
-      expires_at TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      released_at TEXT
-    );
-    CREATE UNIQUE INDEX agent_locks_active_resource ON agent_locks(project_id,resource_type,resource_key) WHERE released_at IS NULL;
-    CREATE INDEX agent_locks_owner ON agent_locks(project_id,owner_agent_id,released_at);
-    INSERT INTO schema_migrations(version) VALUES (8);`);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 9：创建 coordination_sessions、coordination_turns、coordination_events 表
-// 用途：支持多 Agent 协调会话、轮次记录、事件追踪
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=9").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec(`CREATE TABLE coordination_sessions (
-      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL,
-      status TEXT NOT NULL, requirements_json TEXT NOT NULL, revision INTEGER NOT NULL,
-      confirmed_revision INTEGER, plan_id TEXT REFERENCES plans(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-    );
-    CREATE INDEX coordination_sessions_project ON coordination_sessions(project_id,updated_at);
-    CREATE TABLE coordination_turns (
-      id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES coordination_sessions(id),
-      role TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
-    );
-    CREATE INDEX coordination_turns_session ON coordination_turns(session_id,created_at);
-    CREATE TABLE coordination_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES coordination_sessions(id),
-      kind TEXT NOT NULL, ref_type TEXT, ref_id TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL
-    );
-    CREATE INDEX coordination_events_session ON coordination_events(session_id,id);
-    CREATE TABLE coordination_plan_briefs (
-      plan_id TEXT PRIMARY KEY REFERENCES plans(id), session_id TEXT NOT NULL REFERENCES coordination_sessions(id),
-      revision INTEGER NOT NULL, requirements_json TEXT NOT NULL
-    );
-    INSERT INTO schema_migrations(version) VALUES (9);`);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 10：为 agent_messages 添加 target_task_id、target_run_id、source_run_id
-// 用途：消息与具体任务/运行绑定，支持跨 Agent 消息路由
-if (!db.prepare("SELECT version FROM schema_migrations WHERE version=10").get()) {
-  db.exec("BEGIN");
-  try {
-    db.exec(`ALTER TABLE agent_messages ADD COLUMN target_task_id TEXT REFERENCES tasks(id);
-      ALTER TABLE agent_messages ADD COLUMN target_run_id TEXT REFERENCES runs(id);
-      ALTER TABLE agent_messages ADD COLUMN source_run_id TEXT REFERENCES runs(id);
-      ALTER TABLE runs ADD COLUMN mailbox_seen_at TEXT;
-      CREATE INDEX agent_messages_run ON agent_messages(project_id,to_agent,target_task_id,target_run_id,status);
-      INSERT INTO schema_migrations(version) VALUES (10);`);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
-// Schema 迁移版本 11：为 tasks 添加 input_commit、delivery_commit、delivery_fingerprint
-// 用途：记录任务输入时的 Git commit、交付时的 commit、交付物指纹（防篡改）
-if(!db.prepare('SELECT version FROM schema_migrations WHERE version=11').get()) {
-  db.exec('BEGIN');
-  try {
-    db.exec(`ALTER TABLE tasks ADD COLUMN input_commit TEXT;
-      ALTER TABLE tasks ADD COLUMN delivery_commit TEXT;
-      ALTER TABLE tasks ADD COLUMN delivery_fingerprint TEXT;
-      ALTER TABLE workspaces ADD COLUMN common_dir TEXT;
-      CREATE TABLE code_handoffs(task_id TEXT PRIMARY KEY REFERENCES tasks(id),status TEXT NOT NULL,base_sha TEXT NOT NULL,input_commit TEXT NOT NULL,report TEXT NOT NULL,updated_at TEXT NOT NULL);
-      INSERT INTO schema_migrations(version) VALUES (11);`);
-    db.exec('COMMIT');
-  } catch(error){db.exec('ROLLBACK');throw error;}
-}
-// Schema 迁移版本 12：创建 execution_settings、runtime_pauses 表
-// 用途：支持执行控制（项目级配额、暂停状态）、运行时暂停记录
-if(!db.prepare('SELECT version FROM schema_migrations WHERE version=12').get()) {
-  db.exec('BEGIN');
-  try {
-    db.exec(`ALTER TABLE tasks ADD COLUMN queue_reason TEXT;
-      ALTER TABLE tasks ADD COLUMN recovery_fingerprint TEXT;
-      CREATE TABLE execution_settings(project_id TEXT PRIMARY KEY REFERENCES projects(id),project_limit INTEGER NOT NULL,employee_limit INTEGER NOT NULL,paused INTEGER NOT NULL,version INTEGER NOT NULL,updated_at TEXT NOT NULL);
-      CREATE TABLE runtime_pauses(project_id TEXT NOT NULL REFERENCES projects(id),runtime TEXT NOT NULL,paused INTEGER NOT NULL,reason TEXT NOT NULL,source_run_id TEXT REFERENCES runs(id),updated_at TEXT NOT NULL,PRIMARY KEY(project_id,runtime));
-      INSERT INTO schema_migrations VALUES (12);`);
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
-}
-// Schema 迁移版本 13：为 runs 添加 finalized_at、stop_evidence
-// 用途：Run 终态只允许写入一次（CAS）；停止证据与终态时间分开记录，供恢复和界面核对
-if(!db.prepare('SELECT version FROM schema_migrations WHERE version=13').get()) {
-  db.exec('BEGIN');
-  try {
-    db.exec(`ALTER TABLE runs ADD COLUMN finalized_at TEXT;
-      ALTER TABLE runs ADD COLUMN stop_evidence TEXT;
-      INSERT INTO schema_migrations VALUES (13);`);
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
-}
-// Schema 迁移版本 14：为核心热表补索引
-// 用途：events/artifacts/tasks/runs 是每次快照、恢复、任务详情的必经路径，
-// 此前没有任何索引，全部依赖全表扫。索引是纯加法，不改变任何语义。
-if(!db.prepare('SELECT version FROM schema_migrations WHERE version=14').get()) {
-  db.exec('BEGIN');
-  try {
-    db.exec(`CREATE INDEX IF NOT EXISTS events_run ON events(run_id,id);
-      CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id);
-      CREATE INDEX IF NOT EXISTS artifacts_created ON artifacts(created_at DESC);
-      CREATE INDEX IF NOT EXISTS tasks_project_status ON tasks(project_id,status);
-      CREATE INDEX IF NOT EXISTS tasks_plan ON tasks(plan_id);
-      CREATE INDEX IF NOT EXISTS tasks_conversation ON tasks(conversation_id);
-      CREATE INDEX IF NOT EXISTS tasks_employee_status ON tasks(employee_id,status);
-      CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id);
-      CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
-      CREATE INDEX IF NOT EXISTS shared_artifacts_task ON shared_artifacts(task_id);
-      CREATE INDEX IF NOT EXISTS shared_artifacts_plan ON shared_artifacts(plan_id);
-      INSERT INTO schema_migrations VALUES (14);`);
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
-}
-// Schema 迁移版本 15：为 agent_messages 添加消息链字段 root_task_id、parent_message_id、hop
-// 用途：Agent 消息链跳数熔断——沿父消息继承链路计数，hop 超上限时拦截投递（防环形派活失控）
-// 说明：原分支占用 13，合并时改号为 15，避免已升级到 14 的库跳过建列。
-if(!db.prepare('SELECT version FROM schema_migrations WHERE version=15').get()) {
-  db.exec('BEGIN');
-  try {
-    db.exec(`ALTER TABLE agent_messages ADD COLUMN root_task_id TEXT;
-      ALTER TABLE agent_messages ADD COLUMN parent_message_id TEXT REFERENCES agent_messages(id);
-      ALTER TABLE agent_messages ADD COLUMN hop INTEGER NOT NULL DEFAULT 0;
-      CREATE INDEX agent_messages_chain ON agent_messages(root_task_id,hop);
-      INSERT INTO schema_migrations VALUES (15);`);
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
-}
-// Schema 迁移版本 16：Bot 身份层
-// 用途：assistant_sessions 增加 bot_id（空值由 bot-registry 归入默认 Bot），
-// personal_work_memory 增加 bot_id 以隔离个人记忆。迁移前做一致性备份，失败即中止升级。
-if(!db.prepare('SELECT version FROM schema_migrations WHERE version=16').get()) {
-  const backup=join(dataDir,`apix.sqlite.bak-${new Date().toISOString().replace(/[:.]/g,'-')}`);
-  db.exec(`VACUUM INTO '${backup.replace(/'/g,"''")}'`);
-  db.exec('BEGIN');
-  try {
-    const tableExists=table=>Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table));
-    const hasColumn=(table,column)=>tableExists(table)&&db.prepare(`PRAGMA table_info(${table})`).all().some(item=>item.name===column);
-    if(tableExists('assistant_sessions')&&!hasColumn('assistant_sessions','bot_id'))db.exec('ALTER TABLE assistant_sessions ADD COLUMN bot_id TEXT');
-    if(tableExists('personal_work_memory')&&!hasColumn('personal_work_memory','bot_id'))db.exec('ALTER TABLE personal_work_memory ADD COLUMN bot_id TEXT');
-    db.exec('INSERT INTO schema_migrations VALUES (16)');
-    db.exec('COMMIT');
-  }catch(error){db.exec('ROLLBACK');throw error;}
-}
-// 模块表统一预热：所有 CREATE TABLE 文本集中在 src/infrastructure/schema.ts。
-// 在迁移块之后执行一次，保证新装与升级走同一套模块建表逻辑，
-// 也让启动顺序不再取决于各模块工厂被实例化的先后。
-applyAllModuleSchemas(db);
+const { db, row, rows } = openDatabase(dataDir);
 // ===== 内存状态与启动恢复 =====
 // now() 返回 ISO 8601 时间戳，用于所有数据库时间字段
 const now = () => new Date().toISOString();
@@ -467,66 +129,13 @@ const answeringTerminalQuestions = new Set();
 // preparingRuns: 正在启动中的 Agent 进程 Map（runId → 准备状态）
 const preparingRuns = new Map();
 
-// ===== CLI 路径缓存 =====
-// 缓存可执行文件路径（pi/codex/claude 等），每 10 秒刷新一次
-const executableCache = new Map();
-let executableRefresh;
-function refreshExecutables(){
-  if(executableRefresh)return executableRefresh;
-  executableRefresh=projectIo('executablesOnPath',[['pi','codex','claude','gemini','opencode','kimi','git'],process.env.PATH??process.env.Path??'',process.env.LOCALAPPDATA]).then(entries=>{
-    for(const [name,path] of entries)executableCache.set(name,{path,until:Date.now()+10000});
-  }).catch(error=>{for(const cached of executableCache.values())cached.until=Date.now()+10000;throw error;}).finally(()=>{executableRefresh=null;});
-  return executableRefresh;
-}
-function findExecutable(name) {
-  const cached=executableCache.get(name);
-  if(!cached||cached.until<=Date.now())void refreshExecutables().catch(()=>process.stderr.write('CLI 路径刷新失败，请重新扫描。\n'));
-  return cached?.path??null;
-}
-await refreshExecutables();
 
-function commandFor(runtime) {
-  return runtimeAdapters.command(runtime);
-}
-
-function piShellEnvironment(env) {
-  if(process.platform!=='win32')return env;
-  const git=findExecutable('git');
-  const bash=git?resolve(dirname(git),'..','bin','bash.exe'):null;
-  if(!bash || !existsSync(bash))return env;
-  const key=Object.keys(env).find(k=>k.toLowerCase()==='path') ?? 'PATH';
-  return {...env,[key]:dirname(bash)+';'+(env[key] ?? '')};
-}
-
-export function runtimes() {
-  const managed = runtimeAdapters.catalog();
-  return [...managed, ...externalAgents().filter(a => !managed.some(m => m.id === a.id))];
-}
-export async function scanRuntimes() {
-  await Promise.all([refreshExecutables(),scanExternalAgents()]);
-  ensureRuntimeIdentities();
-  return runtimes();
-}
+const createRuntimeCatalog = await discoverRuntimeCatalog();
 
 // ===== 核心服务实例创建 =====
 // 以下代码创建所有核心服务实例，它们通过闭包互相引用
 // 注意：初始化顺序很重要，后面的服务可能依赖前面的服务
 
-// 数据库查询辅助函数
-// 预编译语句缓存：node:sqlite 的 prepare 每次都要解析 SQL。
-// 本进程的 SQL 是静态字符串集合，编译一次即可复用；上限防止异常入参把内存撑大。
-const statements = new Map();
-const STATEMENT_CACHE_LIMIT = 800;
-const prep = (sql) => {
-  const cached = statements.get(sql);
-  if (cached) return cached;
-  const statement = db.prepare(sql);
-  if (statements.size >= STATEMENT_CACHE_LIMIT) statements.clear();
-  statements.set(sql, statement);
-  return statement;
-};
-const rows = (sql, ...params) => prep(sql).all(...params);
-const row = (sql, ...params) => prep(sql).get(...params);
 // store 对象封装数据库访问，传给各服务模块
 const store = { db, row, rows, now };
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
@@ -576,9 +185,11 @@ try {
   db.exec("COMMIT");
 } catch (error) { db.exec("ROLLBACK"); throw error; }
 const permissions = createPermissions(store, memory);
-const runtimeAdapters = createRuntimeAdapters(store, findExecutable);
 const runtimeController=createRuntimeController(store);
 const acpProviders=createAcpProviders(store);
+const { commandFor, piShellEnvironment, runtimes, scanRuntimes, runtimeAdapters, runtimeExecutor, acpExecutor, registerRuntimeAdapter } =
+  createRuntimeCatalog(store, acpProviders, ensureRuntimeIdentities);
+export { runtimes, scanRuntimes, registerRuntimeAdapter };
 /**
  * runBackendAvailable - 员工当前后端是否可执行
  *
@@ -1343,129 +954,18 @@ export function deleteEmployee(id) {
   db.prepare("UPDATE employees SET enabled=0,deleted_at=?,updated_at=? WHERE id=?").run(now(), now(), id);
 }
 
-// ===== 对话管理 =====
-/**
- * createConversation - 创建新对话
- *
- * @param {Object} input - { projectId, title }
- * @returns {string} 对话 ID
- *
- * 对话是任务的容器，一个对话可以有多个任务（多轮交互）
- */
-export function createConversation(input) {
-  const project = row("SELECT id FROM projects WHERE id=?", input.projectId);
-  if (!project) throw new Error("项目不存在");
-  const id = randomUUID();
-  const title = String(input.title ?? "").trim().slice(0, 80) || "新对话";
-  db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(id, project.id, title, now(), now());
-  return id;
-}
-
-export function renameConversation(id, input) {
-  const title = String(input.title ?? "").trim().slice(0, 80);
-  if (!title || !db.prepare("UPDATE conversations SET title=?,updated_at=? WHERE id=?").run(title, now(), id).changes) throw new Error("对话不存在或标题为空");
-}
-
-function projectAtDirectory(path,exceptId){return rows('SELECT id,path FROM projects').find(p=>p.id!==exceptId&&sameProjectDirectory(p.path,path));}
-// ===== 项目管理 =====
-/**
- * createProject - 创建新项目
- *
- * @param {Object} input - { name, path, description, createDirectory }
- * @returns {string} 项目 ID
- *
- * 项目是任务和协作的顶层容器，绑定本地目录
- * 创建时自动为 director 和所有员工创建信箱
- */
-export function createProject(input) {
-  const name = String(input.name ?? "").trim().slice(0, 100);
-  if (!name) throw new Error("请填写项目名称");
-  const path = projectDirectory(input.path,input.createDirectory===true);
-  if(projectAtDirectory(path))throw new Error('该文件夹已添加为项目，请直接选择已有项目');
-  const id = randomUUID();
-  db.prepare("INSERT INTO projects(id,name,path,description,created_at) VALUES (?,?,?,?,?)").run(id, name, path, String(input.description ?? "").slice(0, 500), now());
-  ensureMailbox(id, "apix-director", "director");
-  ensureMailbox(id, "system", "system");
-  for (const employee of rows("SELECT id,role FROM employees WHERE deleted_at IS NULL")) ensureMailbox(id, employee.id, /review|审查|评审/i.test(employee.role) ? "reviewer" : "employee");
-  return id;
-}
-export function updateProject(id, input) {
-  const existing = row("SELECT * FROM projects WHERE id=?", id);
-  if (!existing) throw new Error("项目不存在");
-  const name = String(input.name ?? "").trim().slice(0, 100);
-  if (!name) throw new Error('请填写项目名称');
-  const path = projectDirectory(input.path);
-  if(projectAtDirectory(path,id))throw new Error('该文件夹已添加为其他项目，请选择不同目录');
-  if (!sameProjectDirectory(path,existing.path) && row("SELECT id FROM tasks WHERE project_id=? AND status IN ('awaiting_approval','queued','running','stopping','unknown') LIMIT 1", id)) throw new Error("该项目有待处理或运行中的任务，暂不能修改目录");
-  db.prepare("UPDATE projects SET name=?,path=?,description=? WHERE id=?").run(name, path, String(input.description ?? "").slice(0, 500), id);
-}
-// ===== 任务创建与审批 =====
-/**
- * createTask - 创建新任务
- *
- * @param {Object} input - { projectId, employeeId, prompt, conversationId, resumesTaskId }
- * @returns {Object} { taskId, approvalId, conversationId }
- *
- * 权限判定为 allow（默认 full_access）时任务直接进 'queued'，审批行同时写成 'approved'，
- * 调度器原样放行，不需要人再点一次；只有用户显式选了逐次确认（decision='ask'）或只读时，
- * 才保留 'awaiting_approval' 与 pending 审批，并开一张「待你拍板」的决策门。
- * 审批记录始终包含目标路径和提示词哈希，防止篡改后再批准。
- *
- * withinTransaction 仅供内部调用者（如 ACP 续跑）在同一个事务里追加绑定；
- * HTTP 路由只传请求体，不会从这个位置拿到第二个参数。
- */
-const sessionTurnApproval = 'start-agent-session-turn';
-function createTask(input, withinTransaction, approvalAction = 'start-agent-in-project') {
-  const project = row("SELECT id,path FROM projects WHERE id=?", input.projectId);
-  const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
-  // ACP 员工不依赖本机旧 CLI；其它运行时仍要求本机命令可用。
-  const runtime = employee && runBackendAvailable(employee.runtime, employee.id) ? {id: employee.runtime} : null;
-  const prompt = String(input.prompt ?? "").trim();
-  if (!project || !runtime || !prompt || prompt.length > 20000) throw new Error("请选择可用员工和项目，并填写任务内容");
-  const conversation = input.conversationId ? row("SELECT * FROM conversations WHERE id=? AND project_id=?", input.conversationId, project.id) : null;
-  if (input.conversationId && !conversation) throw new Error("对话不属于当前项目");
-  if (conversation && row("SELECT id FROM tasks WHERE conversation_id=? AND status IN ('awaiting_approval','queued','running','stopping') LIMIT 1", conversation.id)) throw new Error("当前对话还有待审批或运行中的任务，请先处理该任务");
-  const resumed = input.resumesTaskId && conversation ? row("SELECT * FROM tasks WHERE id=? AND conversation_id=? AND project_id=? AND plan_id IS NULL", input.resumesTaskId, conversation.id, project.id) : null;
-  if (input.resumesTaskId && (!resumed || !["failed", "cancelled", "unknown", "needs_revision"].includes(resumed.status))) throw new Error("只能从当前对话中已中断或失败的普通任务继续");
-  const id = randomUUID(); const approvalId = randomUUID();
-  const conversationId = conversation?.id ?? randomUUID();
-  // 默认全自动：权限判定为 allow 时任务直接排队，审批行同时落成 approved。
-  // 用户显式选了逐次确认（ask）或只读（deny）时，保留原有的人工审批路径。
-  const autoRun = !withinTransaction && approvalAction !== sessionTurnApproval && permissions.decision(project.id, employee.id) === 'allow';
-  const status = autoRun ? 'queued' : 'awaiting_approval';
-  {
-    // 任务行、审批行与（可选）同事务的后续写入一起提交；任何一步失败都整体回滚。
-    const commit = () => {
-      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?,?)").run(approvalId, id, approvalAction, autoRun ? "approved" : "pending", now(), autoRun ? now() : null, project.path, createHash("sha256").update(prompt).digest("hex"));
-      withinTransaction?.(id);
-    };
-    db.exec("BEGIN");
-    try {
-      if (!conversation) db.prepare("INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES (?,?,?,?,?)").run(conversationId, project.id, prompt.slice(0, 80), now(), now());
-      else db.prepare("UPDATE conversations SET title=CASE WHEN title='新对话' THEN ? ELSE title END,updated_at=? WHERE id=?").run(prompt.slice(0, 80), now(), conversationId);
-      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id,resumes_task_id) VALUES (?,?,?,?,?,?,?,?,?,?)").run(id, project.id, runtime.id, prompt, status, now(), now(), employee.id, conversationId, resumed?.id ?? null);
-      commit();
-      db.exec("COMMIT");
-    } catch (error) { db.exec("ROLLBACK"); throw error; }
-  }
-  // 自动放行的任务补一条与调度器同口径的状态事件，投影重建时能重放出 queued，
-  // 并立即触发一次队列复核：用户不点任何按钮也应该马上看到运行开始，而不是等下一个 5 秒轮询。
-  if (autoRun) {
-    coordinator.recordTask(id, 'task.status_changed', {status: 'queued', reason: 'auto-allow'});
-    // 与 5 秒轮询同口径：派发失败由调度器自己记 task.launch_failed，不能把已建好的任务变成请求错误。
-    try { pumpTasks(); } catch (error) { process.stderr.write(`任务队列复核失败：${error instanceof Error ? error.message : error}\n`); }
-  }
-  // 需要人工审批的任务同时开一张决策门，让它在「待你拍板」里可见可直接处理。
-  // 决策门写在任务提交之后：门失败不能回滚已建任务，也不能吞掉审批记录。
-  if (!autoRun) {
-    try {
-      decisionGates.open({projectId: project.id, key: `approval:${id}`, kind: 'approval', source: 'task', title: `任务等待批准：${prompt.replace(/\s+/g, ' ').slice(0, 60)}`, taskId: id, options: ['allow', 'deny'], recommend: 'allow'});
-    } catch (error) { process.stderr.write(`决策门未能登记待审批任务：${error instanceof Error ? error.message : error}\n`); }
-  }
-  return { taskId: id, approvalId, conversationId, status };
-}
-/** 对外暴露的入口只接受请求体；同事务回调仅限内部调用者（如 ACP 续跑），不读 HTTP body。 */
-export function createTaskFromRequest(input) { return createTask(input); }
+const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+  safeProfile, projectAtDirectory } = createProjectService(store, ensureMailbox);
+export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent };
+// 协调器在后面装配，审批与状态记录只在任务调用时访问它。
+const { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
+  createTaskService(store, {
+    running, preparingRuns, permissions, runtimeController, runBackendAvailable, codeHandoffs,
+    decisionGates, event, admission, scheduleDependents, pumpTasks, launch,
+    assertExecution: task => coordinator.assertExecution(task),
+    recordTask: (...args) => coordinator.recordTask(...args),
+  });
+export { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask };
 
 /**
  * createBotItemTask - 工作项触发的任务
@@ -1554,202 +1054,13 @@ function assertAgentSessionExecution(task) {
   return true;
 }
 
-function matchEmployee(employees, hint) {
-  const text = hint.toLowerCase();
-  const scored = employees.map((employee) => {
-    let score = 0;
-    for (const keyword of ["代码", "code", "实现", "开发"]) if (text.includes(keyword) && /开发|工程|code|implement/i.test(`${employee.role} ${employee.name}`)) score += 3;
-    for (const keyword of ["测试", "test", "验证"]) if (text.includes(keyword) && /测试|test|qa/i.test(`${employee.role} ${employee.name}`)) score += 3;
-    for (const keyword of ["审查", "review", "安全"]) if (text.includes(keyword) && /审查|review|安全/i.test(`${employee.role} ${employee.name}`)) score += 3;
-    for (const keyword of ["文档", "研究", "报告", "research"]) if (text.includes(keyword) && /文档|研究|报告|research/i.test(`${employee.role} ${employee.name}`)) score += 3;
-    if (/(审查|review|安全)/i.test(text) && /(审查|review|安全)/i.test(`${employee.role} ${employee.name}`)) score += 8;
-    if (/(实现|开发|implement)/i.test(text) && /(开发|工程|developer|implement)/i.test(`${employee.role} ${employee.name}`)) score += 5;
-    return { employee, score };
-  }).sort((a, b) => b.score - a.score);
-  return scored[0]?.employee;
-}
+const { acpEmployeeOptions, acpSessionCandidates, createAcpSessionTask, assertAcpDirectExecution } =
+  createAcpSessions(store, { permissions, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys });
+export { acpEmployeeOptions, acpSessionCandidates, createAcpSessionTask };
 
-function splitGoal(goal) {
-  const clean = String(goal ?? "").trim();
-  if (!clean) throw new Error("请输入 Director 目标");
-  const parts = clean.split(/(?:\n|。|；|;)/).map((part) => part.trim()).filter(Boolean);
-  if (parts.length >= 2) return parts.slice(0, 4);
-  return [
-    `分析目标与现状：${clean}`,
-    `实施主要变更：${clean}`,
-    `验证结果并整理交付物：${clean}`,
-  ];
-}
-// ===== Director 规划与协作计划 =====
-/**
- * createDirectorPlan - 创建 Director 规划（多步骤任务）
- *
- * @param {Object} input - { projectId, goal }
- * @returns {string} 计划 ID
- *
- * 将目标拆分为多个步骤，自动匹配员工，创建任务链
- * 步骤之间可以有依赖关系，支持并行执行
- */
-export function createDirectorPlan(input) {
-  const project = row("SELECT * FROM projects WHERE id=?", input.projectId);
-  const employees = rows("SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL").filter((employee) => runtimes().some((runtime) => runtime.id === employee.runtime && runtime.available));
-  if (!project || employees.length === 0) throw new Error("请先选择项目并注册至少一个可用员工");
-  const steps = splitGoal(input.goal);
-  const planId = randomUUID();
-  db.exec("BEGIN");
-  try {
-    db.prepare("INSERT INTO plans(id,project_id,goal,status,created_at,updated_at) VALUES (?,?,?,?,?,?)").run(planId, project.id, String(input.goal).trim().slice(0, 20000), "planned", now(), now());
-    let previous = null;
-    for (const [index, step] of steps.entries()) {
-      const employee = matchEmployee(employees, step) ?? employees[index % employees.length];
-      const taskId = randomUUID(); const approvalId = randomUUID();
-      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,plan_id) VALUES (?,?,?,?,?,?,?,?,?)").run(taskId, project.id, employee.runtime, step, "awaiting_approval", now(), now(), employee.id, planId);
-      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)").run(approvalId, taskId, "start-agent-in-project", "pending", now(), project.path, createHash("sha256").update(step).digest("hex"));
-      if (previous) db.prepare("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES (?,?)").run(taskId, previous);
-      previous = taskId;
-    }
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-  return planId;
-}
-export function plans() {
-  return rows("SELECT p.*,pr.name AS project_name,(SELECT COUNT(*) FROM tasks t WHERE t.plan_id=p.id) AS task_count,CASE WHEN EXISTS (SELECT 1 FROM tasks t WHERE t.plan_id=p.id AND t.status IN ('failed','blocked','cancelled','unknown','rejected','needs_revision')) THEN 'blocked' WHEN (SELECT COUNT(*) FROM tasks t WHERE t.plan_id=p.id AND t.status IN ('completed','accepted'))=(SELECT COUNT(*) FROM tasks t WHERE t.plan_id=p.id) THEN 'completed' WHEN EXISTS (SELECT 1 FROM tasks t WHERE t.plan_id=p.id AND t.status IN ('running','stopping')) THEN 'running' WHEN EXISTS (SELECT 1 FROM tasks t WHERE t.plan_id=p.id AND t.status='queued') THEN 'queued' ELSE p.status END AS derived_status FROM plans p JOIN projects pr ON pr.id=p.project_id ORDER BY p.created_at DESC");
-}
-/**
- * resolveApproval - 处理任务审批
- *
- * @param {string} id - 审批 ID
- * @param {boolean} approved - 是否批准
- * @returns {Promise<string|null>} 运行 ID（批准并启动时）或 null（等待/拒绝）
- *
- * 审批流程：
- * 1. 检查审批状态和任务内容是否被篡改
- * 2. 检查依赖任务状态（前置任务必须完成）
- * 3. 检查额度配额（是否允许启动）
- * 4. 调用 launch() 启动 Agent
- */
-export async function resolveApproval(id, approved, scoped = false) {
-  const approval = row("SELECT * FROM approvals WHERE id=?", id);
-  if (!approval || approval.status !== "pending") throw new Error("审批已处理或不存在");
-  const task = row("SELECT * FROM tasks WHERE id=?", approval.task_id);
-  if (approved && isSubagent(task.employee_id) && !scoped) throw new Error('子代理只能通过主助手委派启动');
-  if (approved) coordinator.assertExecution(task);
-  const project = row("SELECT * FROM projects WHERE id=?", task.project_id);
-  const repository = task.repository_id ? row("SELECT path FROM project_repositories WHERE id=? AND project_id=?", task.repository_id, task.project_id) : null;
-  if (approved && (approval.target_path !== (repository?.path ?? project?.path) || approval.prompt_hash !== createHash("sha256").update(task.prompt).digest("hex"))) throw new Error("任务内容或项目目录已变化，请重新创建任务并审批");
-  // 审批结果与任务状态、账本证据同事务；launch（spawn）在提交后执行
-  let deferred = false;
-  db.exec("BEGIN");
-  try {
-    db.prepare("UPDATE approvals SET status=?,resolved_at=? WHERE id=?").run(approved ? "approved" : "rejected", now(), id);
-    if (!approved) { db.prepare("UPDATE tasks SET status='rejected',updated_at=? WHERE id=?").run(now(), task.id); coordinator.recordTask(task.id, "task.status_changed", { status: "rejected", approvalId: id }); deferred = true; }
-    else {
-      const dependencies = rows("SELECT t.status FROM tasks t JOIN task_dependencies d ON d.depends_on_id=t.id WHERE d.task_id=?", task.id);
-      if (dependencies.some((dependency) => ["failed", "cancelled", "blocked", "unknown", "rejected", "needs_revision"].includes(dependency.status))) {
-        db.prepare("UPDATE tasks SET status='blocked',updated_at=? WHERE id=?").run(now(), task.id);
-        coordinator.recordTask(task.id, "task.status_changed", { status: "blocked", reason: "前置任务失败" });
-        deferred = true;
-      } else {
-        const requiresAcceptance = ['collaboration','coordinator'].includes(row("SELECT mode FROM plans WHERE id=?", task.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", task.id);
-        if (!dependencies.every((dependency) => requiresAcceptance ? dependency.status === "accepted" : ["completed", "accepted"].includes(dependency.status))) {
-          db.prepare("UPDATE tasks SET status='queued',queue_reason='等待前置任务验收',updated_at=? WHERE id=?").run(now(), task.id);
-          coordinator.recordTask(task.id, "task.status_changed", { status: "queued", reason: "等待前置任务验收" });
-          deferred = true;
-        } else {
-          const queueReason = admission(task);
-          if (queueReason) { db.prepare("UPDATE tasks SET status='queued',queue_reason=?,updated_at=? WHERE id=?").run(queueReason, now(), task.id); coordinator.recordTask(task.id, "task.status_changed", { status: "queued", reason: queueReason }); deferred = true; }
-        }
-      }
-    }
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-  if (!task.plan_id) {
-    const gate = row("SELECT id FROM decision_gates WHERE project_id=? AND gate_key=? AND state='open'", task.project_id, `approval:${task.id}`);
-    if (gate) {
-      try {
-        decisionGates.resolve(gate.id,{answeredBy:'person',note:approved?'已在会话中批准':'已在会话中拒绝'});
-        changeBus.emit({projectId:task.project_id,kind:'decision-gate',gateId:gate.id});
-      } catch (error) { process.stderr.write(`未能关闭已处理的审批卡：${error.message}\n`); }
-    }
-  }
-  if (deferred) { if (!approved) scheduleDependents(task.id); return null; }
-  try { return (await launch(task)); }
-  catch (error) {
-    if(['cancelled','stopping'].includes(row('SELECT status FROM tasks WHERE id=?',task.id)?.status))throw error;
-    const failedStatus = ['HANDOFF_CONFLICT','WORKER_CREDENTIAL_CONFLICT'].includes(error.code) ? 'blocked' : 'failed';
-    db.exec("BEGIN");
-    try {
-      db.prepare("UPDATE tasks SET status=?,result=?,updated_at=? WHERE id=?").run(failedStatus, error.message, now(), task.id);
-      coordinator.recordTask(task.id, "task.launch_failed", { error: error.message, status: failedStatus, result: error.message });
-      db.exec("COMMIT");
-    } catch (rollbackError) { db.exec("ROLLBACK"); throw rollbackError; }
-    scheduleDependents(task.id);
-    throw error;
-  }
-}
-export function stopRun(id,source='user') {
-  const preparing=preparingRuns.get(id);
-  // 停止状态与账本证据同事务；进程终止（外部副作用）在提交后执行
-  const recordStopping=(runSource,kind,payload)=>{
-    db.exec('SAVEPOINT stop_run');
-    try{
-      db.prepare("UPDATE runs SET status='stopping',status_source=?,stop_requested_at=? WHERE id=?").run(runSource,now(),id);
-      db.prepare("UPDATE tasks SET status='stopping',updated_at=? WHERE id=(SELECT task_id FROM runs WHERE id=?)").run(now(),id);
-      event(id,'apix',kind,payload);
-      const run=row("SELECT task_id FROM runs WHERE id=?",id);
-      if(run)coordinator.recordTask(run.task_id,'task.status_changed',{status:'stopping',runId:id,source:runSource});
-      db.exec('RELEASE stop_run');
-    }catch(error){db.exec('ROLLBACK TO stop_run');db.exec('RELEASE stop_run');throw error;}
-  };
-  if(preparing){recordStopping('preparation-cancelled','preparation_cancelled',{agentStarted:false});preparing.cancelled=true;return;}
-  const active = running.get(id);
-  if(source==='user'&&active)active.healthStop=false;
-  if (!active) throw new Error("此 Run 已不受当前服务管理，无法确认停止");
-  if (active.stopped) return;
-  recordStopping('apix-request','stop_requested');
-  active.stopped = true;
-  db.prepare("UPDATE runs SET status='stopping',status_source='apix-request',stop_requested_at=? WHERE id=?").run(now(), id);
-  db.prepare("UPDATE tasks SET status='stopping',updated_at=? WHERE id=(SELECT task_id FROM runs WHERE id=?)").run(now(), id);
-  event(id, "apix", "stop_requested");
-  runtimeController.stopped(id);
-}
-export async function acceptTask(id, accepted, fingerprint, source='user') {
-  const task = row("SELECT * FROM tasks WHERE id=?", id);
-  if (!task || task.status !== "completed") throw new Error("只有已完成的任务可以验收");
-  const assertAllowed=()=>{if(permissions.get(task.project_id).mode==='read_only')throw new Error('只读模式不能冻结交付');if(source==='apix')coordinator.assertExecution(task);};
-  if(accepted && task.plan_id){assertAllowed();await codeHandoffs.freeze(task,fingerprint,assertAllowed);}
-  // 验收状态与账本证据同事务；依赖推进在提交后执行
-  const run = row("SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", id);
-  db.exec('SAVEPOINT accept_task');
-  try{
-    db.prepare("UPDATE tasks SET status=?,updated_at=? WHERE id=?").run(accepted ? "accepted" : "needs_revision", now(), id);
-    if (run) event(run.id, source, "task_reviewed", { accepted, ...(source==='apix'?{type:'autonomous_quality',reviewMode:'apix_self_review'}:{}) });
-    coordinator.recordTask(id,'task.status_changed',{status:accepted?'accepted':'needs_revision',source});
-    db.exec('RELEASE accept_task');
-  }catch(error){db.exec('ROLLBACK TO accept_task');db.exec('RELEASE accept_task');throw error;}
-  await scheduleDependents(id);
-}
+export const { createDirectorPlan, plans, saveWorkflowPack, workflowPack, createCollaborativePlan } =
+  createPlanStore({ db, row, rows, now, runtimes });
 
-export function resumeTask(id, input) {
-  const previous = row("SELECT * FROM tasks WHERE id=? AND plan_id IS NULL AND conversation_id IS NOT NULL", id);
-  if (!previous || !["failed", "cancelled", "unknown", "needs_revision"].includes(previous.status)) throw new Error("只有中断或失败的普通对话任务可继续");
-  const instruction = String(input.instruction ?? "").trim().slice(0, 4000);
-  const prompt = `继续上次未完成的目标：${previous.prompt}\n补充要求：${instruction || "核对已有结果和项目当前状态后继续；不要假设上次操作未执行。"}`;
-  return createTask({ projectId: previous.project_id, conversationId: previous.conversation_id, employeeId: input.employeeId ?? previous.employee_id, prompt, resumesTaskId: previous.id });
-}
-
-function safeProfile(profile){if(!profile)return profile;return Object.fromEntries(Object.entries(profile).map(([key,value])=>[key,typeof value==='string'&&sensitiveMemory(value)?'[敏感资料已隔离]':value]));}
-export function saveProjectProfile(projectId, input) {
-  if (!row("SELECT id FROM projects WHERE id=?", projectId)) throw new Error("项目不存在");
-  const existing = row("SELECT version FROM project_profiles WHERE project_id=?", projectId);
-  const expectedVersion = Number(input.version);
-  if (!Number.isInteger(expectedVersion) || expectedVersion !== (existing?.version ?? 0)) throw new Error("项目档案已变化，请刷新后再保存");
-  const fields = ["summary", "goals", "constraints", "decisions"].map((key) => String(input[key] ?? "").trim().slice(0, 5000));
-  if(fields.some(sensitiveMemory))throw new Error('项目档案不能包含敏感内容');
-  const version = expectedVersion + 1;
-  db.prepare("INSERT INTO project_profiles(project_id,summary,goals,constraints,decisions,version,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET summary=excluded.summary,goals=excluded.goals,constraints=excluded.constraints,decisions=excluded.decisions,version=excluded.version,updated_at=excluded.updated_at").run(projectId, ...fields, version, now());
-  return { version };
-}
 
 export function createMemory(input) {
   if(projectMemory.list(input.projectId).some(n=>n.title===String(input.title).trim()))throw new Error('同范围已有同名记忆');
@@ -1788,58 +1099,7 @@ export async function addRepository(input) {
   return id;
 }
 
-export function saveWorkflowPack(input) {
-  const id = String(input.id ?? "").trim();
-  const name = String(input.name ?? "").trim().slice(0, 100);
-  const steps = input.steps;
-  if (!/^[a-z0-9-]{2,60}$/.test(id) || !name || !Array.isArray(steps) || steps.length < 2 || steps.length > 12) throw new Error("Pack 需要标识、名称及 2 至 12 个步骤");
-  for (const [index, step] of steps.entries()) {
-    if (!String(step.prompt ?? "").trim() || !Array.isArray(step.dependsOn) || step.dependsOn.some((value) => !Number.isInteger(value) || value < 0 || value >= index)) throw new Error(`Pack 步骤 ${index + 1} 无效或依赖不在前序步骤中`);
-  }
-  const version = (row("SELECT MAX(version) AS version FROM workflow_packs WHERE id=?", id)?.version ?? 0) + 1;
-  db.prepare("INSERT INTO workflow_packs(id,version,name,definition,created_at) VALUES (?,?,?,?,?)").run(id, version, name, JSON.stringify({ steps }), now());
-  return { id, version };
-}
 
-export function workflowPack(id, version) {
-  const pack = version ? row("SELECT * FROM workflow_packs WHERE id=? AND version=?", id, version) : row("SELECT * FROM workflow_packs WHERE id=? ORDER BY version DESC LIMIT 1", id);
-  if (!pack) throw new Error("Workflow Pack 不存在");
-  return { ...pack, definition: JSON.parse(pack.definition) };
-}
-
-export function createCollaborativePlan(input) {
-  const project = row("SELECT * FROM projects WHERE id=?", input.projectId);
-  const goal = String(input.goal ?? "").trim().slice(0, 20000);
-  const pack = input.packId ? workflowPack(input.packId, input.packVersion) : null;
-  const steps = pack ? pack.definition.steps.map((step, index) => ({ ...step, employeeId: input.steps?.[index]?.employeeId, repositoryId: input.steps?.[index]?.repositoryId, departmentId: input.steps?.[index]?.departmentId })) : input.steps;
-  if (!project || !goal || !Array.isArray(steps) || steps.length < 2 || steps.length > 12) throw new Error("请选择项目、目标及 2 至 12 个协作步骤");
-  const prepared = steps.map((step, index) => {
-    const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", step.employeeId);
-    const repository = step.repositoryId ? row("SELECT * FROM project_repositories WHERE id=? AND project_id=?", step.repositoryId, project.id) : null;
-    const department = step.departmentId ? row("SELECT * FROM departments WHERE id=?", step.departmentId) : null;
-    const prompt = String(step.prompt ?? "").replaceAll("{goal}", goal).trim();
-    if (!employee || !runtimes().some((runtime) => runtime.id === employee.runtime && runtime.available) || !prompt || prompt.length > 20000 || (step.repositoryId && !repository) || (step.departmentId && (!department || (employee.department !== department.name && employee.id !== department.manager_id))) || !Array.isArray(step.dependsOn) || step.dependsOn.some((value) => !Number.isInteger(value) || value < 0 || value >= index)) throw new Error(`协作步骤 ${index + 1} 的员工、仓库、部门或依赖无效`);
-    return { employee, repository, department, prompt, dependsOn: [...new Set(step.dependsOn)] };
-  });
-  const planId = randomUUID();
-  const taskIds = prepared.map(() => randomUUID());
-  db.exec("BEGIN");
-  try {
-    db.prepare("INSERT INTO plans(id,project_id,goal,status,created_at,updated_at,pack_id,pack_version,mode) VALUES (?,?,?,?,?,?,?,?,?)").run(planId, project.id, goal, "planned", now(), now(), pack?.id ?? null, pack?.version ?? null, "collaboration");
-    for (const [index, step] of prepared.entries()) {
-      const taskId = taskIds[index];
-      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,plan_id,repository_id,department_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(taskId, project.id, step.employee.runtime, step.prompt, "awaiting_approval", now(), now(), step.employee.id, planId, step.repository?.id ?? null, step.department?.id ?? null);
-      db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)").run(randomUUID(), taskId, "start-agent-in-project", "pending", now(), step.repository?.path ?? project.path, createHash("sha256").update(step.prompt).digest("hex"));
-      for (const dependency of step.dependsOn) db.prepare("INSERT INTO task_dependencies(task_id,depends_on_id) VALUES (?,?)").run(taskId, taskIds[dependency]);
-    }
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-  return { id: planId, taskIds };
-}
-
-function directorPrompt(project, history, employees, progress, message) {
-  return `APIX_DIRECTOR_JSON\n你是 ApiX 主 Agent（Director）。只负责理解用户、整理需求、设计可修改的多 Agent 提案，不运行工具，也不声称任务已经完成。只返回一个 JSON 对象，不要 Markdown。格式：{"reply":"给用户的简短中文答复","goal":"可检查的目标","steps":[{"prompt":"具体任务","employeeId":"可用员工 ID 或空字符串","dependsOn":[前序步骤的零基索引]}],"memoryCandidates":[{"category":"需求或决策","title":"短标题","content":"整理后的事实","evidence":"用户原话中的准确片段"}]}。需要新计划时 steps 为 2 至 8 项；仅回答问题、解释进度或澄清时 steps=[]，不要重复创建计划。无依赖步骤可以并行。未确定的内容在 reply 中提出，不能擅自启动任务。记忆候选必须有可在用户原话中逐字找到的 evidence，不要编造。对于正在执行的计划，先根据下列真实状态向用户说明进展；如需调整，只提新草案，不声称已改变运行中任务。\n项目：${project.name}\n项目描述：${project.description}\n可用员工：${JSON.stringify(employees.map((item) => ({ id: item.id, name: item.name, role: item.role, department: item.department })))}\n当前计划与任务状态：${JSON.stringify(progress)}\n最近对话：${JSON.stringify(history.map((item) => ({ role: item.role, content: item.content.slice(0, 1500) })))}\n用户最新消息：${message}`;
-}
 
 function managerApiKeys(){
   const settings=[row('SELECT provider,base_url AS baseUrl,api_key_env AS apiKeyEnv FROM apix_manager_settings WHERE id=1')];
@@ -1887,145 +1147,12 @@ async function askPiEmployee(prompt,consultation) {
   });
 }
 
-function normalizeDirectorSteps(rawSteps, goal, employees) {
-  const candidate = Array.isArray(rawSteps) && rawSteps.length >= 2 && rawSteps.length <= 8 ? rawSteps : splitGoal(goal).map((prompt, index) => ({ prompt, dependsOn: index ? [index - 1] : [] }));
-  return candidate.map((item, index) => {
-    const prompt = String(item.prompt ?? "").trim().slice(0, 20000) || `完成目标的第 ${index + 1} 步：${goal}`;
-    const chosen = employees.find((employee) => employee.id === item.employeeId) ?? matchEmployee(employees, prompt);
-    return { prompt, employeeId: chosen?.id ?? null, dependsOn: Array.isArray(item.dependsOn) ? [...new Set(item.dependsOn.filter((value) => Number.isInteger(value) && value >= 0 && value < index))] : [] };
-  });
-}
 
-/**
- * sendDirectorMessage - 发送 Director 对话消息
- *
- * @param {Object} input - { projectId, content }
- * @returns {Promise<Object>} { threadId, proposalId, mode }
- *
- * Director 是主 Agent，负责理解用户需求并生成可编辑的执行提案
- * 调用 LLM 生成结构化响应（reply/goal/steps/memoryCandidates）
- * 如果 LLM 失败，回退到规则引擎生成草案
- */
-export async function sendDirectorMessage(input) {
-  const project = row("SELECT * FROM projects WHERE id=?", input.projectId);
-  const content = String(input.content ?? "").trim();
-  if (!project || !content || content.length > 10000) throw new Error("请选择项目并输入不超过一万字的消息");
-  let thread = row("SELECT * FROM director_threads WHERE project_id=? ORDER BY updated_at DESC LIMIT 1", project.id);
-  if (!thread) {
-    const id = randomUUID();
-    db.prepare("INSERT INTO director_threads(id,project_id,created_at,updated_at) VALUES (?,?,?,?)").run(id, project.id, now(), now());
-    thread = row("SELECT * FROM director_threads WHERE id=?", id);
-  }
-  if (row("SELECT id FROM director_messages WHERE thread_id=? AND status='processing'", thread.id)) throw new Error("ApiX 正在整理上一条消息，请稍候");
-  const history = rows("SELECT role,content FROM director_messages WHERE thread_id=? AND status='complete' ORDER BY created_at DESC,id DESC LIMIT 10", thread.id).reverse();
-  const employees = rows("SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL").filter((employee) => runtimes().some((runtime) => runtime.id === employee.runtime && runtime.available && runtime.managed));
-  const progress = rows("SELECT p.id,p.goal,t.prompt,t.status,e.name AS employee FROM plans p JOIN tasks t ON t.plan_id=p.id LEFT JOIN employees e ON e.id=t.employee_id WHERE p.project_id=? ORDER BY p.created_at DESC,t.created_at LIMIT 24", project.id).map((item) => ({ ...item, prompt: item.prompt.slice(0, 250) }));
-  const userMessageId = randomUUID(); const assistantMessageId = randomUUID();
-  db.prepare("INSERT INTO director_messages(id,thread_id,role,content,created_at) VALUES (?,?,?,?,?)").run(userMessageId, thread.id, "user", content, now());
-  db.prepare("INSERT INTO director_messages(id,thread_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)").run(assistantMessageId, thread.id, "assistant", "ApiX 正在整理需求与计划…", "processing", now());
-  db.prepare("UPDATE director_threads SET updated_at=? WHERE id=?").run(now(), thread.id);
-  let result;
-  let fallbackReason = "";
-  try {
-    // 只补遗留入口的用量归属，保持其冻结的模型选择、权限与执行生命周期。
-    const raw = await inferManager(directorPrompt(project, history, employees, progress, content),undefined,undefined,{projectId:project.id,sessionId:thread.id,purpose:'legacy_director'});
-    const parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ""));
-    if (!parsed || typeof parsed !== "object") throw new Error("答复格式无效");
-    result = parsed;
-  } catch (error) {
-    fallbackReason = String(error.message).slice(0, 180);
-    result = { reply: `模型未返回可用的结构化规划（${fallbackReason}）。ApiX 已按规则生成可编辑草案，请先审查。`, goal: content, steps: [] };
-  }
-  const goal = String(result.goal ?? content).trim().slice(0, 20000) || content;
-  const steps = Array.isArray(result.steps) && result.steps.length === 0 && !fallbackReason ? [] : normalizeDirectorSteps(result.steps, goal, employees);
-  const reply = String(result.reply ?? "已整理目标和可编辑的执行提案，请检查后决定是否创建计划。").trim().slice(0, 4000);
-  db.exec("BEGIN");
-  try {
-    db.prepare("UPDATE director_messages SET content=?,status='complete' WHERE id=?").run(reply, assistantMessageId);
-    const proposalId = steps.length ? randomUUID() : null;
-    if (proposalId) db.prepare("INSERT INTO director_proposals(id,thread_id,source_message_id,goal,steps_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?)").run(proposalId, thread.id, assistantMessageId, goal, JSON.stringify(steps), now(), now());
-    for (const candidate of Array.isArray(result.memoryCandidates) ? result.memoryCandidates.slice(0, 4) : []) {
-      const evidence = String(candidate.evidence ?? "").trim();
-      const category = String(candidate.category ?? "需求").trim().slice(0, 50);
-      const title = String(candidate.title ?? "").trim().slice(0, 120);
-      const memoryContent = String(candidate.content ?? "").trim().slice(0, 10000);
-      if (!/记住|偏好|约定|以后|始终|总是|纠正|习惯|不要|remember|prefer|always|convention|from now on/i.test(content) || !evidence || !content.includes(evidence) || !category || !title || !memoryContent || sensitiveMemory(memoryContent+' '+title)||projectMemory.list(project.id).some(n=>n.title===title)||!projectMemory.settings(project.id).enabled) continue;
-      projectMemory.save(project.id,{title,content:memoryContent,category},'director');
-    }
-    db.exec("COMMIT");
-    return { threadId: thread.id, proposalId, mode: fallbackReason ? "rules" : "pi" };
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-}
 
-function checkedProposal(id, input) {
-  const proposal = row("SELECT p.*,t.project_id FROM director_proposals p JOIN director_threads t ON t.id=p.thread_id WHERE p.id=?", id);
-  if (!proposal || proposal.status !== "draft" || proposal.version !== Number(input.version)) throw new Error("提案已变化，请刷新后再操作");
-  const goal = String(input.goal ?? "").trim().slice(0, 20000);
-  if (!goal || !Array.isArray(input.steps) || input.steps.length < 2 || input.steps.length > 12) throw new Error("目标或步骤无效");
-  const steps = input.steps.map((step, index) => ({ prompt: String(step.prompt ?? "").trim(), employeeId: step.employeeId, dependsOn: Array.isArray(step.dependsOn) ? step.dependsOn : [] }));
-  if (steps.some((step, index) => !step.prompt || step.prompt.length > 20000 || !Array.isArray(step.dependsOn) || step.dependsOn.some((value) => !Number.isInteger(value) || value < 0 || value >= index))) throw new Error("步骤、依赖或任务内容无效");
-  return { proposal, goal, steps };
-}
-
-export function saveDirectorProposal(id, input) {
-  const { proposal, goal, steps } = checkedProposal(id, input);
-  const version = proposal.version + 1;
-  db.prepare("UPDATE director_proposals SET goal=?,steps_json=?,version=?,updated_at=? WHERE id=?").run(goal, JSON.stringify(steps), version, now(), id);
-  return { version };
-}
-
-export function approveDirectorProposal(id, input) {
-  const { proposal, goal, steps } = checkedProposal(id, input);
-  const created = createCollaborativePlan({ projectId: proposal.project_id, goal, steps });
-  db.prepare("UPDATE director_proposals SET goal=?,steps_json=?,status='approved',plan_id=?,version=version+1,updated_at=? WHERE id=?").run(goal, JSON.stringify(steps), created.id, now(), id);
-  return { planId: created.id, taskIds: created.taskIds };
-}
-
-export function revisePendingPlanTask(id, input) {
-  const task = row("SELECT * FROM tasks WHERE id=? AND plan_id IS NOT NULL AND status IN ('awaiting_approval','queued')", id);
-  const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
-  const prompt = String(input.prompt ?? "").trim();
-  if (!task || !employee || !runtimes().some((runtime) => runtime.id === employee.runtime && runtime.available && runtime.managed) || !prompt || prompt.length > 20000) throw new Error("只能修改尚未运行的计划步骤，并指派可用员工");
-  const approval = row("SELECT * FROM approvals WHERE task_id=? ORDER BY created_at DESC LIMIT 1", id);
-  if (!approval || !["pending", "approved"].includes(approval.status)) throw new Error("步骤的启动审批已不可修改");
-  db.exec("BEGIN");
-  try {
-    db.prepare("UPDATE tasks SET employee_id=?,runtime=?,prompt=?,status='awaiting_approval',updated_at=? WHERE id=?").run(employee.id, employee.runtime, prompt, now(), id);
-    db.prepare("UPDATE approvals SET status='pending',resolved_at=NULL,prompt_hash=? WHERE id=?").run(createHash("sha256").update(prompt).digest("hex"), approval.id);
-    db.prepare("UPDATE plans SET updated_at=? WHERE id=?").run(now(), task.plan_id);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-  return { updated: true };
-}
-
-export async function approveDirectorPlan(id, input) {
-  const plan = row("SELECT * FROM plans WHERE id=? AND mode='collaboration'", id);
-  if (!plan || plan.updated_at !== input.version) throw new Error("计划已变化，请刷新后重新审查");
-  const tasks = rows("SELECT t.*,a.id AS approval_id,a.status AS approval_status,a.target_path,a.prompt_hash,p.path AS project_path,r.path AS repository_path FROM tasks t JOIN approvals a ON a.task_id=t.id JOIN projects p ON p.id=t.project_id LEFT JOIN project_repositories r ON r.id=t.repository_id WHERE t.plan_id=? AND t.kind='work' ORDER BY t.created_at,t.id", id);
-  if (!tasks.length || tasks.some((task) => task.status !== "awaiting_approval" || task.approval_status !== "pending" || task.target_path !== (task.repository_path ?? task.project_path) || task.prompt_hash !== createHash("sha256").update(task.prompt).digest("hex"))) throw new Error("计划包含已处理或已变化的步骤，请逐项审查");
-  const failed = [];
-  for (const task of tasks) {
-    try { (await resolveApproval(task.approval_id, true)); }
-    catch (error) { failed.push({ taskId: task.id, error: error.message }); }
-  }
-  return { approved: tasks.length - failed.length, failed };
-}
-
-export function cancelPendingDirectorPlan(id) {
-  if (!row("SELECT id FROM director_proposals WHERE plan_id=?", id)) throw new Error("这不是 ApiX 主对话创建的计划");
-  const pending = rows("SELECT id FROM tasks WHERE plan_id=? AND kind='work' AND status IN ('awaiting_approval','queued','blocked')", id);
-  if (!pending.length) throw new Error("计划没有可取消的未启动步骤");
-  db.exec("BEGIN");
-  try {
-    for (const task of pending) {
-      db.prepare("UPDATE tasks SET status='cancelled',updated_at=? WHERE id=?").run(now(), task.id);
-      db.prepare("UPDATE approvals SET status='revoked',resolved_at=? WHERE task_id=? AND status IN ('pending','approved')").run(now(), task.id);
-    }
-    db.prepare("UPDATE plans SET updated_at=? WHERE id=?").run(now(), id);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-  return { cancelled: pending.length };
-}
+export const { sendDirectorMessage, saveDirectorProposal, approveDirectorProposal,
+  revisePendingPlanTask, approveDirectorPlan, cancelPendingDirectorPlan } = createDirectorService(store, {
+  runtimes, projectMemory, createCollaborativePlan, resolveApproval, inferManager,
+});
 
 export function createReviewMeeting(input) {
   const plan = row("SELECT * FROM plans WHERE id=?", input.planId);
@@ -2224,18 +1351,6 @@ setInterval(() => {
   try { decisionGates.claimDue(); decisionGates.tick(); }
   catch { process.stderr.write('决策门监督发生错误，请检查待办记录。\n'); }
 }, supervisionTickMs).unref();
-function runtimeExecutor(runtime){const command=commandFor(runtime);if(!command)throw new Error('运行时不可用');return [command.executable,...command.prefix].filter(path=>existsSync(path)).map(path=>{const stat=statSync(path);return {path,size:stat.size,mtime:stat.mtimeMs};});}
-/**
- * acpExecutor - ACP 运行的受信执行面指纹：命令、参数与非密钥环境。
- * 这份指纹进入既有 run 绑定快照，运行中改动 provider 会让 guard 判定配置漂移并停止，
- * 不允许热替换 ACP 代理。
- */
-function acpExecutor(employeeId){
-  const p=employeeId?acpProviders.get(employeeId):null;
-  if(!p)throw new Error('此员工尚未配置 ACP 代理');
-  const files=[p.command,...p.args].filter(v=>existsSync(v)).map(v=>{const stat=statSync(v);return {path:v,size:stat.size,mtime:stat.mtimeMs};});
-  return {command:p.command,args:p.args,env:Object.keys(p.env).sort().map(k=>k+'='+p.env[k]),files,version:p.version??0};
-}
 runtimeController.setHooks({
   snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id),backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeSettings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,task.employee_id),decision:permissions.decision(task.project_id,task.employee_id),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:backend==='acp'?acpExecutor(task.employee_id):runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
   assert:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=run?row('SELECT * FROM tasks WHERE id=?',run.task_id):null;if(!task||run.status!=='running'||task.status!=='running')throw new ToolError('RUN_NOT_ACTIVE','运行不再接收输入','inspect_result',{},409);coordinator.assertExecution(task);},
@@ -2770,128 +1885,9 @@ function policyProvenance(projectId,subject='apix'){
 }
 export function permissionPolicy(projectId, subject = "apix") { return {...permissions.get(projectId, subject),provenance:policyProvenance(projectId,subject)}; }
 export { policyProvenance };
-export function registerRuntimeAdapter(input) {
-  const adapter = runtimeAdapters.register(input);
-  ensureRuntimeIdentities();
-  return adapter;
-}
 export const saveAcpProvider = (id, input) => acpProviders.save(id, input);
 export const deleteAcpProvider = id => acpProviders.remove(id);
 export const acpProvider = id => acpProviders.get(id);
-/**
- * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
- *
- * 只允许「已选 ACP、已登记代理、未被设为只读」的员工；目录取项目自身的路径。
- * 不带 plan 的直属任务就运行在项目路径，历史会话列表也用同一路径查询。
- * 逐次确认与全自动都放行：ACP 的工具审批由交互层处理，只读下没有文件沙箱可用，拒绝。
- */
-function acpResumeScope(projectId,employeeId){
-  const project=row("SELECT id,path FROM projects WHERE id=?",projectId);
-  if(!project)throw new Error('项目不存在');
-  const employee=row("SELECT id,name,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL",employeeId);
-  if(!employee)throw new ToolError('RUNTIME_INCOMPATIBLE','请选择启用的员工','inspect_result',{},400);
-  if(runtimeController.settings(employee.id).backend!=='acp')throw new ToolError('RUNTIME_INCOMPATIBLE','该员工未选择 ACP 运行方式','inspect_result',{},409);
-  const provider=acpProviders.get(employee.id);
-  if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
-  if(permissions.decision(projectId,employee.id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能续跑','inspect_result',{},409);
-  if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
-  return {project,employee,provider};
-}
-/**
- * acpEmployeeOptions - 项目下可用于 ACP 续跑的员工
- *
- * 默认模式的独立入口：前端据此渲染可点入口，不依赖本机旧 CLI。
- */
-export function acpEmployeeOptions(projectId){
-  const project=row("SELECT id,path FROM projects WHERE id=?",projectId);
-  if(!project)throw new Error('项目不存在');
-  const employees=rows("SELECT id,name,runtime FROM employees WHERE enabled=1 AND deleted_at IS NULL").flatMap(employee=>{
-    if(runtimeController.settings(employee.id).backend!=='acp'||!acpProviders.get(employee.id))return [];
-    if(permissions.decision(projectId,employee.id)==='deny')return [];
-    return [{id:employee.id,name:employee.name,runtime:employee.runtime}];
-  });
-  return {projectId,cwd:project.path,employees};
-}
-/**
- * acpSessionCandidates - 由宿主亲自查询可导入的 ACP 会话
- *
- * 宿主启动代理跑一次 session/list，只返回 cwd 与项目路径完全一致的会话；
- * 同时带回查询时生效的绑定，调用方在 await 之后必须回头核对，防止等待期间配置漂移。
- */
-export async function acpSessionCandidates(projectId,employeeId){
-  const {listed}=await listAcpSessionsFor(projectId,employeeId);
-  return listed;
-}
-/** 内部版本：查询结果连同查询时生效的绑定一起返回，供创建任务时二次核对。 */
-async function listAcpSessionsFor(projectId,employeeId){
-  const {project,employee,provider}=acpResumeScope(projectId,employeeId);
-  const prepared=agentProviders.prepare(employee.id,employee.runtime,process.env,managerApiKeys());
-  const bound={employeeId:employee.id,cwd:project.path,providerCommand:provider.command,providerArgs:provider.args,providerVersion:provider.version};
-  const listed=await listAcpSessions({command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});
-  return {listed:{cwd:project.path,loadSession:listed.loadSession,sessions:listed.sessions},bound};
-}
-/** 查询后核对：员工、项目目录、代理命令/参数/版本、授权都不能在等待期间变化。 */
-function assertAcpBinding(projectId,bound,listed,sessionId){
-  const fresh=acpResumeScope(projectId,bound.employeeId);
-  if(fresh.project.path!==bound.cwd)throw new Error('查询期间项目目录已变化，请重新查询');
-  if(fresh.provider.command!==bound.providerCommand||JSON.stringify(fresh.provider.args)!==JSON.stringify(bound.providerArgs)||fresh.provider.version!==bound.providerVersion)throw new ToolError('RUNTIME_INCOMPATIBLE','查询期间 ACP 代理已变更，请重新查询','inspect_result',{},409);
-  if(!listed.loadSession)throw new ToolError('RUNTIME_INCOMPATIBLE','该 ACP 代理未声明会话加载能力，不能续跑历史','inspect_result',{},409);
-  if(!listed.sessions.some(item=>item.sessionId===sessionId))throw new ToolError('RUNTIME_INCOMPATIBLE','该会话不在宿主查询到的当前工作目录列表中，拒绝续跑','inspect_result',{},409);
-}
-/**
- * assertAcpDirectExecution - 无计划任务的专用启动校验
- *
- * 只对「原子创建并绑定导入会话」的 ACP 任务返回 true；其余情况返回 false，
- * 由 coordinator 按原规则拒绝。这里集中核对：导入绑定、项目/员工、ACP 运行方式、
- * 冻结的代理配置版本、完全授权，以及与当前目标路径和 prompt 哈希绑定的启动审批。
- */
-function assertAcpDirectExecution(task){
-  if(!task||task.plan_id)return false;
-  const saved=row("SELECT employee_id,cwd,provider_command,provider_args_json,provider_version FROM agent_acp_session_imports WHERE task_id=?",task.id);
-  if(!saved)return false;
-  if(saved.employee_id!==task.employee_id)throw new ToolError('RUNTIME_INCOMPATIBLE','任务执行员工与导入会话不一致，请重新创建任务','inspect_result',{},409);
-  const project=row("SELECT path FROM projects WHERE id=?",task.project_id);
-  if(!project||saved.cwd!==project.path)throw new ToolError('RUNTIME_INCOMPATIBLE','任务项目目录与导入会话不一致，请重新创建任务','inspect_result',{},409);
-  if(runtimeController.settings(saved.employee_id).backend!=='acp')throw new ToolError('RUNTIME_INCOMPATIBLE','该员工不再使用 ACP 运行方式，停止启动','inspect_result',{},409);
-  const provider=acpProviders.get(saved.employee_id);
-  if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','员工尚未配置 ACP 代理，停止启动','inspect_result',{},409);
-  let savedArgs=[];try{savedArgs=JSON.parse(saved.provider_args_json);}catch{throw new ToolError('RUNTIME_INCOMPATIBLE','导入的 ACP 代理配置已损坏，请重新创建任务','inspect_result',{},409);}
-  if(!Array.isArray(savedArgs))savedArgs=[];
-  if(provider.command!==saved.provider_command||JSON.stringify(provider.args)!==JSON.stringify(savedArgs)||provider.version!==saved.provider_version)throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理配置已变更，导入的会话不能继续，请重新创建任务','inspect_result',{},409);
-  if(permissions.decision(task.project_id,task.employee_id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','项目已把该员工设为只读，ACP 代理不能启动','inspect_result',{},409);
-  const approval=row("SELECT target_path,prompt_hash FROM approvals WHERE task_id=? AND action='start-agent-in-project' AND status IN ('pending','approved') ORDER BY rowid DESC LIMIT 1",task.id);
-  if(!approval||approval.target_path!==project.path||approval.prompt_hash!==createHash('sha256').update(task.prompt).digest('hex'))throw new Error('启动审批与当前任务内容或目录不一致，请重新创建任务并审批');
-  return true;
-}
-/**
- * createAcpSessionTask - 默认模式下创建「续跑已导入 ACP 会话」的直属任务
- *
- * 客户端只能给项目、员工、任务内容和会话 ID；会话必须由宿主当场 session/list 查到，
- * 再复制一份到任务绑定里。创建走既有 createTask（审批、预算、全授权与普通任务一致），
- * 绑定在同一个请求内完成，之后任何状态都不能再改这条任务的历史来源。
- */
-export async function createAcpSessionTask(input, continuation){
-  const projectId=String(input.projectId??'').trim();
-  const employeeId=String(input.employeeId??'').trim();
-  const prompt=String(input.prompt??'').trim();
-  const sessionId=String(input.sessionId??'').trim();
-  if(!projectId||!employeeId||!prompt||!sessionId)throw new ToolError('INVALID_ARGUMENTS','需要项目、ACP 员工、任务内容和已选会话','correct_input',{},400);
-  if(prompt.length>20000)throw new Error('任务内容过长');
-  const {listed,bound}=await listAcpSessionsFor(projectId,employeeId);
-  assertAcpBinding(projectId,bound,listed,sessionId);
-  if (continuation) {
-    const latest = row(`SELECT t.id,i.cwd,i.provider_command,i.provider_args_json,i.provider_version FROM tasks t
-      LEFT JOIN agent_acp_session_imports i ON i.task_id=t.id WHERE t.project_id=? AND t.conversation_id=? ORDER BY t.rowid DESC LIMIT 1`, projectId, continuation.conversationId);
-    if (latest?.id !== continuation.previousTaskId) throw new Error('查询期间会话已更新，请重新提交');
-    if (latest.cwd !== bound.cwd || latest.provider_command !== bound.providerCommand || latest.provider_args_json !== JSON.stringify(bound.providerArgs) || latest.provider_version !== bound.providerVersion) throw new Error('ACP 原连接或项目目录已变化，请重新导入会话');
-  }
-  const draft=createTask({projectId,employeeId,prompt,conversationId:continuation?.conversationId},(taskId)=>{
-    // 用查询时的目录（bound.cwd）落库：与 session/list 和 launch 的 sourcePath 同一来源。
-    db.prepare('INSERT INTO agent_acp_session_imports(task_id,employee_id,source_task_id,native_session_id,cwd,provider_command,provider_args_json,provider_version,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(taskId,bound.employeeId,continuation?.sourceTaskId??taskId,sessionId,bound.cwd,bound.providerCommand,JSON.stringify(bound.providerArgs),bound.providerVersion,now());
-  });
-  return {...draft,sessionId,cwd:bound.cwd,title:listed.sessions.find(item=>item.sessionId===sessionId)?.title??''};
-}
 export const instructCoordinationEmployee = coordinator.instructEmployee;
 export const superviseWorkerMessage = coordinator.superviseWorkerMessage;
 export const authenticateAgent = agentMailbox.authenticate;
@@ -2985,68 +1981,11 @@ export async function freezeHistoricalDelivery(id,input) {
   if(permissions.get(task.project_id).mode==='read_only')throw new Error('只读模式不能冻结交付');
   return (await codeHandoffs.freeze(task,input.fingerprint,()=>{if(permissions.get(task.project_id).mode==='read_only')throw new Error('只读模式不能冻结交付');}));
 }
-// ===== Agent 消息与工具通道 =====
-/**
- * receiveAgentMessages - 接收 Agent 消息（员工拉取）
- *
- * @param {Object} actor - 认证后的 Agent 信息（project_id, agent_id, task_id, run_id）
- * @returns {Array} 消息列表
- *
- * 员工通过此函数从信箱拉取发给自己的消息
- * 同时更新 run 的 mailbox_seen_at 时间戳
- */
-export function receiveAgentMessages(actor) {
-  db.prepare('UPDATE runs SET mailbox_seen_at=? WHERE id=?').run(now(),actor.run_id);
-  return receiveMessages({projectId:actor.project_id,agentId:actor.agent_id,targetTaskId:actor.task_id,targetRunId:actor.run_id});
-}
-export function sendAgentMessage(actor, input) {
-  if (typeof input.idempotencyKey!=='string' || !input.idempotencyKey.trim() || input.idempotencyKey.length>200) throw new Error('消息需要有效的幂等键');
-  let targetTaskId = actor.task_id;
-  let targetRunId = actor.run_id;
-  if (!['apix-director','director'].includes(input.to) && (input.to!==actor.agent_id || input.targetTaskId && input.targetTaskId!==actor.task_id)) {
-    const source = row('SELECT plan_id FROM tasks WHERE id=?',actor.task_id);
-    const target = row("SELECT t.id,t.plan_id,r.id AS run_id FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.id=? AND t.project_id=? AND t.employee_id=? AND t.status='running' AND r.status='running' ORDER BY r.rowid DESC LIMIT 1",input.targetTaskId ?? null,actor.project_id,input.to ?? null);
-    if (!target || !source?.plan_id || target.plan_id !== source.plan_id) throw new Error('同事交接须指定同一已批准计划中正在运行的目标任务');
-    targetTaskId=target.id; targetRunId=target.run_id;
-  }
-  if (input.replyTo) {
-    const request = row('SELECT * FROM agent_messages WHERE id=?',input.replyTo);
-    if (!request || request.project_id!==actor.project_id || request.to_agent!==actor.agent_id || request.target_task_id!==actor.task_id || request.target_run_id!==actor.run_id) throw new Error('不能回复其他任务或运行的消息');
-  }
-  const question=input.payload?.kind==='worker_question';
-  if(question){
-    const task=row('SELECT * FROM tasks WHERE id=?',actor.task_id);
-    if(input.to!=='apix-director'||input.type!=='request'||input.replyTo||runtimeController.details(actor.run_id).backend!=='cli'||!task?.plan_id)throw new Error('文本提问只支持当前 CLI 协作任务发给 ApiX');
-    coordinator.assertExecution(task);
-    const {question:text,options=[]}=input.payload;
-    if(typeof text!=='string'||!text.trim()||text.length>1000||!Array.isArray(options)||options.length>12||options.some(option=>typeof option!=='string'||!option.trim()||option.length>300))throw new Error('员工文本问题或候选项格式无效');
-    input={...input,payload:runtimeController.sanitize(actor.run_id,{kind:'worker_question',question:text.trim(),options}),timeoutMs:900000};
-  }
-  const bound={...input,projectId:actor.project_id,from:actor.agent_id,taskId:actor.task_id,targetTaskId,targetRunId,sourceRunId:actor.run_id,idempotencyKey:`run:${actor.run_id}:${input.idempotencyKey.trim()}`};
-  if(!question)return sendMessage(bound);
-  db.exec('SAVEPOINT cli_question_open');
-  try{
-    const message=sendMessage(bound);
-    if(!message.duplicate&&message.status!=='rejected')runtimeController.observe(actor.run_id,'interaction.opened',{interactionId:message.id,kind:'question',request:{answerFormat:'cli',questions:[{id:'text',question:message.payload.question,options:message.payload.options.map(label=>({label}))}]}});
-    db.exec('RELEASE cli_question_open');
-    return message;
-  }catch(error){db.exec('ROLLBACK TO cli_question_open; RELEASE cli_question_open');throw error;}
-}
-export function handleAgentMessage(actor, id, action, input) {
-  const message=messageDetails(id,actor.agent_id).message;
-  if(message.project_id!==actor.project_id || message.to_agent!==actor.agent_id || message.target_task_id!==actor.task_id || message.target_run_id!==actor.run_id) throw new Error('消息不属于当前任务与运行');
-  const cliReply=action==='complete'&&message.from_agent==='apix-director'&&message.type==='response'&&message.reply_to&&message.payload?.kind==='worker_question_answer';
-  const update=({ack:ackMessage,complete:completeMessage,nack:nackMessage})[action];
-  if(!cliReply)return update(id,{...input,agentId:actor.agent_id});
-  if(!['delivered','processing','completed'].includes(message.status))throw new Error('员工须先领取问题答复');
-  db.exec('SAVEPOINT cli_question_received');
-  try{
-    const result=update(id,{...input,agentId:actor.agent_id});
-    if(result.status==='completed')runtimeController.cliReplyReceived(actor.run_id,result.reply_to);
-    db.exec('RELEASE cli_question_received');
-    return result;
-  }catch(error){db.exec('ROLLBACK TO cli_question_received; RELEASE cli_question_received');throw error;}
-}
+export const { receiveAgentMessages, sendAgentMessage, handleAgentMessage, agentTeam } =
+  createAgentMessaging(store, {
+    runtimeController, receiveMessages, ackMessage, nackMessage, completeMessage,
+    messageDetails, sendMessage, listMailboxes, coordinator,
+  });
 export function employeeDetails(id){
   const details=employeeInsights.details(id);const capability=scheduling.profile(id);
   details.runs=details.runs.map(run=>({...run,runtimeInfo:runtimeController.details(run.id)}));
@@ -3072,11 +2011,6 @@ export async function inspectEmployeeRuntime(id){
   const prepared=agentProviders.prepare(id,'codex',process.env,managerApiKeys());
   const prefix=prepared.args.includes('--model')?prepared.args.slice(0,prepared.args.indexOf('--model')):prepared.args;
   const pending=inspectCodex({...command,prefix:[...command.prefix,...prefix]},prepared.env).finally(()=>runtimeInfoPending.delete(cacheKey));runtimeInfoPending.set(cacheKey,pending);return pending;
-}
-export function agentTeam(projectId, taskId) {
-  const source=taskId ? row('SELECT plan_id FROM tasks WHERE id=? AND project_id=?',taskId,projectId) : null;
-  return listMailboxes(projectId).map(m => ({id:m.agent_id,role:m.role,name:row('SELECT name FROM employees WHERE id=?',m.agent_id)?.name ?? m.agent_id,
-    tasks:source?.plan_id ? rows("SELECT t.id AS taskId,r.id AS runId,substr(t.prompt,1,200) AS instruction FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.project_id=? AND t.plan_id=? AND t.employee_id=? AND t.status='running' AND r.status='running'",projectId,source.plan_id,m.agent_id) : []}));
 }
 
 export { registerMailbox, listMailboxes, sendMessage, receiveMessages, ackMessage, nackMessage, completeMessage, rejectMessage, messageDetails, messageThread, messageEventsSince, acquireLock, renewLock, releaseLock, listLocks, attachMessageArtifact };
@@ -3162,15 +2096,3 @@ export const runInteractions=id=>{runtimeController.details(id);return runtimeCo
 export const answerRunInteraction=(id,interactionId,input)=>runtimeController.interactions.answer(id,interactionId,input);
 
 export const closeAgentRuntimes=()=>runtimeController.shutdown();
-
-export function projectFileTree(projectId, relativePath = '', showHidden = false) {
-  const project = row('SELECT * FROM projects WHERE id=?', projectId);
-  if (!project) throw new Error('项目不存在');
-  return listProjectFiles(project.path, relativePath, {showHidden});
-}
-
-export function projectFileContent(projectId, relativePath = '') {
-  const project = row('SELECT * FROM projects WHERE id=?', projectId);
-  if (!project) throw new Error('项目不存在');
-  return readProjectFilePreview(project.path, relativePath);
-}

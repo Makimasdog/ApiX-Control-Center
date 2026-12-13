@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 /**
  * Schema 漂移守卫
  *
- * 本仓库有 100+ 张表，DDL 分散在 control-plane.mjs 与 src/** 下 30 多个模块里，
+ * 本仓库有 100+ 张表，DDL 分散在 database.mjs 与 src/** 下 30 多个模块里，
  * 每处都用 CREATE TABLE IF NOT EXISTS 各自声明。谁先执行决定最终列集，
  * 后执行的同名不同列 DDL 会被静默忽略——这类漂移没有任何运行时提示。
  *
@@ -115,7 +115,7 @@ test('同名表的多处声明必须列定义一致', () => {
 });
 
 test('迁移版本必须从 1 连续到当前最新，不能跳号或重复登记', () => {
-  const source = readFileSync(join(root, 'control-plane.mjs'), 'utf8');
+  const source = readFileSync(join(root, 'src/infrastructure/database.mjs'), 'utf8');
   const versions = new Set();
   for (const match of source.matchAll(/INSERT (?:OR IGNORE )?INTO schema_migrations(?:\(version\))? VALUES \((\d+)\)/g)) versions.add(Number(match[1]));
   for (const match of source.matchAll(/version=(\d+)/g)) versions.add(Number(match[1]));
@@ -127,7 +127,7 @@ test('迁移版本必须从 1 连续到当前最新，不能跳号或重复登�
 });
 
 test('core tables 在迁移 14 之后具备查询索引', () => {
-  const source = readFileSync(join(root, 'control-plane.mjs'), 'utf8');
+  const source = readFileSync(join(root, 'src/infrastructure/database.mjs'), 'utf8');
   for (const expected of ['events_run', 'artifacts_run', 'tasks_project_status', 'tasks_plan', 'runs_task']) {
     assert.match(source, new RegExp(`CREATE INDEX IF NOT EXISTS ${expected}\\b`), `缺少索引 ${expected}`);
   }
