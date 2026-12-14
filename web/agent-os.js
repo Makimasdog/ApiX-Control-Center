@@ -1,3 +1,4 @@
+import {mountProjectOrganizer, pinnedFirst} from './dist/web/project-organizer.js';
 import {mountAgentCenter} from './dist/web/agent-center.js';
 import {mountAgentNavigator} from './dist/web/agent-navigator.js';
 import {html} from './dist/web/html.js';
@@ -234,7 +235,7 @@ function directorProposalValues() {
 function renderProjects() {
   const countNode = $("#sidebar-project-count");
   if (countNode) countNode.textContent = String(data.projects.length);
-  $("#sidebar-projects").innerHTML = data.projects.map((item) => {
+  $("#sidebar-projects").innerHTML = pinnedFirst(data.projects).map((item) => {
     const initial = (item.name || "P").trim().charAt(0).toUpperCase();
     return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}"><span class="project-initial" aria-hidden="true">${initial}</span><span class="sidebar-project-name">${item.name}</span></button>`;
   }).join("") || html`<div class="activity-empty">暂无项目</div>`;
@@ -706,6 +707,7 @@ async function selectProject(id) {
   if (selectedProjectId !== id) { toast("该请求的项目已不可用。"); return false; }
   return true;
 }
+mountProjectOrganizer(() => ({projects:data.projects, current:selectedProjectId}), api, selectProject, renderProjects);
 mountAgentCenter(labels, refresh, api, async (project, target) => {
   if (!await selectProject(project)) return;
   if (target.taskId && !target.runId) return openTask(target.taskId);

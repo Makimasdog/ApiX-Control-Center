@@ -791,6 +791,15 @@ dialog[open], .assistant-dialog[open] { animation: apix-dialog-in var(--dur-3) v
 @keyframes apix-dialog-in { from { opacity: 0; transform: translateY(8px) scale(.99); } to { opacity: 1; transform: none; } }
 dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { background: var(--overlay-backdrop); backdrop-filter: blur(6px); }
 .dialog-top, .dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3); padding: 0 0 var(--s-4); margin-bottom: var(--s-4); border-bottom: 1px solid var(--border); }
+#project-organizer { width: min(620px, 94vw); overflow: auto; overflow-wrap: anywhere; }
+#project-organizer section, #project-organizer article { display: grid; gap: var(--s-3); min-width: 0; }
+#project-organizer article { padding-block: var(--s-3); border-top: 1px solid var(--border); }
+#project-organizer section div, #project-organizer form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+#project-organizer input { flex: 1; min-width: 140px; }
+#project-organizer select { max-width: 100%; }
+#project-organizer p { margin: 0; color: var(--text-secondary); }
+#project-organizer [role=alert] { color: var(--danger); }
+#project-organizer [aria-pressed=true] { color: var(--accent); border-color: currentColor; }
 .dialog-top h2, .dialog-header h2 { font-size: var(--fs-h2); font-weight: 600; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--s-2); padding-top: var(--s-4); margin-top: var(--s-4); border-top: 1px solid var(--border); }
 .assistant-dialog label { display: flex; gap: var(--s-3); margin: var(--s-2) 0; padding: var(--s-3); border: 1px solid var(--border); border-radius: var(--r-control); cursor: pointer; }

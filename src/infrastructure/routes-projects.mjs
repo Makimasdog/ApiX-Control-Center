@@ -1,7 +1,8 @@
-import { registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
+import { projectWorktrees, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
 import { post } from './route-definition.mjs';
 
 export const projectsRoutes = [
+  post(/^\/api\/projects\/([^/]+)\/worktrees$/,({m,body})=>projectWorktrees(m[1],body),undefined,{strictOwner:true}),
   // ===== 基础数据增删改 =====
   // 项目 CRUD
   post(/^\/api\/projects$/,({body})=>({id:createProject(body)})),
