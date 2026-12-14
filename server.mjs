@@ -1,8 +1,9 @@
+import { attachWorkspaceTerminal } from './src/infrastructure/workspace-terminal.mjs';
 import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  knowledgeBase, toolGovernance, toolProgress, invokeAgentTool, authenticateAgent, agentTeam,
+  terminalDirectory, knowledgeBase, toolGovernance, toolProgress, invokeAgentTool, authenticateAgent, agentTeam,
   superviseWorkerMessage, receiveAgentMessages, sendAgentMessage, handleAgentMessage,
   closeAgentRuntimes, closeMcpConnections, assistantChannels, assistantGateway, botAutomations,
 } from './control-plane.mjs';
@@ -12,8 +13,9 @@ import { createHttpHandler } from './src/infrastructure/http-handler.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const port = Number.parseInt(process.env.PORT ?? "4173", 10);
+const ownerAccess = createOwnerAccess(port);
 const handler = createHttpHandler({
-  root, port, ownerAccess: createOwnerAccess(port), apiRoutes,
+  root, port, ownerAccess, apiRoutes,
   agent: { authenticateAgent, agentTeam, superviseWorkerMessage, receiveAgentMessages,
     sendAgentMessage, handleAgentMessage, invokeAgentTool },
   projectTools: { knowledgeBase, toolGovernance, toolProgress },
@@ -26,13 +28,14 @@ const server = createServer(handler).listen(port, "127.0.0.1", () => {
   if(standalone)assistantChannels.start(process.env.APIX_MESSAGE_CHANNELS??'');
   process.stdout.write(`ApiX Web: http://127.0.0.1:${port}\n`);
 });
+const stopTerminals = attachWorkspaceTerminal(server,port,ownerAccess,terminalDirectory);
 // ===== 优雅退出 =====
 // SIGINT（Ctrl+C）或 SIGTERM 信号触发：
 // 1. 同时关闭外部 MCP 连接与新后端运行，保留旧 CLI 的恢复语义
 // 2. 10 秒兜底定时器避免关闭无限等待；未确认的运行在重启后仍按 unknown 处理（unref 不阻塞进程退出）
 // shuttingDown 标志防止信号重复触发导致多次退出
 let shuttingDown=false;
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{if(shuttingDown)return;shuttingDown=true;assistantGateway.stop();botAutomations.stop();server.close();setTimeout(()=>process.exit(0),10000).unref();void Promise.allSettled([assistantChannels.stop(),closeMcpConnections(),closeAgentRuntimes()]).finally(()=>process.exit(0));});
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{if(shuttingDown)return;shuttingDown=true;assistantGateway.stop();botAutomations.stop();server.close();setTimeout(()=>process.exit(0),10000).unref();void Promise.allSettled([stopTerminals(),assistantChannels.stop(),closeMcpConnections(),closeAgentRuntimes()]).finally(()=>process.exit(0));});
 // ===== 未捕获错误兜底 =====
 // 此前没有任何兜底：漏一个 .catch 就会按 Node 默认行为直接杀进程，
 // 所有在跑的 Agent 会留在无法核对的中间态，而 stderr 里什么都没有。
@@ -46,6 +49,7 @@ process.on('uncaughtException', error => {
   reportFatal('uncaught exception', error);
   if (shuttingDown) return;
   shuttingDown = true;
+  server.close();
   setTimeout(() => process.exit(1), 10000).unref();
-  void Promise.allSettled([closeMcpConnections(), closeAgentRuntimes()]).finally(() => process.exit(1));
+  void Promise.allSettled([stopTerminals(), closeMcpConnections(), closeAgentRuntimes()]).finally(() => process.exit(1));
 });

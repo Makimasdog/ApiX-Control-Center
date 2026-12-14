@@ -24,6 +24,9 @@ import {join} from 'node:path';
  * 样式文件通过数组批量生成，保持 URL 路径稳定而源文件可自由重组。
  */
 const assets = new Map([
+  ['xterm.css','node_modules/@xterm/xterm/css/xterm.css'],
+  ['xterm.mjs','node_modules/@xterm/xterm/lib/xterm.mjs'],
+  ['addon-fit.mjs','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'],
   ['index.html', 'web/index.html'],
   ['agent-os.js', 'web/agent-os.js'],
   ['owner-login.js','web/owner-login.js'],

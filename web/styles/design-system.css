@@ -1524,6 +1524,15 @@ body:has(#page-assistant.active-page) { --sidebar-bg: color-mix(in srgb, var(--s
 .workspace-tab [aria-selected=true] span { color: var(--text-primary); font-weight: 500; }
 #page-assistant.reading-file .assistant-main > :not(.assistant-header,.workspace-files-preview), #page-assistant:not(.reading-file) .workspace-files-preview { display: none; }
 .assistant-main > .workspace-files-preview { flex: 1; overflow: hidden; }
+#page-assistant.using-terminal .assistant-main > :not(.assistant-header,.terminal-pane), .terminal-pane[hidden] { display: none; }
+#page-assistant .assistant-header-actions > #workspace-terminal { color: var(--accent); background: var(--accent-subtle); }
+.terminal-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; background: var(--surface); color: var(--text-primary); }
+.terminal-tools, .terminal-pane [role=status]:not(:empty) { display: flex; align-items: center; gap: 8px; padding: 6px 12px; color: var(--text-secondary); font-size: 12px; background: var(--sidebar-bg); }
+.terminal-tools span { flex: 1; }
+.terminal-tools button { flex: none; font-size: 12px; }
+.terminal-screen { flex: 1; min-height: 0; overflow: hidden; margin: 8px 0 8px 12px; }
+.terminal-screen .xterm { height: 100%; }
+.terminal-screen .xterm-helper-textarea { min-height: 0; padding: 0; border: none; }
 #page-assistant .assistant-main:has(.assistant-welcome) .assistant-compose-wrap { margin-bottom: 0; }
 #page-assistant .assistant-main:has(.assistant-welcome) .assistant-transcript-stage { margin-block: auto; }
 .assistant-welcome h1 { font-size: 21px; }

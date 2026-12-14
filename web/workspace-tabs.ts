@@ -1,6 +1,7 @@
+import {mountTerminals} from './workspace-terminal.js';
 import {html} from './html.js';
 
-type Tab = {kind:'chat'|'file'; id:string; title:string};
+type Tab = {kind:'chat'|'file'|'terminal'; id:string; title:string};
 const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
 
 export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
@@ -10,6 +11,11 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
   let recent:string[] = [];
   let project = '';
   let active = '';
+  const terminals = mountTerminals(root,()=>project,id=>open({kind:'terminal',id,title:'终端 '+id}));
+  function selectTab(tab:Tab) {
+    if(tab.kind==='terminal') open(tab);
+    else select(tab);
+  }
   function revealActive() {
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     current?.parentElement?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -21,7 +27,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
     const focused = list.contains(document.activeElement);
     list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
       <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='file'?'file':'chat'}"/></svg><span>${tab.kind==='file'?tab.title.split('/').pop():tab.title}</span>
+        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind}"/></svg><span>${tab.kind==='file'?tab.title.split('/').pop():tab.title}</span>
       </button>` + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     if(focused) current?.focus({preventScroll:true});
@@ -32,6 +38,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
     tabs.set(active,tab);
     recent = [...recent.filter(id=>id!==active),active];
     root.classList.toggle('reading-file',tab.kind==='file');
+    terminals.show(tab.kind==='terminal'?tab.id:'');
     render();
   }
   function remove(id:string) {
@@ -41,27 +48,28 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
   function close(id:string) {
     const tab = tabs.get(id);
     if(!tab?.id) return;
+    if(tab.kind==='terminal') terminals.close(tab.id);
     remove(id);
-    if(id===active) select(tabs.get(recent.at(-1)??'') ?? {kind:'chat',id:'',title:'主对话'});
+    if(id===active) selectTab(tabs.get(recent.at(-1)??'') ?? {kind:'chat',id:'',title:'主对话'});
     else render();
   }
   back.onclick = () => {
     const previous = tabs.get(recent.at(-2)??'');
-    if(previous) select(previous);
+    if(previous) selectTab(previous);
   };
   list.onclick = event => {
     const button = (event.target as Element).closest('button');
     if(!button) return;
     if(button.dataset.dismiss) close(button.dataset.dismiss);
     const tab = tabs.get(button.dataset.tab??'');
-    if(tab && key(tab)!==active) select(tab);
+    if(tab && key(tab)!==active) selectTab(tab);
   };
   list.onkeydown = event => {
     const items = [...tabs.values()];
     const index = items.findIndex(tab=>key(tab)===active);
     const targets:Record<string,number> = {Home:0,End:items.length-1,ArrowLeft:index-1,ArrowRight:index+1};
     if(event.key==='Delete') close(active);
-    else if(Object.hasOwn(targets,event.key)) select(items[(targets[event.key]!+items.length)%items.length]!);
+    else if(Object.hasOwn(targets,event.key)) selectTab(items[(targets[event.key]!+items.length)%items.length]!);
     else return;
     event.preventDefault();
     list.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
@@ -69,6 +77,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
   return {
     chat(projectId:string,id:string,title?:string) {
       if(project!==projectId) {
+        terminals.clear();
         tabs.clear(); recent=[]; project=projectId;
       }
       if(id) remove('chat:');

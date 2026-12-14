@@ -1382,6 +1382,11 @@ for (const task of recoveredTasks) coordinator.recordTask(task.id, 'runtime.reco
 export const listCoordinationSessions = coordinator.listSessions;
 export const coordinationSessionDetails = coordinator.sessionDetails;
 export const coordinationCollaborationActivity = coordinator.collaborationActivity;
+export function terminalDirectory(id) {
+  const project = assistantProject(id);
+  if (permissions.get(id).mode !== 'full_access') throw new Error('需要项目完全访问权限');
+  return project.path;
+}
 export const projectWorktrees = createProjectWorktrees({project:id=>assistantProject(id),permissions,dataDir,projectAtDirectory,createProject});
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
 async function reviewNativeWorkerQuestion(runId,request,signal){
