@@ -42,7 +42,8 @@ try {
   await page.locator('[data-create-project]').waitFor();
   assert(await page.locator('#assistant-files-pane').isHidden());
   await screenshot('empty');
-  await page.unroute('**/api/snapshot');
+  // 初次加载可能同时请求多份快照，等已开始的响应全部写回后再刷新页面。
+  await page.unrouteAll({behavior:'wait'});
   const beta=await h.request('/api/projects',{name:'设计手册',path:join(h.project,'docs')});
   await h.request('/api/projects',{name:'组件示例',path:join(h.project,'public')});
   await page.evaluate(id=>localStorage.setItem('apix.selectedProject',id),h.projectId);
