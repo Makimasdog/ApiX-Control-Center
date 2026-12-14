@@ -1,3 +1,4 @@
+import {mountSessionTools} from './dist/web/session-tools.js';
 import {mountAgentCenter} from './dist/web/agent-center.js';
 import {mountAgentNavigator} from './dist/web/agent-navigator.js';
 import {html} from './dist/web/html.js';
@@ -41,7 +42,7 @@ async function api(path, body) {
 }
 function toast(message) {
   $(".toast.show")?.classList.remove("show");
-  const element = $("#agent-center[open] .toast") ?? $("#toast");
+  const element = $(".session-tools[open] .toast") ?? $("#agent-center[open] .toast") ?? $("#toast");
   element.textContent = message; element.classList.add("show");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => element.classList.remove("show"), 3500);
 }
@@ -313,7 +314,13 @@ function renderWorkspace() {
   const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100 || selectedConversationId !== lastRenderedConversationId;
   $("#message-count").textContent = String(tasks.length);
   $("#activity-count").textContent = String(events.length).padStart(2, "0");
-  $("#chat-list").innerHTML = tasks.length ? tasks.map((item) => {
+  $("#chat-list").innerHTML = tasks.length ? renderSessionRows(tasks) : html`<div class="chat-empty"><h3>新会话</h3><p>${selectedProjectId ? "选择 Agent，提交第一轮任务。" : "先在侧栏选择或添加项目。"}</p></div>`;
+  $("#activity-list").innerHTML = events.map((item) => html`<div class="activity-item"><span class="activity-icon tool">` + (icon(item.kind.includes("tool") ? "terminal" : "clock")) + html`</span><div class="activity-main"><div class="activity-title-line"><strong>${item.kind}</strong><time>${time(item.created_at)}</time></div><p>${summary(item)}</p><div class="activity-file">${item.source}</div></div></div>`).join("") || html`<div class="activity-empty">当前任务暂无 Agent 事件。</div>`;
+  if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
+  lastRenderedConversationId = selectedConversationId;
+}
+function renderSessionRows(tasks) {
+  return tasks.map((item) => {
     const run = runFor(item.id);
     const approval = data.approvals.find((entry) => entry.task_id === item.id && entry.status === "pending");
     const response = item.result || (item.status === "awaiting_approval" ? "等待你审批启动。" : item.status === "running" ? "Agent 正在运行，结果将由本地服务记录。" : "暂无交付内容。");
@@ -322,10 +329,7 @@ function renderWorkspace() {
       + (run?.status === "running" ? html`<button class="text-action" data-stop="${run.id}">停止运行</button>` : "")
       + (item.status === "completed" ? html`<button class="text-action" data-accept="${item.id}">验收通过</button><button class="text-action" data-revise="${item.id}">需要修改</button>` : "")
       + html`</div></div></article>`;
-  }).join("") : html`<div class="chat-empty"><h3>新会话</h3><p>${selectedProjectId ? "选择 Agent，提交第一轮任务。" : "先在侧栏选择或添加项目。"}</p></div>`;
-  $("#activity-list").innerHTML = events.map((item) => html`<div class="activity-item"><span class="activity-icon tool">` + (icon(item.kind.includes("tool") ? "terminal" : "clock")) + html`</span><div class="activity-main"><div class="activity-title-line"><strong>${item.kind}</strong><time>${time(item.created_at)}</time></div><p>${summary(item)}</p><div class="activity-file">${item.source}</div></div></div>`).join("") || html`<div class="activity-empty">当前任务暂无 Agent 事件。</div>`;
-  if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
-  lastRenderedConversationId = selectedConversationId;
+  }).join("");
 }
 function summary(event) {
   const value = event.payload;
@@ -431,7 +435,7 @@ document.addEventListener("click", async (event) => {
     const selected = data.tasks.find((item) => item.id === approval?.task_id);
     const destination = data.projects.find((item) => item.id === selected?.project_id);
     if (!selected || !destination) return;
-    if (!(await confirmAction("审批启动 Agent", `Agent：${selected.employee_name ?? names[selected.runtime] ?? selected.runtime}\n项目目录：${destination.path}\n\nAgent 将按项目和运行时的授权读取或修改文件。`))) return;
+    if (!(await confirmAction("审批启动 Agent", `Agent：${selected.employee_name ?? names[selected.runtime] ?? selected.runtime}\n项目目录：${destination.path}\n任务：${selected.prompt.slice(0, 180)}\n\nAgent 将按项目和运行时的授权读取或修改文件。`))) return;
     await mutate(`/api/approvals/${d.approve}`, { approved: true });
   } else if (d.reject) await mutate(`/api/approvals/${d.reject}`, { approved: false });
   else if (d.stop) await mutate(`/api/runs/${d.stop}/stop`, {});
@@ -706,6 +710,12 @@ async function selectProject(id) {
   if (selectedProjectId !== id) { toast("该请求的项目已不可用。"); return false; }
   return true;
 }
+mountSessionTools({
+  state: () => ({data, project: project(), conversationId: selectedConversationId}),
+  rows: renderSessionRows, refresh, confirm: confirmAction,
+  submit: body => api('/api/agent-sessions/turns', body),
+  select: selectConversation, toast
+});
 mountAgentCenter(labels, refresh, api, async (project, target) => {
   if (!await selectProject(project)) return;
   if (target.taskId && !target.runId) return openTask(target.taskId);

@@ -55,3 +55,25 @@
 #assistant-worker-interactions label{display:block;margin:8px 0}
 #assistant-worker-interactions textarea{display:block;width:100%;min-height:48px;resize:vertical}
 #assistant-workers .agent-worker-failure{display:block;color:var(--danger);line-height:1.5;margin-top:6px;overflow-wrap:anywhere;max-height:5em;overflow:auto}
+
+.conversation-context:has(#open-split){flex-wrap:wrap;height:auto}
+.conversation-context #workspace-project{min-width:0;max-width:100%}
+.session-tools.editor-dialog{width:min(94vw,580px);max-height:94dvh;overflow:auto}
+.session-tools.split[open]{display:flex;flex-direction:column;width:96vw;max-width:1600px;height:94dvh}
+.session-tools h2{overflow-wrap:anywhere}
+.session-tools .tool-body,.session-tools label{display:grid;gap:10px;min-width:0}
+.session-tools :is(input,select,textarea){min-width:0;width:100%;padding:8px;color:inherit;background:transparent;border:1px solid var(--border);border-radius:8px;font:inherit}
+.session-tools :is(header,footer){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.session-tools header select{flex:1}
+.session-tools :is(footer span,small){color:var(--text-muted);font-size:var(--fs-caption)}
+.session-tools.split .tool-body{flex:1;min-height:0;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:100%}
+.session-tools section{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:10px;border:1px solid var(--border);border-radius:12px;padding:12px;min-width:0}
+.session-tools .pane-history{overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:14px}
+.session-tools .chat-row{flex:none}
+.session-tools .message-footer{flex-wrap:wrap}
+.session-tools.split textarea{resize:none}
+@media(max-width:760px){
+  .session-tools.split .tool-body{grid-template-columns:100%;grid-template-rows:repeat(2,minmax(320px,1fr));overflow:auto}
+  .session-tools section{padding:6px;gap:6px}
+  .session-tools.split[open]{padding:10px}
+}
