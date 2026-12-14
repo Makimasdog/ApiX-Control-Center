@@ -18,7 +18,7 @@ async function repository(path,storage) {
   try {
     if (!isAbsolute(path) || relative(real(path),resolve(path)) || !outside(path,storage)) throw new Error();
     // 内部数据目录只开放本模块分配的工作树，排除任务沙箱与运行状态。
-    if (!outside(storage,path) && !/^project-worktree-[a-f0-9-]{36}$/.test(relative(storage,path))) throw new Error();
+    if (!outside(storage,path) && !/^project-worktree-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(relative(storage,path))) throw new Error();
     const [root,common] = (await run(path,'rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir')).trimEnd().split(/\r?\n/);
     if (relative(real(root),path)) throw new Error();
     return real(common);

@@ -35,7 +35,14 @@ test('所有者按项目读取、创建和导入真实工作树，拒绝越界�
   await h.request(`/api/projects/${nested.id}/worktrees`,{action:'list'},400);
   await git(h.project,['worktree','add','--detach','--lock',join(h.dir,'分离 工作树'),'HEAD']);
   await git(h.project,['worktree','add','-b','internal',join(h.dir,'data','task'),'HEAD']);
+  await git(h.project,['worktree','add','-b','malformed',join(h.dir,'data','project-worktree-'+'a'.repeat(36)),'HEAD']);
   const updated = await list();
+  assert.equal(updated.trees.find(tree=>tree.branch==='malformed').unavailable,true);
+  await h.request('/api/permissions',{projectId:imported.id,subject:'apix',mode:'ask_approval',version:0});
+  const importedUrl = `/api/projects/${imported.id}/worktrees`;
+  assert.equal((await h.request(importedUrl,{action:'list'})).canWrite,false);
+  await h.request(importedUrl,{action:'create',branch:'needs-approval'},400);
+  assert.equal(updated.canWrite,true);
   const detached = updated.trees.find(tree=>tree.locked);
   assert.equal(detached.branch,undefined);
   assert.equal(detached.dirty,false);

@@ -82,6 +82,7 @@ import { isLoopbackModelUrl,getProviderConfig } from "./dist/src/models/model-pr
 import {inferModel,directModelSettings} from './dist/src/models/model-backend.js';
 import { normalizeWorkerEvent } from "./dist/src/agents/worker-events.js";
 import { createAgentMailbox } from "./dist/src/messaging/agent-mailbox.js";
+import { activityInsights } from "./dist/src/agents/activity-insights.js";
 import { createEmployeeInsights } from "./dist/src/agents/employee-insights.js";
 import { workerPrompt } from "./dist/src/agents/worker-context.js";
 import {createScheduling,overlaps,taskProfile} from './dist/src/coordination/scheduling.js';
@@ -172,6 +173,7 @@ function markBotWakeConsumed(wake){
 const tokenUsage=createTokenUsage(store);
 const projectMemory=createProjectMemory(store);
 const employeeInsights = createEmployeeInsights(store);
+export const projectActivity = (projectId, query) => activityInsights(store, projectId, query);
 const memory = createEventMemory(store);
 // A process cannot be safely reattached after a control-plane restart.
 // 启动恢复：将上次未完成的运行和任务标记为 'unknown'，状态写与 task.status_changed 账本证据同事务。

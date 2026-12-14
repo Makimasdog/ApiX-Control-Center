@@ -72,14 +72,17 @@
         </div>
 
         <button type="button" id="agent-navigator-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>快速导航<kbd>Ctrl / ⌘ K</kbd></button>
-        <button type="button" id="agent-center-open" aria-haspopup="dialog">Agent 中心</button>
+        <div class="activity-shortcuts">
+          <button type="button" id="agent-center-open" aria-haspopup="dialog">Agent 中心</button>
+          <button type="button" id="activity-open" aria-haspopup="dialog">活动与用量</button>
+        </div>
         <div class="sidebar-mode-switch" role="group" aria-label="工作视图切换">
           <button type="button" class="sidebar-mode-btn nav-item nav-primary is-active" data-page-target="assistant" data-mode-jump="assistant" aria-pressed="true" aria-label="主对话"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>主对话</span></button>
           <button type="button" class="sidebar-mode-btn" data-mode-jump="workspace" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg><span>Agent 会话</span></button>
           <button type="button" class="sidebar-mode-btn" data-mode-jump="coordinator" aria-pressed="false" aria-label="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><span>协作进度</span><span id="decision-gate-badge" class="nav-badge" hidden></span></button>
         </div>
 
-        <details class="sidebar-section sidebar-group sidebar-group-projects project-section" id="sidebar-projects-section" open>
+        <details class="sidebar-section sidebar-group sidebar-group-projects" id="sidebar-projects-section" open>
           <summary class="sidebar-group-summary">
             <span class="sidebar-group-title"><svg class="icon group-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg><span>项目</span></span>
             <span class="section-heading-right"><button type="button" class="text-action" id="project-organizer-open" aria-haspopup="dialog">整理</button><span id="sidebar-project-count" class="sidebar-project-count">0</span><button type="button" class="icon-button tiny" id="sidebar-add-project" title="添加项目" aria-label="添加项目"><svg class="icon"><use href="#icon-plus"/></svg></button></span>
@@ -161,7 +164,7 @@
         <main id="page-workspace" class="page workspace-page">
           <section class="conversation-area">
             <div class="conversation-header"><div><h1>Agent 会话</h1><p>在当前项目中并行运行多个 Agent，并回到各自的会话继续工作。</p></div><div class="card-actions"><button class="outline-button" data-page-target="missions">运行记录</button><button class="primary-button" id="new-conversation"><svg class="icon"><use href="#icon-plus"/></svg>新建会话</button></div></div>
-            <div class="conversation-context"><label for="workspace-project" class="context-label">当前项目</label><select id="workspace-project" class="context-project"></select><span class="context-separator"></span><span class="context-label"><span id="message-count">0</span> 轮</span></div>
+            <div class="conversation-context"><label for="workspace-project" class="context-label">当前项目</label><select id="workspace-project" class="context-project"></select><span class="context-separator"></span><span class="context-label"><span id="message-count">0</span> 轮</span><button class="text-action" id="open-split">双栏会话</button><button class="text-action" id="open-templates">Agent 模板</button></div>
             <div class="conversation-switcher"><div class="conversation-switcher-heading"><strong id="conversation-name">新对话</strong><span>项目内对话</span></div><div id="conversation-list" class="conversation-list" aria-label="当前项目的对话"></div></div>
             <div id="chat-scroll" class="chat-scroll"><div id="chat-list" class="chat-list" aria-live="polite"></div></div>
             <div class="composer-wrap"><p class="demo-notice">每轮启动需审批。手动会话共享项目目录，需要隔离改动时请在协作计划中使用独立 worktree。</p><form id="chat-form" class="composer"><textarea id="chat-input" rows="2" maxlength="20000" placeholder="输入要交给 Agent 的任务…" aria-label="任务内容" required></textarea><div class="composer-bottom"><div class="composer-hints"><select id="session-agent" aria-label="会话 Agent"></select><span id="session-agent-status" role="status"></span></div><button class="send-button" type="submit" aria-label="提交本轮"><svg class="icon"><use href="#icon-send"/></svg></button></div></form></div>
