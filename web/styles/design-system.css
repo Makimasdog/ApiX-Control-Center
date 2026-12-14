@@ -939,6 +939,27 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .sidebar-top-tools .brand { margin-bottom: 0; flex: 1; min-width: 0; }
 .sidebar-quick-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 
+#agent-navigator-open {
+  display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2); margin-bottom: var(--s-2);
+  border: 1px solid var(--border); border-radius: var(--r-control); background: var(--surface); color: var(--text-primary);
+}
+#agent-navigator-open kbd { margin-left: auto; font: inherit; font-size: var(--fs-caption); color: var(--text-muted); }
+#agent-navigator { width: min(560px, 94vw); }
+#agent-navigator header, .navigator-controls, #navigator-list [role="option"] {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-2);
+}
+.navigator-controls { margin-block: var(--s-3); }
+.navigator-controls input { flex: 1; min-width: 0; }
+.navigator-controls select { width: auto; }
+#agent-navigator small, #agent-navigator p { display: block; color: var(--text-muted); font-size: var(--fs-caption); }
+#navigator-list { max-height: 50dvh; overflow: auto; margin-block: var(--s-2); }
+#navigator-list [role="option"] { padding: var(--s-3); border-radius: var(--r-control); cursor: pointer; }
+#navigator-list [role="option"] div { min-width: 0; }
+#navigator-list :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#navigator-list span { flex: none; font-size: var(--fs-caption); }
+#agent-navigator-open:hover, #navigator-list [role="option"]:hover { background: var(--surface-hover); }
+#navigator-list [aria-selected="true"] { background: var(--surface-inset); box-shadow: inset 3px 0 var(--accent); }
+
 .sidebar-mode-switch {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
   padding: 3px; margin-bottom: var(--s-3);

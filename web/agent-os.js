@@ -1,3 +1,4 @@
+import {mountAgentNavigator} from './dist/web/agent-navigator.js';
 import {html} from './dist/web/html.js';
 import './dist/web/agent-run-view.js';
 import {showTaskEvents} from './dist/web/task-events.js';
@@ -684,7 +685,10 @@ function selectConversation(id, projectId = selectedProjectId) {
   renderConversations();
   renderWorkspace();
 }
+let projectSelection = 0;
 async function selectProject(id) {
+  const selection = ++projectSelection;
+  $("#agent-navigator[open]")?.close();
   if (selectedProjectId !== id) {
     selectConversation(null,id);
     localStorage.setItem("apix.selectedProject", id);
@@ -695,14 +699,33 @@ async function selectProject(id) {
     $("#run-filter").value = "";
     renderTasks();
   }
-  return refresh();
+  if (!await refresh() || selection !== projectSelection) return false;
+  if (selectedProjectId !== id) { toast("该请求的项目已不可用。"); return false; }
+  return true;
 }
+mountAgentNavigator(() => data, labels, async entry => {
+  if (!await selectProject(entry.project_id)) return;
+  if (entry.kind === "workspace") {
+    if (!data.conversations.some(c => c.id === entry.id && c.project_id === entry.project_id)) {
+      toast("该 Agent 会话已不可用。");
+      return;
+    }
+    selectConversation(entry.id);
+    go("workspace");
+    await refresh();
+  } else if (entry.kind === "assistant") {
+    go("assistant");
+    document.dispatchEvent(new CustomEvent("apix:open-assistant", {detail:entry.id}));
+  } else {
+    document.dispatchEvent(new CustomEvent("apix:open-goal", {detail:entry.id}));
+  }
+});
 async function openTask(id, showDetails = false) {
   if (!data.tasks.some(item=>item.id === id)) await refresh();
   const selected = data.tasks.find(item=>item.id === id);
   if (!selected) { toast("找不到该任务"); return; }
   if (!showDetails && selected.conversation_id) {
-    await selectProject(selected.project_id);
+    if (!await selectProject(selected.project_id)) return;
     selectConversation(selected.conversation_id);
     selectedTaskId = id;
     go("workspace");
@@ -718,7 +741,6 @@ async function openTask(id, showDetails = false) {
 document.addEventListener("apix:select-project", (event) => void selectProject(event.detail));
 window.apixDesktop?.onWorkerRequest(async ({projectId, sessionId, interactionId}) => {
   if (!await selectProject(projectId)) return;
-  if (selectedProjectId !== projectId) { toast("该请求的项目已不可用。"); return; }
   go("assistant");
   document.dispatchEvent(new CustomEvent("apix:open-assistant", {detail:{id:sessionId,interactionId}}));
 });
