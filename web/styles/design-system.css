@@ -949,8 +949,24 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 #agent-center article { padding-block: var(--s-3); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 #agent-center p { margin-block: var(--s-2); }
 #agent-center small { color: var(--text-muted); }
-#agent-center-open:hover { background: var(--surface-hover); }
-#agent-center-open, #agent-navigator-open {
+.activity-shortcuts, #activity-insights header, #activity-insights footer, .activity-filters, .activity-metrics {
+  display: flex; gap: var(--s-2); flex-wrap: wrap; align-items: center; justify-content: space-between;
+}
+.activity-shortcuts button { flex: 1; justify-content: center; white-space: nowrap; }
+#activity-insights { width: min(760px, 94vw); max-height: 90dvh; overflow: auto; color: var(--text-primary); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#activity-insights :is(button, input, select) { min-height: 44px; min-width: 44px; }
+#activity-insights section { max-height: 38dvh; overflow-y: auto; }
+#activity-insights article { border-top: 1px solid var(--border); padding-block: var(--s-3); display: flow-root; }
+#activity-insights article button { float: right; }
+#activity-insights small { color: var(--text-muted); }
+#activity-insights p, #activity-insights details, #activity-insights footer, .activity-filters { margin-block: var(--s-2); }
+.activity-filters { align-items: end; }
+.activity-filters label { display: grid; flex: 1 1 140px; min-width: 0; }
+.activity-filters :is(input, select) { width: 100%; min-width: 0; }
+.activity-metrics div { flex: 1 1 120px; padding: var(--s-2); border: 1px solid var(--border); border-radius: var(--r-control); }
+.activity-metrics strong { display: block; font-size: 1.2rem; }
+#activity-open:hover, #agent-center-open:hover { background: var(--surface-hover); }
+#activity-open, #agent-center-open, #agent-navigator-open {
   display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2); margin-bottom: var(--s-2);
   border: 1px solid var(--border); border-radius: var(--r-control); background: var(--surface); color: var(--text-primary);
 }

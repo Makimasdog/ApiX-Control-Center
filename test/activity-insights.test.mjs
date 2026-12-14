@@ -1,0 +1,61 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {join} from 'node:path';
+import {startDeliveryFixture} from './delivery-fixture.mjs';
+import {estimateCost} from '../dist/web/activity-insights.js';
+
+test('活动按项目与时间隔离，运行、重试、缓存和结算不重计',async()=>{
+  const h=await startDeliveryFixture({startupMs:45000});
+  const db=new DatabaseSync(join(h.dir,'data','apix.sqlite'));
+  const url='/api/activity-insights?projectId='+h.projectId;
+  const at='2026-02-01T00:00:00.000Z',end='2026-02-02T00:00:00.000Z';
+  try{
+    await h.request('/api/activity-insights',undefined,400);
+    await h.request(url+'&from=bad',undefined,400);
+    await h.request(url+'&from='+end+'&to='+at,undefined,400);
+    await h.request(url+'&page=-1',undefined,400);
+    assert.equal((await h.request(url)).totals.input,null);
+    const session=await h.request('/api/assistant/sessions',{projectId:h.projectId});
+    const usage=db.prepare(`INSERT INTO model_token_usage(id,invocation_id,attempt,project_id,session_id,purpose,provider,model,api_type,status,input_tokens,output_tokens,cached_input_tokens,estimated_prompt_tokens,created_at)
+      VALUES (?,?,?,?,?,'assistant_loop','local','demo','api',?,?,?,?,9999,?)`);
+    usage.run('a','inv',1,h.projectId,session.id,'failed',0,null,null,at);
+    usage.run('b','inv',2,h.projectId,session.id,'completed',100,10,80,at);
+    usage.run('c','later',1,h.projectId,null,'pending',null,null,null,end);
+    usage.run('d','other',1,'another',session.id,'completed',500,50,null,at);
+    db.prepare(`INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at) VALUES('t',?,'codex','private prompt','completed',?,?)`).run(h.projectId,at,at);
+    for(const id of ['first','next','missing']){
+      db.prepare(`INSERT INTO runs(id,task_id,runtime,status,status_source,started_at) VALUES (?,'t','codex','completed','test',?)`).run(id,at);
+      if(id!=='missing')db.prepare(`INSERT INTO apix_run_usage VALUES (?,50,5,20,'codex-jsonl',?)`).run(id,at);
+    }
+    db.prepare("UPDATE runs SET ended_at=? WHERE id='first'").run(at);
+    db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at) VALUES('review','t','private action','approved',?)").run(at);
+    const cost=db.prepare(`INSERT INTO scheduling_reservations VALUES (?,?,NULL,999,?,?,?,?)`);
+    cost.run('first',h.projectId,'USD','settled',0,at);
+    cost.run('next',h.projectId,'USD','reserved',null,at);
+    const range=url+'&from='+at+'&to='+end;
+    const {events,totals:t,costs}=await h.request(range);
+    assert.equal(events.length,8);
+    assert.equal(events.find(e=>e.kind==='ended').actual,null);
+    assert.equal(events.find(e=>e.kind==='approval').taskId,'t');
+    assert.equal(JSON.stringify(events).includes('private prompt'),false);
+    assert.equal(events.find(e=>e.id==='b').sessionId,session.id);
+    assert.equal(events.find(e=>e.id==='first').taskId,'t');
+    assert.deepEqual([t.runs,t.calls,t.failures,t.input,t.output,t.cached,t.inputs,t.outputs,t.eligible],[3,2,1,200,20,120,4,3,2]);
+    assert.deepEqual(costs,[{currency:'USD',actual:0,unlinked:0}]);
+    assert.equal(estimateCost(t,2,4),0.00036);
+    assert.equal(estimateCost(t,-1,0),null);
+    assert.equal(estimateCost(t,NaN,0),null);
+    cost.run('assistant:other',h.projectId,'CNY','settled',7,at);
+    const updated=await h.request(range);
+    assert.equal(updated.totals.eligible,1);
+    assert.deepEqual(updated.costs,[{currency:'CNY',actual:7,unlinked:1},...costs]);
+    await h.request('/api/chat-history/assistant/'+session.id,{action:'delete',version:session.version});
+    assert.equal((await h.request(range)).events.find(e=>e.id==='a').sessionId,null);
+    for(let i=0;i<41;i++)usage.run('page'+i,'page'+i,1,h.projectId,null,'completed',1,1,null,at);
+    const a=await h.request(range),b=await h.request(range+'&page=2');
+    assert.equal(a.totals.input,241);
+    assert.deepEqual(a.totals,b.totals);
+    assert.equal(new Set([...a.events,...b.events].map(e=>e.kind+e.id)).size,50);
+  }finally{db.close();await h.close();}
+});

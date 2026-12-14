@@ -1,3 +1,4 @@
+import {mountActivity} from './dist/web/activity-insights.js';
 import {mountAgentCenter} from './dist/web/agent-center.js';
 import {mountAgentNavigator} from './dist/web/agent-navigator.js';
 import {html} from './dist/web/html.js';
@@ -706,7 +707,9 @@ async function selectProject(id) {
   if (selectedProjectId !== id) { toast("该请求的项目已不可用。"); return false; }
   return true;
 }
-mountAgentCenter(labels, refresh, api, async (project, target) => {
+mountActivity(() => ({projects:data?.projects ?? [],selectedProjectId}), labels, openDestination);
+mountAgentCenter(labels, refresh, api, openDestination);
+async function openDestination(project, target) {
   if (!await selectProject(project)) return;
   if (target.taskId && !target.runId) return openTask(target.taskId);
   if (target.runId) {
@@ -717,7 +720,7 @@ mountAgentCenter(labels, refresh, api, async (project, target) => {
     go("assistant");
     document.dispatchEvent(new CustomEvent("apix:open-assistant", {detail:target.assistant}));
   } else go(target.page);
-});
+}
 mountAgentNavigator(() => data, labels, async entry => {
   if (!await selectProject(entry.project_id)) return;
   if (entry.kind === "workspace") {
