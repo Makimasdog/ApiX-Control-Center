@@ -939,7 +939,18 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .sidebar-top-tools .brand { margin-bottom: 0; flex: 1; min-width: 0; }
 .sidebar-quick-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 
-#agent-navigator-open {
+#agent-center { width: min(720px, 94vw); max-height: 86dvh; color: var(--text-primary); }
+#agent-center header, #agent-center nav, #agent-center footer {
+  display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap;
+}
+#agent-center header strong { margin-right: auto; }
+#agent-center nav { margin-block: var(--s-3); }
+#agent-center section { max-height: 54dvh; overflow-y: auto; }
+#agent-center article { padding-block: var(--s-3); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+#agent-center p { margin-block: var(--s-2); }
+#agent-center small { color: var(--text-muted); }
+#agent-center-open:hover { background: var(--surface-hover); }
+#agent-center-open, #agent-navigator-open {
   display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2); margin-bottom: var(--s-2);
   border: 1px solid var(--border); border-radius: var(--r-control); background: var(--surface); color: var(--text-primary);
 }

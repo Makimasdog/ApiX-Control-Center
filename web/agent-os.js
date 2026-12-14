@@ -1,3 +1,4 @@
+import {mountAgentCenter} from './dist/web/agent-center.js';
 import {mountAgentNavigator} from './dist/web/agent-navigator.js';
 import {html} from './dist/web/html.js';
 import './dist/web/agent-run-view.js';
@@ -39,7 +40,9 @@ async function api(path, body) {
   return value;
 }
 function toast(message) {
-  const element = $("#toast"); element.textContent = message; element.classList.add("show");
+  $(".toast.show")?.classList.remove("show");
+  const element = $("#agent-center[open] .toast") ?? $("#toast");
+  element.textContent = message; element.classList.add("show");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => element.classList.remove("show"), 3500);
 }
 function setFormBusy(form, busy) {
@@ -179,7 +182,7 @@ function refresh() {
     render();
     document.dispatchEvent(new CustomEvent("apix:snapshot", { detail: { data: {...data, employees:data.agentConnections}, projectId: selectedProjectId ?? "" } }));
     return true;
-  } catch (error) { toast(`本地服务不可用：${error.message}`); }
+  } catch (error) { document.dispatchEvent(new Event("apix:snapshot-error")); toast(`本地服务不可用：${error.message}`); }
   finally{refreshing=false;}
   })();return refreshPending;
 }
@@ -703,6 +706,18 @@ async function selectProject(id) {
   if (selectedProjectId !== id) { toast("该请求的项目已不可用。"); return false; }
   return true;
 }
+mountAgentCenter(labels, refresh, api, async (project, target) => {
+  if (!await selectProject(project)) return;
+  if (target.taskId && !target.runId) return openTask(target.taskId);
+  if (target.runId) {
+    document.dispatchEvent(new CustomEvent("apix:open-agent-run", {detail:target}));
+  } else if (target.goal) {
+    document.dispatchEvent(new CustomEvent("apix:open-goal", {detail:target.goal}));
+  } else if (target.assistant) {
+    go("assistant");
+    document.dispatchEvent(new CustomEvent("apix:open-assistant", {detail:target.assistant}));
+  } else go(target.page);
+});
 mountAgentNavigator(() => data, labels, async entry => {
   if (!await selectProject(entry.project_id)) return;
   if (entry.kind === "workspace") {
