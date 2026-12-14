@@ -32,6 +32,7 @@ try {
   await page.locator('[data-page-target="assistant"]').first().click();
 
   const open = page.locator('#assistant-items');
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await open.click();
   const dialog = page.locator('#bot-items-dialog[open]');
   await dialog.waitFor();
@@ -72,6 +73,7 @@ try {
 
   // 移动端不横向溢出。
   await page.setViewportSize({width: 390, height: 844});
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await open.click();
   await page.locator('#bot-items-dialog[open]').waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

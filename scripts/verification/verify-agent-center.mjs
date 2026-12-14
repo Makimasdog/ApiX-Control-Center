@@ -45,10 +45,12 @@ try {
   assert.match(await center.innerText(),/检查 <img src=x>/);
   const before=(await h.request('/api/snapshot')).messages.find(m=>m.id===message.id);
   await click('标为已读');
-  await center.getByText(/消息 · 未读 0/).waitFor();
+  await center.locator('[data-tab="2"][data-count="0"]').waitFor();
+  assert.equal(await center.locator('[data-tab="2"]').innerText(),'消息');
   assert.deepEqual((await h.request('/api/snapshot')).messages.find(m=>m.id===message.id),before);
   await page.reload();
-  await page.getByText('Agent 中心 · 待处理 0',{exact:true}).waitFor();
+  await page.locator('#agent-center-open[data-pending="0"]').waitFor();
+  assert.equal(await open.innerText(),'Agent 中心');
   await open.click();
   await center.getByText(/已拒绝/).waitFor();
   await click('查看详情');
@@ -66,7 +68,7 @@ try {
   const gateway=`/api/projects/${beta.id}/gateway`;
   await h.request(gateway+'/rules',{name:'测试文件变化',trigger:{kind:'file',path:'notice.txt',intervalSeconds:2}});
   await writeFile(join(path,'notice.txt'),'test');
-  await click(/消息 · 未读/);
+  await click(/^消息(?: · 未读 \d+)?$/);
   await center.getByText(/测试文件变化/).first().waitFor({timeout:25000});
   const unread=await center.locator('[data-read]').count();
   const notice=center.locator('article').filter({hasText:'测试文件变化'});
@@ -79,7 +81,7 @@ try {
   await center.getByText(/部分待办/).waitFor();
   assert.doesNotMatch(await center.innerText(),/内部错误|测试文件变化/);
   await page.setViewportSize({width:390,height:844});
-  await click(/消息 · 未读/);
+  await click(/^消息(?: · 未读 \d+)?$/);
   await center.getByText(/· 已读/).waitFor();
   assert(await center.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().width<=innerWidth));
   await page.route('**/api/snapshot',route=>route.fulfill({status:403,json:{error:'敏感错误'}}));

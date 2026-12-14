@@ -1,4 +1,3 @@
-.assistant-team{margin:0;padding:var(--s-2) var(--gutter);border-bottom:1px solid var(--border);color:var(--text-primary)}
 .assistant-team>header{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);margin-bottom:var(--s-2)}
 .assistant-team h2{font-size:var(--fs-form);margin:0;font-weight:600}
 .assistant-team header p{font-size:var(--fs-caption);color:var(--text-muted);margin:2px 0 0}
@@ -38,15 +37,14 @@
  #page-assistant.show-agent-workbench #assistant-inspector{display:none}
  #assistant-run-dock .agent-run-layout{grid-template-columns:minmax(0,1fr)}
  #assistant-run-dock .agent-run-layout>aside{border-left:0;border-top:1px solid var(--border);padding:12px 0 0}
- #page-assistant.show-agent-workbench .assistant-header{align-items:flex-start;flex-wrap:wrap;gap:8px}
+ #page-assistant.show-agent-workbench .assistant-header{height:auto;flex-wrap:wrap;gap:4px;padding-block:6px}
 }
 @media(min-width:1800px){#page-assistant.show-agent-workbench .assistant-workspace{grid-template-columns:minmax(380px,.85fr) minmax(780px,1.5fr)}#assistant-run-dock .agent-run-layout{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}#assistant-run-dock .agent-run-layout>aside{border-top:0;border-left:1px solid var(--border);padding:0 0 0 16px}}
 @media(max-width:1099px){.agent-run-dialog{margin:0 0 0 auto;width:min(760px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border-width:0 0 0 1px}.agent-run-panel .agent-run-layout{grid-template-columns:minmax(0,1fr)}.agent-run-layout>aside{border-left:0;border-top:1px solid var(--border);padding:12px 0 0}}
-@media(max-width:600px){.assistant-team{margin:0 12px;padding:10px 0}.assistant-team header p{display:none}.agent-run-panel{padding:14px}.agent-run-panel>header{gap:8px}#assistant-workers{max-height:130px}}
+@media(max-width:600px){.assistant-team-details > summary{min-height:44px}.assistant-team header p{display:none}.agent-run-panel{padding:14px}.agent-run-panel>header{gap:8px}#assistant-workers{max-height:130px}}
 .assistant-team{flex-shrink:0}.agent-run-panel [hidden]{display:none!important}
 .agent-run-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex-shrink:0}.agent-run-panel [data-results]{scroll-margin-top:14px}
 @media(max-width:600px){.agent-run-actions{max-width:100px;gap:4px}}
-#assistant-worker-interactions{max-height:min(32dvh,280px);overflow:auto;overscroll-behavior:contain;margin-bottom:8px;overflow-wrap:anywhere}
 #assistant-worker-interactions[hidden]{display:none}
 #assistant-worker-interactions form{margin-bottom:6px;padding:10px 12px;border:1px solid var(--border);border-left:3px solid var(--accent);border-radius: var(--r-xs);font-size:13px}
 #assistant-worker-interactions form:focus{outline:2px solid var(--accent);outline-offset:-2px}

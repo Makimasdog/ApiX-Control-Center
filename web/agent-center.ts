@@ -98,6 +98,7 @@ function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<typeof proj
 
 export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promise<boolean>,api:(path:string,body:object)=>Promise<unknown>,jump:(project:string,target:Target)=>void){
   const trigger=document.querySelector<HTMLButtonElement>('#agent-center-open')!;
+  const label=trigger.querySelector('span')!;
   const dialog=document.createElement('dialog');
   dialog.id='agent-center';
   dialog.setAttribute('aria-labelledby','center-title');
@@ -109,15 +110,19 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   let inboxes=new Map<string,Awaited<ReturnType<typeof projectInbox>>>();
   function render(){
     if(!snapshot){
-      trigger.textContent='Agent 中心 · 状态未知';
+      label.textContent='Agent 中心 · 状态未知';
+      delete trigger.dataset.pending;
       list.replaceChildren();nav.replaceChildren();signature='';rows=[];
       status.textContent='快照不可用，正在重试';return;
     }
     const {projects,lists,pending,unread,running}=collect(snapshot,inboxes,labels);
     const incomplete=inboxes.size!==projects.size||[...inboxes.values()].some(i=>i.incomplete);
-    trigger.textContent=`Agent 中心 · 待处理 ${pending+unread}${incomplete?' +':''}`;
+    const total=pending+unread;
+    if(incomplete)delete trigger.dataset.pending;
+    else trigger.dataset.pending=String(total);
+    label.textContent=total?`Agent 中心 · 待处理 ${total}${incomplete?' +':''}`:incomplete?'Agent 中心 · 部分数据':'Agent 中心';
     if(!dialog.open)return;
-    const tabs=[`运行状态 · 执行中 ${running}`,`审批与待办 ${pending}`,`消息 · 未读 ${unread}`].map((label,i)=>html`<button class="${tab===i?'primary-button':'outline-button'}" aria-pressed="${tab===i}" data-tab="${i}">${label}</button>`).join('');
+    const tabs=[running?`运行状态 · 执行中 ${running}`:'运行状态',pending?`审批与待办 ${pending}`:'审批与待办',unread?`消息 · 未读 ${unread}`:'消息'].map((label,i)=>html`<button class="${tab===i?'primary-button':'outline-button'}" aria-pressed="${tab===i}" data-tab="${i}" data-count="${[running,pending,unread][i]}">${label}</button>`).join('');
     if(nav.innerHTML!==tabs){
       const focused=nav.contains(document.activeElement);
       nav.innerHTML=tabs;

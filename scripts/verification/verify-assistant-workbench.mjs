@@ -24,7 +24,7 @@ try{
   for(const name of ['范围核查员','文档核查员']){
     const {id}=await h.request('/api/employees',{name,runtime:'codex',role:'只读核查'});employees.push(id);
     await h.request('/api/employees/'+id+'/runtime-settings',{expectedVersion:0,backend:'codex-app-server',acknowledgeExperimental:true});
-    await h.request('/api/permissions',{projectId:h.projectId,subject:id,mode:'full_access',version:0});
+    await h.request('/api/permissions',{projectId:h.projectId,subject:id,mode:name==='文档核查员'?'ask_approval':'full_access',version:0});
   }
   let child=await h.request('/api/coordination/sessions',{projectId:h.projectId,goal:'两位员工并行只读核查来源与范围'});
   const base='/api/coordination/sessions/'+child.id;
@@ -69,10 +69,11 @@ try{
     const menu=page.locator('#assistant-menu');
     if(await menu.isVisible())await menu.click();
     else{const navigation=page.locator('#navigation-toggle');if(await navigation.isVisible())await navigation.click();}
+    await page.locator('#sidebar-more-popover > summary').click();
     await page.locator('.nav-item[data-page-target="overview"]').click();
   };
   const attention=page.locator('#overview-action-list');
-  const questionTodo=attention.getByRole('button',{name:/范围核查员 · Agent提问等待回答/});
+  const questionTodo=attention.getByRole('button',{name:/范围核查员 · Agent 提问等待回答/});
   const approvalTodo=attention.getByRole('button',{name:/文档核查员 · Agent 操作等待审批/});
   await question.waitFor();await approval.waitFor();
   assert.match(await approval.innerText(),/运行命令 · node check\.mjs/);
@@ -116,6 +117,9 @@ try{
     assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    assert(await page.locator('#assistant-files-pane').isHidden());
+    assert(await page.locator('#assistant-transcript').evaluate(el=>el.clientHeight>=120),`消息区被挤压 ${width}`);
+    assert(await page.locator('#assistant-mode-hint').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
     if(width>=1100){const main=await page.locator('.assistant-main').boundingBox(),side=await dock.boundingBox();assert(main.x+main.width<=side.x+1);assert(await page.locator('#assistant-input').isVisible());}
     else assert(await page.evaluate(()=>document.querySelector('.agent-run-dialog').contains(document.activeElement)));
     await page.screenshot({path:join(output,'workbench-'+width+'.png'),animations:'disabled'});
@@ -252,6 +256,6 @@ try{
   const team=page.locator('#assistant-team-details');
   if(!await team.evaluate(details=>details.open))await team.locator('> summary').click();
   await page.locator('#assistant-employees').click();assert(await page.locator('#page-missions').evaluate(e=>e.classList.contains('active-page')));
-  assert.deepEqual(errors,[]);assert.equal(h.calls.filter(c=>c.phase==='planning').length,1);assert.equal(h.calls.length,1);
+  assert.deepEqual(errors,[]);assert.equal(h.calls.filter(c=>c.phase==='planning').length,1);assert.deepEqual(h.calls.map(call=>call.phase).sort(),['connection_test','planning']);
   console.log(JSON.stringify({passed:true,paidModelCalls:0,localPlanningCalls:1,localNativeRuns:2,output,cases:['main-workbench','real-child-workers','employee-isolation','guidance-drafts','main-draft','docked-and-drawer','resize-focus','escape-close','light-dark','guidance','main-question','main-approval-denial','overview-exact-card-focus','overview-processed-removal','notification-owner-boundary','notification-cross-project','notification-pending-removal','artifacts','focus-return','thread-reset','new-thread-failure','archive-restore-draft','worker-list-retry','failure-diagnostics','employee-navigation','single-header','composer-hint-outside-form','history-search-and-menu','stopped-recovery-bar']}));
 }finally{await browser?.close();await h.close();}

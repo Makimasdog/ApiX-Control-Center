@@ -96,12 +96,13 @@ function task() { return data.tasks.find((item) => item.id === selectedTaskId); 
 function runFor(taskId) { return data.runs.find((item) => item.task_id === taskId); }
 const navigation = $("#main-navigation");
 const navigationToggle = $("#navigation-toggle");
-const compactNavigation = matchMedia("(max-width: 760px)");
+const compactNavigation = matchMedia("(max-width: 767px)");
 function setNavigation(open, restoreFocus = false) {
   const expanded = compactNavigation.matches && open;
   document.body.toggleAttribute("data-navigation-open", expanded);
   navigation.inert = compactNavigation.matches && !expanded;
   $("#main-content").inert = expanded;
+  $("#assistant-menu")?.setAttribute("aria-expanded", String(expanded));
   navigationToggle.setAttribute("aria-expanded", String(expanded));
   navigationToggle.setAttribute("aria-label", expanded ? "关闭导航" : "打开导航");
   $("#navigation-backdrop").hidden = !expanded;
@@ -124,6 +125,7 @@ $("#navigation-backdrop").addEventListener("click", () => setNavigation(false, t
 document.addEventListener("keydown", event => {
   if (!document.body.hasAttribute("data-navigation-open")) return;
   if (document.querySelector("dialog[open]")) return;
+  if (event.key === "Escape" && navigation.querySelector(".sidebar-bottom details[open]")) return;
   if (event.key === "Escape") { event.preventDefault(); setNavigation(false, true); }
   if (event.key === "Tab") {
     const controls = [...navigation.querySelectorAll("button, a, summary, input, select, textarea")].filter(element => !element.disabled && element.checkVisibility({visibilityProperty:true}) && (!element.closest("details:not([open])") || element.tagName === "SUMMARY"));
@@ -146,7 +148,7 @@ function go(page) {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", String(active));
   });
-  if (document.body.hasAttribute("data-navigation-open")) { setNavigation(false); $("#main-content").focus(); }
+  if (document.body.hasAttribute("data-navigation-open")) { setNavigation(false, true); }
   // 设置页有自己的分区导航，收起侧栏的对话历史，聚焦当前分区。
   const sidebarHistory = $("#sidebar-history");
   if (sidebarHistory) sidebarHistory.hidden = page === "settings";
@@ -236,10 +238,9 @@ function directorProposalValues() {
 }
 function renderProjects() {
   const countNode = $("#sidebar-project-count");
-  if (countNode) countNode.textContent = String(data.projects.length);
+  if (countNode) countNode.textContent = data.projects.length ? String(data.projects.length) : "";
   $("#sidebar-projects").innerHTML = pinnedFirst(data.projects).map((item) => {
-    const initial = (item.name || "P").trim().charAt(0).toUpperCase();
-    return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}"><span class="project-initial" aria-hidden="true">${initial}</span><span class="sidebar-project-name">${item.name}</span></button>`;
+    return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}" aria-pressed="${item.id === selectedProjectId}" title="${item.name}"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="sidebar-project-name">${item.name}</span></button>`;
   }).join("") || html`<div class="activity-empty">暂无项目</div>`;
   $("#project-grid").innerHTML = data.projects.map((item) => html`<article class="project-card ${item.id === selectedProjectId ? "selected" : ""}"><div class="item-card-top"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="type-label">已验证目录</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.description}</p><div class="project-meta">` + (icon("folder")) + html`${item.path}</div><div class="item-card-bottom"><button class="text-action" data-select-project="${item.id}">选择项目</button><button class="text-action" data-edit-project="${item.id}">编辑</button></div></article>`).join("") || html`<div class="empty-card">添加一个已有目录，开始管理任务。</div>`;
   const workspaceProject = $("#workspace-project");
@@ -248,7 +249,7 @@ function renderProjects() {
   workspaceProject.value = selectedProjectId ?? "";
   workspaceProject.disabled = !data.projects.length;
   const footerProject = $("#sidebar-project-pill-name");
-  if (footerProject) footerProject.textContent = project()?.name ?? "ApiX";
+  if (footerProject) footerProject.textContent = project()?.name ?? "项目管理";
 }
 function renderAgents() {
   $("#runtime-grid").innerHTML = data.agentConnections.map(agent=>html`<article class="resource-card"><div class="item-card-top"><h3 class="item-card-title">${agent.name}</h3><span class="type-label">${agent.backend}</span></div><p class="item-card-description">${agent.available ? "连接可用" : "连接未就绪"}</p><button class="text-action" data-open-employee="${agent.id}">配置连接</button></article>`).join("") + data.runtimes.filter(runtime=>!runtime.managed && runtime.available).map(runtime=>html`<article class="resource-card"><h3 class="item-card-title">${runtime.name}</h3><p>已发现本机应用，暂无会话适配器。</p></article>`).join("");
@@ -399,6 +400,7 @@ document.addEventListener("click", async (event) => {
   else if (d.selectProject) {
     await selectProject(d.selectProject);
     if (!["workspace", "missions", "coordinator"].includes(currentPage)) go("assistant");
+    else if (document.body.hasAttribute("data-navigation-open")) setNavigation(false, true);
   }
   else if (d.editProject) openEditor("project", d.editProject);
   else if (d.openEmployee) { go('employee'); document.dispatchEvent(new CustomEvent('apix:open-employee',{detail:d.openEmployee})); }
@@ -548,7 +550,10 @@ $("#editor-form").addEventListener("submit", (event) => {
   $("#editor-dialog").close();
   });
 });
-$("#sidebar-add-project").addEventListener("click", () => openEditor("project"));
+$("#sidebar-add-project").addEventListener("click", event => {
+  event.preventDefault();
+  openEditor("project");
+});
 $("#add-project").addEventListener("click", () => openEditor("project"));
 $("#add-skill").addEventListener("click", () => openEditor("skill"));
 $("#add-mcp").addEventListener("click", () => document.dispatchEvent(new CustomEvent("apix:configure-mcp")));
@@ -789,6 +794,9 @@ $('#memory-controls').addEventListener('change',event=>{if(event.target.id==='me
 document.addEventListener('apix:open-task',event=>void openTask(event.detail));
 
 $("#sidebar-quick-search")?.addEventListener("click", () => {
+  const history = $("#sidebar-history");
+  history.hidden = false;
+  history.open = true;
   const input = $("#assistant-history-search");
   if (input) { input.scrollIntoView({ block: "nearest" }); input.focus(); }
 });
@@ -807,10 +815,6 @@ for (const btn of $$("[data-mode-jump]")) {
 const sidebarNav = $("#main-navigation");
 const sidebarPopover = $("#sidebar-more-popover");
 const archivedPopover = $("#sidebar-archived-popover");
-$("#sidebar-add-project")?.addEventListener("click", (event) => {
-  event.preventDefault();
-  event.stopPropagation();
-}, true);
 function applySidebarMode(mode) {
   const normalized = ["compact", "projects", "all"].includes(mode) ? mode : "projects";
   if (sidebarNav) sidebarNav.dataset.sidebarMode = normalized;
@@ -831,12 +835,6 @@ sidebarPopover?.addEventListener("toggle", () => {
 archivedPopover?.addEventListener("toggle", () => {
   if (archivedPopover.open && sidebarPopover?.open) sidebarPopover.open = false;
 });
-for (const btn of $$("[data-open-archived-popover]")) {
-  btn.addEventListener("click", () => {
-    if (sidebarPopover) sidebarPopover.open = false;
-    if (archivedPopover) archivedPopover.open = true;
-  });
-}
 for (const btn of $$("[data-history-jump]")) {
   btn.addEventListener("click", () => {
     const targetView = btn.dataset.historyJump;
@@ -861,7 +859,7 @@ document.addEventListener("click", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
   if (sidebarPopover && sidebarPopover.open) {
     sidebarPopover.open = false;
     sidebarPopover.querySelector("summary")?.focus();

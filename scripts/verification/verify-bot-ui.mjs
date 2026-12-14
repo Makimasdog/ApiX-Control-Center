@@ -126,6 +126,7 @@ try {
     }
     return route.continue();
   });
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await page.locator('#assistant-items').click();
   const itemsDialog = page.locator('#bot-items-dialog[open]');
   await itemsDialog.waitFor();
@@ -134,6 +135,7 @@ try {
   await page.keyboard.press('Escape');
   await itemsDialog.waitFor({state: 'detached'});
 
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await page.locator('#assistant-items').click();
   await itemsDialog.waitFor();
   await itemsDialog.getByRole('alert').getByText('读取工作项失败').waitFor();
@@ -245,6 +247,7 @@ try {
   assert(header.menuVisible, '窄屏应显示导航菜单按钮');
   assert(header.actions.every(action => action.width >= 44), '窄屏标题栏按钮至少 44px');
 
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await page.locator('#assistant-items').click();
   const narrowDialog = page.locator('#bot-items-dialog[open]');
   await narrowDialog.waitFor();

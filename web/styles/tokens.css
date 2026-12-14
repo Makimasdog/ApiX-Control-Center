@@ -26,11 +26,11 @@
 
   /* 中性 · 亮 */
   --p-neutral-0: #ffffff;
-  --p-neutral-1: #f7f7f4;
-  --p-neutral-2: #f2f2ee;
+  --p-neutral-1: #f6f7f9;
+  --p-neutral-2: #eef1f5;
   --p-neutral-3: #f1f1ed;
   --p-neutral-4: #ebebea;
-  --p-neutral-5: #eaeae5;
+  --p-neutral-5: #e3e6eb;
   --p-neutral-6: #d8d8d2;
   /* 控件描边（B1 登记值 #848e9f）。落在 neutral-6 与 neutral-7 之间但偏冷（slate 而非暖灰），
      不入暖灰跑阶，单独具名：对白 3.31、对侧栏 #f7f7f4 3.08。neutral-6 对白只有 1.43。 */
@@ -100,8 +100,8 @@
 /* ========== 第 2 层 · 主题角色（light-dark 一行两套，唯一换肤入口） ==========
  * [knob] = 换主题时该改的 8 个旋钮；其余行是信号色与灰阶台阶的显式绑定。 */
 :root {
-  --theme-canvas: light-dark(var(--p-neutral-0), var(--p-ink-10));            /* [knob] */
-  --theme-sidebar: light-dark(var(--p-neutral-1), var(--p-ink-10));           /* [knob] */
+  --theme-canvas: light-dark(var(--p-neutral-0), var(--p-ink-9));             /* [knob] */
+  --theme-sidebar: light-dark(var(--p-neutral-1), var(--p-ink-7));           /* [knob] */
   --theme-surface: light-dark(var(--p-neutral-0), var(--p-ink-8));            /* [knob] */
   /* 深色描边是白色 8% 叠加而不是实色灰：叠在画布上比叠在卡面上暗一档，边界跟着底走，
      这正是 T3 Code / Orca 的层级做法。浅色仍用实色 neutral-5（浅底上白叠加不可见）。 */
@@ -164,7 +164,7 @@
   --lh-form: 20px;
   --fs-caption: 12px;
   --lh-caption: 18px;
-  --fs-micro: 11px;
+  --fs-micro: 12px;
   --lh-micro: 16px;            /* @deprecated 无消费，阶段 3 清理 */
   --measure: 44em;             /* @deprecated 无消费，阶段 3 清理 */
 
