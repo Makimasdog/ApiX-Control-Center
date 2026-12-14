@@ -1,6 +1,6 @@
 import {fetch,authorizePage} from './local-fetch.mjs';
 import { test } from 'node:test';
-import {serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';
+import {listenFixtureHttp,serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile, readFile, mkdir, symlink } from 'node:fs/promises';
@@ -668,7 +668,9 @@ async function harness(work, extraEnv={}) {
   await writeFile(join(project,'README.md'),'fixture\n');
   execFileSync('git',['-c','core.autocrlf=false','add','.'],{cwd:project});
   execFileSync('git',['-c','core.autocrlf=false','-c','user.name=ApiX Test','-c','user.email=test@example.invalid','commit','-m','fixture'],{cwd:project,stdio:'ignore'});
-  const port=await new Promise(resolvePort=>{const s=createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolvePort(p));});});
+  const probe = createServer();
+  const port = await listenFixtureHttp(probe);
+  await new Promise(done => probe.close(done));
   let server; let errors='';
   const env={...process.env,APIX_LEGACY_API:'0',APIX_DATA_DIR:join(dir,'data'),PORT:String(port),APIX_PI_ENTRY:join(root,'test/fake-pi.mjs'),APIX_CODEX_ENTRY:join(root,'test/fake-codex.mjs'),APIX_CLAUDE_ENTRY:join(root,'test/fake-claude.mjs'),...extraEnv};
   const request=async(path,body,expected=200,headers={})=>{
@@ -1463,7 +1465,7 @@ test('local model discovery API is read-only, authenticated by environment and o
     calls++;assert.equal(req.method,'GET');assert.equal(req.url,'/v1/models');assert.equal(req.headers.authorization,'Bearer fixture-local-secret');
     res.end(JSON.stringify({data:[{id:'actual-local-model',owned_by:'fixture'}]}));
   });
-  await new Promise(resolve=>service.listen(0,'127.0.0.1',resolve));
+  await listenFixtureHttp(service);
   try{
     const baseUrl='http://127.0.0.1:'+service.address().port+'/v1';
     const saved=await h.request('/api/manager/settings',{provider:'legacy',model:'manual-model'});

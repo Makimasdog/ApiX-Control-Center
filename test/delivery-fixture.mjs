@@ -1,24 +1,8 @@
 import {authorizePage} from './local-fetch.mjs';
 import {assistantPromptContext} from './assistant-prompt-fixture.mjs';
 import {fetch} from './local-fetch.mjs';
-import {randomInt} from 'node:crypto';
 import assert from 'node:assert/strict';import http from 'node:http';import {spawn} from 'node:child_process';import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {join,resolve,sep} from 'node:path';import {tmpdir} from 'node:os';
-import {serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';import {fixtureDecision,selectTasks} from '../scripts/evaluation/coding-evaluation-tasks.mjs';
-async function listenFixtureHttp(server){
- for(let attempt=0;attempt<10;attempt++){
-  // Windows can assign a port that Fetch and Chromium refuse to use.
-  const port=randomInt(49152,65536);
-  try{
-   await new Promise((done,reject)=>{
-    const failed=error=>{server.off('listening',ready);reject(error);};
-    const ready=()=>{server.off('error',failed);done();};
-    server.once('error',failed).once('listening',ready).listen(port,'127.0.0.1');
-   });
-   return port;
-  }catch(error){if(error.code!=='EADDRINUSE'&&error.code!=='EACCES')throw error;}
- }
- throw new Error('无法为 HTTP 验收夹具分配本机端口');
-}
+import {listenFixtureHttp,serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';import {fixtureDecision,selectTasks} from '../scripts/evaluation/coding-evaluation-tasks.mjs';
 export async function startDeliveryFixture({setup,decide,channelReply,summarize,usage,plan,botAnswer,requestMs=10000,runtimeEntries={},serverArgs=[],serverEnv={},nodeArgs=[],legacy=false,name="P11 交付审阅演示",idleMs=25000,startupMs=9000}={}){
  const dir=await mkdtemp(join(tmpdir(),'apix-delivery-fixture-')),project=join(dir,'project'),calls=[],states=new Map();let child,failure;await mkdir(join(project,'src'),{recursive:true});const task=selectTasks('logic')[0];if(setup)await setup(project);else for(const [path,content] of Object.entries({...task.files,'check.cjs':task.runtimeCheck}))await writeFile(join(project,path),content);
  const model=http.createServer(async(req,res)=>{try{let raw='';for await(const c of req)raw+=c;assert.equal(req.headers.authorization,undefined);const body=JSON.parse(raw),prompt=body.messages.at(-1).content;if(prompt.startsWith('APIX_PLAN_JSON')&&plan){calls.push({phase:'planning'});res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(await plan())}}]}));return;}if(prompt.startsWith('APIX_DIRECTOR_JSON')){calls.push({model:body.model,phase:'legacy_director'});res.end(JSON.stringify({usage,choices:[{finish_reason:'stop',message:{content:JSON.stringify({reply:'本地遗留规划夹具',goal:'只读说明',steps:[],memoryCandidates:[]})}}]}));return;}if(prompt.startsWith('APIX_CONNECTION_TEST')){const nonce=(prompt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)??[])[0];calls.push({phase:'connection_test'});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({usage,choices:[{finish_reason:'stop',message:{content:JSON.stringify({nonce})}}]}));return;}
