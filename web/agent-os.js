@@ -1,5 +1,6 @@
 import {mountProjectOrganizer, pinnedFirst} from './dist/web/project-organizer.js';
 import {mountSessionTools} from './dist/web/session-tools.js';
+import {mountExternalAgents} from './dist/web/external-agents.js';
 import {mountActivity} from './dist/web/activity-insights.js';
 import {mountAgentCenter} from './dist/web/agent-center.js';
 import {mountAgentNavigator} from './dist/web/agent-navigator.js';
@@ -10,7 +11,7 @@ const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const icon = (name) => html`<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
 const time = (value) => value ? new Date(value).toLocaleString("zh-CN") : "—";
-const names = { pi: "Pi", codex: "Codex CLI" };
+const names = { pi: "Pi", codex: "Codex CLI", omp: "Oh My Pi", amp: "Amp", antigravity: "Antigravity" };
 const labels = { planned: "已生成计划", queued: "等待前置任务", blocked: "已阻塞", awaiting_approval: "等待启动审批", running: "运行中", stopping: "停止请求中", completed: "已完成", cancelled: "已停止", failed: "失败", unknown: "状态未知", rejected: "已拒绝", accepted: "已验收", needs_revision: "未通过验收" };
 
 let data = { plans: [], projects: [], conversations: [], profiles: [], memories: [], directorThreads: [], directorMessages: [], directorProposals: [], tasks: [], taskImports: [], runs: [], approvals: [], events: [], artifacts: [], runtimes: [], employees: [], agentConnections: [], dependencies: [], workspaces: [], departments: [], repositories: [], packs: [], meetings: [], meetingItems: [], sharedArtifacts: [], integrations: [], mailboxes: [], messages: [], messageEvents: [], messageAttempts: [], messageArtifacts: [], locks: [] };
@@ -279,6 +280,9 @@ function renderTasks() {
   }).join("") || html`<div class="empty-card">${!selectedProjectId ? "请先选择项目。" : status ? "没有此状态的任务。" : "当前项目还没有运行记录。"}</div>`;
 }
 $("#run-filter").addEventListener("change", renderTasks);
+function canStartSession(agent) {
+  return agent.id.startsWith("runtime:") && agent.available && agent.backend !== "acp";
+}
 function renderConversations() {
   const conversations = data.conversations.filter(item=>item.project_id === selectedProjectId);
   const latest = new Map();
@@ -291,7 +295,7 @@ function renderConversations() {
   const recent = latest.get(selectedConversationId);
   const select = $("#session-agent");
   const bound = data.agentConnections.find(agent=>agent.id === recent?.employee_id);
-  const candidates = recent ? (bound ? [bound] : []) : data.agentConnections.filter(agent=>agent.id.startsWith("runtime:") && agent.available && agent.backend !== "acp");
+  const candidates = recent ? (bound ? [bound] : []) : data.agentConnections.filter(canStartSession);
   const options = recent && !bound ? html`<option value="">${recent.employee_name ?? recent.runtime}</option>` : (!recent ? html`<option value="">${candidates.length ? "选择 Agent" : "暂无可用的本机 Agent"}</option>` : "") + candidates.map(agent=>html`<option value="${agent.id}">${agent.name}</option>`).join("");
   if (select.innerHTML !== options) {
     const previous = select.value;
@@ -356,7 +360,7 @@ function renderSettings() {
   $("#skill-grid").innerHTML = settings.skills.map((item) => html`<article class="resource-card"><div class="item-card-top"><span class="item-icon skill">` + (icon("spark")) + html`</span><button class="toggle ${item.enabled ? "on" : ""}" data-toggle-skill="${item.id}" role="switch" aria-checked="${item.enabled}"></button></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.description}</p><div class="item-card-bottom"><span class="type-label">本地配置 · 未注入运行时</span><button class="text-action danger" data-remove-skill="${item.id}">移除</button></div></article>`).join("") || html`<div class="empty-card">暂无 Skill 配置。</div>`;
 
 }
-function openEditor(kind, id = null) {
+function openEditor(kind, id = null, runtime = null) {
   editing = { kind, id };
   $("#dialog-kicker").textContent = "创建配置";
   if (kind === "plan-task") {
@@ -369,9 +373,17 @@ function openEditor(kind, id = null) {
   }
   const existing = kind === "employee" ? data.employees.find((item) => item.id === id) : kind === "department" ? data.departments.find((item) => item.id === id) : kind === "resume" ? data.tasks.find((item) => item.id === id) : kind === "memory" ? data.memories.find((item) => item.id === id) : kind === "conversation" ? data.conversations.find((item) => item.id === id) : data.projects.find((item) => item.id === id);
   if (existing) { $("#dialog-kicker").textContent = "编辑配置"; $("#dialog-title").textContent = { employee: "编辑员工", department: "更换部门经理", resume: "继续未完成任务", project: "编辑项目", memory: "编辑记忆", conversation: "重命名对话" }[kind]; }
-  else $("#dialog-title").textContent = { project: "添加项目", skill: "添加 Skill", mcp: "添加 MCP 服务" }[kind];
+  else $("#dialog-title").textContent = { project: "添加项目", employee: "创建绑定员工", skill: "添加 Skill", mcp: "添加 MCP 服务" }[kind];
   const field = (label, name, placeholder = "", value = "") => html`<label>${label}<input name="${name}" required maxlength="500" placeholder="${placeholder}" value="${value}" /></label>`;
   $("#dialog-fields").innerHTML = kind === "project" ? field("项目名称", "name", "ApiX 开发", existing?.name) + field("项目文件夹绝对路径", "path", "E:\\Projects\\ApiX", existing?.path) + html`<button type="button" class="outline-button" data-choose-project-folder>选择文件夹</button>` + (existing ? "" : '<label><input type="checkbox" name="createDirectory">目录不存在时创建目录</label>') + html`<p id="project-editor-error" role="alert"></p><label>描述<input name="description" maxlength="500" value="${existing?.description}" /></label>` : kind === "employee" ? html`<label>Runtime<select name="runtime" ${existing ? "disabled" : ""}>` + (data.runtimes.map((item) => html`<option value="${item.id}" ${item.id === (existing?.runtime ?? id) ? "selected" : ""}>${item.name}${item.available ? "" : "（未安装）"}</option>`).join("")) + html`</select></label>` + field("员工名称", "name", "例如：代码审查员", existing?.name) + field("岗位", "role", "例如：代码审查", existing?.role) + html`<label>部门<input name="department" maxlength="100" value="${existing?.department}" placeholder="例如：研发部" /></label><label>状态<select name="enabled"><option value="true" ${existing?.enabled === 0 ? "" : "selected"}>启用</option><option value="false" ${existing?.enabled === 0 ? "selected" : ""}>停用</option></select></label>` : kind === "department" ? field("部门名称", "name", "例如：研发部", existing?.name) + html`<label>经理员工<select name="managerId" required>` + (data.employees.filter((item) => item.enabled).map((item) => html`<option value="${item.id}" ${item.id === existing.manager_id ? "selected" : ""}>${item.name}</option>`).join("")) + html`</select></label>` : kind === "resume" ? html`<p class="form-note">旧进程可能仍有副作用。继续操作会创建一条新的待审批任务，请先核对项目当前状态。</p><label>执行员工<select name="employeeId" required>` + (data.employees.filter((item) => item.enabled).map((item) => html`<option value="${item.id}" ${item.id === existing.employee_id ? "selected" : ""}>${item.name}</option>`).join("")) + html`</select></label><label>补充要求<textarea name="instruction" maxlength="4000" placeholder="例如：先检查已修改文件和测试结果，再继续"></textarea></label>` : kind === "memory" ? field("标题", "title", "", existing?.title) + html`<label>内容<textarea name="content" required maxlength="10000">${existing?.content}</textarea></label>` : kind === "conversation" ? field("对话标题", "title", "", existing?.title) : kind === "skill" ? field("Skill 名称", "name") + field("用途描述", "description") + html`<label>简要指令<textarea name="instructions" maxlength="1000"></textarea></label>` : field("服务名称", "name") + field("用途描述", "description") + html`<label>传输<select name="transport"><option>stdio</option><option>http</option></select></label>` + field("命令或 URL", "target");
+  if (runtime) {
+    const form = $("#editor-form");
+    form.elements.runtime.value = runtime;
+    form.elements.runtime.disabled = true;
+    form.elements.enabled.closest("label").remove();
+    editing.runtime = runtime;
+    $("#dialog-fields").insertAdjacentHTML("beforeend", '<p role="alert"></p>');
+  }
   $("#editor-dialog").showModal();
 }
 async function mutate(path, body) { try { await api(path, body); await refresh(); } catch (error) { toast(error.message); } }
@@ -551,6 +563,13 @@ $("#editor-form").addEventListener("submit", (event) => {
   void withFormBusy(form, async () => {
   const values = Object.fromEntries(new FormData(form));
   if (editing.kind === "project") { values.createDirectory = values.createDirectory === "on"; values.path=values.path.trim(); $("#project-editor-error").textContent=""; try { const created = await api(editing.id ? `/api/projects/${editing.id}` : "/api/projects", values); snapshotETag='';await refresh();if (created.id) { selectedProjectId = created.id; localStorage.setItem("apix.selectedProject", created.id);await refresh(); } toast('项目已保存'); } catch (error) { $("#project-editor-error").textContent=error.message; return; } }
+  else if (editing.kind === "employee" && editing.runtime) {
+    try {
+      await api("/api/employees", {...values, runtime:editing.runtime});
+      await refresh();
+      toast("已创建绑定员工");
+    } catch (error) { $("#dialog-fields [role=alert]").textContent = error.message; return; }
+  }
   else if (editing.kind === "employee") { try { values.enabled = values.enabled === "true"; if (!values.runtime) values.runtime = data.employees.find((item) => item.id === editing.id)?.runtime ?? editing.id; await api(`/api/employees/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "department") { try { await api(`/api/departments/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "plan-task") { try { await api(`/api/tasks/${editing.id}/revise`, values); await refresh(); toast("步骤已修改，请重新审批"); } catch (error) { toast(error.message); return; } }
@@ -568,7 +587,11 @@ $("#sidebar-add-project").addEventListener("click", event => {
 $("#add-project").addEventListener("click", () => openEditor("project"));
 $("#add-skill").addEventListener("click", () => openEditor("skill"));
 $("#add-mcp").addEventListener("click", () => document.dispatchEvent(new CustomEvent("apix:configure-mcp")));
-$("#scan-agents").addEventListener("click", async () => { try { await api("/api/runtimes/scan", {}); await refresh(); toast("已重新扫描本机 Agent"); } catch (error) { toast(error.message); } });
+async function scanAgents() {
+  await api("/api/runtimes/scan", {});
+  if (!await refresh()) throw new Error("扫描后无法更新连接列表");
+}
+$("#scan-agents").addEventListener("click", async () => { try { await scanAgents(); toast("已重新扫描本机 Agent"); } catch (error) { toast(error.message); } });
 $("#dialog-close").addEventListener("click", () => $("#editor-dialog").close());
 $("#task-details-close").addEventListener("click", () => $("#task-details-dialog").close());
 $("#dialog-cancel").addEventListener("click", () => $("#editor-dialog").close());
@@ -736,6 +759,26 @@ mountSessionTools({
   select: selectConversation, toast
 });
 mountActivity(() => ({projects:data?.projects ?? [],selectedProjectId}), labels, openDestination);
+mountExternalAgents({
+  api, scanAgents, canStartSession,
+  state: () => ({...data, selectedProjectId}),
+  start(id) {
+    if ($("#chat-form").getAttribute("aria-busy") === "true") return toast("请等待当前提交完成");
+    go("workspace");
+    $("#new-conversation").click();
+    $("#session-agent").value = id;
+  },
+  configure(id) {
+    go("employee");
+    document.dispatchEvent(new CustomEvent("apix:open-employee", {detail:id}));
+  },
+  bind: runtime => openEditor("employee", null, runtime),
+  adapter() {
+    go("missions");
+    $("#adapter-form").scrollIntoView({block:"center"});
+    $("#adapter-form input").focus();
+  }
+});
 mountAgentCenter(labels, refresh, api, openDestination);
 async function openDestination(project, target) {
   if (!await selectProject(project)) return;

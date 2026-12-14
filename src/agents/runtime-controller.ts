@@ -76,9 +76,11 @@ export function createRuntimeController(store:Store){
   }
   function guard(id:string){hooks.assert(id);const snapshot=digest(hooks.snapshot(id)),bound=row<{config_fingerprint:string}>('SELECT config_fingerprint FROM agent_run_bindings WHERE run_id=?',id);if(bound&&snapshot!==bound.config_fingerprint)throw runtimeError('PERMISSION_CHANGED','运行配置或权限已变化，请停止并重新检查');return snapshot;}
   function open(input:RuntimeInput,employeeId:string|null){
-    const backend=employeeId?settings(employeeId).backend:'cli',fingerprint=digest(hooks.snapshot(input.runId));
-    const provider=backend==='acp'?(employeeId?acpProvider(employeeId):null):null;
-    if(backend==='acp'&&!provider)throw runtimeError('RUNTIME_INCOMPATIBLE','此员工尚未配置 ACP 代理，未启动新运行');
+    const configured=employeeId?settings(employeeId).backend:'cli';
+    const builtinAcp=configured==='cli' && input.command.protocol==='acp';
+    const backend=builtinAcp?'acp':configured,fingerprint=digest(hooks.snapshot(input.runId));
+    const provider=configured==='acp'&&employeeId?acpProvider(employeeId):null;
+    if(configured==='acp'&&!provider)throw runtimeError('RUNTIME_INCOMPATIBLE','此员工尚未配置 ACP 代理，未启动新运行');
     // ACP 代理是员工自己安装的受信程序，没有工作区文件沙箱：只读下不能启动，
     // 否则「只读」只是名义上的。逐次确认（ask）与全自动都允许，审批由交互层处理。
     if(backend==='acp'&&input.readOnly)throw runtimeError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能启动；请先明确批准工具权限',409);
@@ -88,11 +90,11 @@ export function createRuntimeController(store:Store){
     const imported=taskId?sessionImport(taskId,employeeId,input.cwd,input.readOnly):null;
     // 导入会话与既有 native 延续互斥：同一任务只能有一个历史来源，避免把两段历史混进一次运行。
     if(imported&&previous)throw runtimeError('RUNTIME_INCOMPATIBLE','同一任务不能同时延续原运行与导入的 ACP 会话，请只选一种');
-    if(previous&&(previous.backend!==backend||previous.config_fingerprint!==fingerprint||previous.cwd!==input.cwd||previous.stop_evidence!=='quiescent'||(provider?previous.provider_command!==provider.command:false)))throw runtimeError('RUNTIME_INCOMPATIBLE','原生延续配置、ACP 代理命令或工作区已变化，未启动新运行');
+    if(previous&&(previous.backend!==backend||previous.config_fingerprint!==fingerprint||previous.cwd!==input.cwd||previous.stop_evidence!=='quiescent'||(backend==='acp' && previous.provider_command!==(provider?.command??input.command.executable))))throw runtimeError('RUNTIME_INCOMPATIBLE','原生延续配置、ACP 代理命令或工作区已变化，未启动新运行');
     if(backend==='claude-agent-sdk'&&!input.env.ANTHROPIC_API_KEY&&!input.env.ANTHROPIC_AUTH_TOKEN)throw runtimeError('RUNTIME_INCOMPATIBLE','Claude SDK 仅接入显式配置的 API Key/Bearer 供应商，未接管本机订阅登录');
     const nativeInput={...input,resumeSessionId:imported?.sessionId??previous?.native_session_id??undefined,verifyResumedSession:!!imported};
     const acpInput=provider?{...nativeInput,command:{executable:provider.command,prefix:provider.args},env:{...nativeInput.env,...provider.env},mcpServers:nativeInput.mcpServers??[],acpProbe:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>hooks.record(input.runId,'runtime.probe',{...summary,providerId:provider.id})}:nativeInput;
-    db.prepare("INSERT INTO agent_run_bindings(run_id,backend,config_fingerprint,phase,stop_evidence,native_session_id,resume_from_run_id,cwd,created_at,updated_at,provider_command) VALUES (?,?,?,'starting','unknown',?,?,?, ?,?,?)").run(input.runId,backend,fingerprint,imported?.sessionId??previous?.native_session_id??null,continuation?.resume_run_id??null,input.cwd,now(),now(),provider?.command??null);
+    db.prepare("INSERT INTO agent_run_bindings(run_id,backend,config_fingerprint,phase,stop_evidence,native_session_id,resume_from_run_id,cwd,created_at,updated_at,provider_command) VALUES (?,?,?,'starting','unknown',?,?,?, ?,?,?)").run(input.runId,backend,fingerprint,imported?.sessionId??previous?.native_session_id??null,continuation?.resume_run_id??null,input.cwd,now(),now(),provider?.command??(builtinAcp?input.command.executable:null));
     db.prepare("UPDATE agent_run_bindings SET phase='executing',updated_at=? WHERE run_id=?").run(now(),input.runId);
     db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=(SELECT task_id FROM runs WHERE id=?)').run(input.runId);
     hooks.record(input.runId,'runtime.bound',{backend,capabilities:capabilities(backend),nativeHistory:!!(previous||imported)});

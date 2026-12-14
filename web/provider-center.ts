@@ -8,7 +8,7 @@ type ManagerSettings={provider:string;model:string;baseUrl:string;apiType:string
 type Options={project?:()=>string;routes:HTMLElement;showProviders:()=>void};
 const protocolNames:Record<string,string>={'openai-completions':'OpenAI Chat Completions','openai-responses':'OpenAI Responses（Codex API）','anthropic-messages':'Anthropic Messages（Claude）','google-generative-ai':'Google Gemini','codex-login':'Codex 官方 ChatGPT 登录（本机已有登录）'};
 const protocolTags:Record<string,string>={'openai-completions':'Chat Completions','openai-responses':'Responses','anthropic-messages':'Anthropic','google-generative-ai':'Gemini','codex-login':'Codex 登录'};
-const runtimeNames:Record<string,string>={apix:'ApiX',codex:'Codex CLI',claude:'Claude Code',pi:'Pi',gemini:'Gemini CLI',opencode:'OpenCode',kimi:'Kimi CLI'};
+const runtimeNames:Record<string,string>={apix:'ApiX',codex:'Codex CLI',claude:'Claude Code',pi:'Pi',gemini:'Gemini CLI',opencode:'OpenCode',kimi:'Kimi CLI',omp:'Oh My Pi',amp:'Amp',antigravity:'Antigravity'};
 function isLoopback(baseUrl:string){try{return ['localhost','127.0.0.1','[::1]'].includes(new URL(baseUrl).hostname.toLowerCase());}catch{return false;}}
 // 抽屉草稿：关闭抽屉时暂存表单值，重新打开同一供应商时恢复；仅保存在内存中。
 function drawerFormValues(form:HTMLFormElement){return [...form.elements].filter((el): el is HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement=>el instanceof HTMLInputElement||el instanceof HTMLSelectElement||el instanceof HTMLTextAreaElement).map(el=>({t:el.tagName,v:el.value,c:el instanceof HTMLInputElement&&el.checked}));}
