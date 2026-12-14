@@ -17,16 +17,25 @@ try{
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:1000}});
   page.on('pageerror',error=>errors.push(error.message));await fixture.authorize(page);
+  // 部门现由协作团队列表渲染，使用完整工作台检查同一份带引号的名称。
+  await page.route('**/api/snapshot',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),departments:[{id:'department-p9',name:payload,manager_name:'测试'}]}});
+  });
   await page.goto(fixture.origin);await page.locator('#sidebar-projects [data-select-project]').waitFor();
+  assert.equal(await page.locator('#team-list .collab-line strong').first().textContent(),payload);
   assert((await page.locator('#sidebar-projects').innerText()).includes(payload));
+  await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="missions"]').first().click();
-  assert.equal(await page.locator('[data-open-employee="'+employee.id+'"]').first().innerText(),'员工 '+payload);
+  const employeeCard=page.locator('#runtime-grid article').filter({has:page.locator(`[data-open-employee="${employee.id}"]`)});
+  assert.equal(await employeeCard.locator('h3').textContent(),'员工 '+payload);
+  await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="settings"]').first().click();
   await page.locator('.provider-card').waitFor();
   assert.equal(await page.locator('.provider-card strong').first().innerText(),'供应商 '+payload);
   await page.locator('[data-provider-edit]').first().click();
   assert.equal(await page.locator('[data-provider-form] [name=name]').inputValue(),'供应商 '+payload);
-  assert.equal(await page.locator('#sidebar-projects img, #agent-grid img, .provider-center img').count(),0);
+  assert.equal(await page.locator('#sidebar-projects img, #agent-grid img, #runtime-grid img, .provider-center img').count(),0);
   checks.push('project/employee/provider names render as text and survive form editing');
 
   // Load exported widgets in an isolated DOM while keeping real module serving and owner authentication.
@@ -49,7 +58,7 @@ try{
   assert.equal(await page.locator('#events .task-event-overview > p').innerText(),payload);
   assert.equal(await page.locator('#events select option').last().getAttribute('value'),payload);
   await page.locator('#events input[type=search]').fill('not-present');
-  assert.equal(await page.locator('#events .task-event-empty').count(),1);
+  assert.equal(await page.locator('#events .task-event-list').getByText('没有符合条件的事件',{exact:true}).count(),1);
   assert.equal(await page.locator('#employee [name=model]').inputValue(),payload);
   assert.equal(await page.locator('#employee [name=accountId]').inputValue(),payload);
   assert.equal(await page.locator('#employee [name=reasoningEffort]').inputValue(),'high');
@@ -166,7 +175,7 @@ try{
   assert.equal(await page.locator('[data-overview-assistant]').getAttribute('data-overview-assistant'),payload);
   assert.equal(await page.locator('#overview-team-list strong').innerText(),payload);
   assert.equal(await page.locator('#overview-board .overview-task strong').innerText(),payload);
-  assert((await page.locator('#overview-departments').innerText()).includes(payload));
+  assert.equal(await page.locator('#overview-project option[value="p9"]').textContent(),payload);
   await page.locator('#overview-search').fill('not-present');
   assert.equal(await page.locator('#overview-board .overview-task').count(),0);
   await page.locator('#overview-search').fill('');
