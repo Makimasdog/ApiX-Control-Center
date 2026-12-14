@@ -239,10 +239,21 @@ function directorProposalValues() {
 function renderProjects() {
   const countNode = $("#sidebar-project-count");
   if (countNode) countNode.textContent = data.projects.length ? String(data.projects.length) : "";
-  $("#sidebar-projects").innerHTML = pinnedFirst(data.projects).map((item) => {
+  $("#sidebar-quick-search").hidden = !selectedProjectId;
+  const projects = $("#sidebar-projects");
+  const history = $("#sidebar-history");
+  const projectRows = pinnedFirst(data.projects).map((item) => {
     return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}" aria-pressed="${item.id === selectedProjectId}" title="${item.name}"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="sidebar-project-name">${item.name}</span></button>`;
   }).join("") || html`<div class="activity-empty">暂无项目</div>`;
   $("#project-grid").innerHTML = data.projects.map((item) => html`<article class="project-card ${item.id === selectedProjectId ? "selected" : ""}"><div class="item-card-top"><span class="project-icon violet">` + (icon("folder")) + html`</span><span class="type-label">已验证目录</span></div><h3 class="item-card-title">${item.name}</h3><p class="item-card-description">${item.description}</p><div class="project-meta">` + (icon("folder")) + html`${item.path}</div><div class="item-card-bottom"><button class="text-action" data-select-project="${item.id}">选择项目</button><button class="text-action" data-edit-project="${item.id}">编辑</button></div></article>`).join("") || html`<div class="empty-card">添加一个已有目录，开始管理任务。</div>`;
+  // 轮询期间保留搜索焦点、历史菜单和列表滚动位置。
+  if (projects.dataset.rows !== projectRows) {
+    projects.dataset.rows = projectRows;
+    projects.innerHTML = projectRows;
+    const selected = projects.querySelector(".selected");
+    if (selected && sidebarNav.dataset.sidebarMode !== "compact") selected.after(history);
+    else $("#sidebar-projects-section").after(history);
+  }
   const workspaceProject = $("#workspace-project");
   const projectOptions = data.projects.map(item=>html`<option value="${item.id}">${item.name}</option>`).join("");
   if (workspaceProject.innerHTML !== projectOptions) workspaceProject.innerHTML = projectOptions;
@@ -795,6 +806,7 @@ document.addEventListener('apix:open-task',event=>void openTask(event.detail));
 
 $("#sidebar-quick-search")?.addEventListener("click", () => {
   const history = $("#sidebar-history");
+  $('#sidebar-projects-section').open = true;
   history.hidden = false;
   history.open = true;
   const input = $("#assistant-history-search");
@@ -818,7 +830,9 @@ const archivedPopover = $("#sidebar-archived-popover");
 function applySidebarMode(mode) {
   const normalized = ["compact", "projects", "all"].includes(mode) ? mode : "projects";
   if (sidebarNav) sidebarNav.dataset.sidebarMode = normalized;
-  for (const btn of $$("[data-sidebar-mode]")) {
+  const selected = $("#sidebar-projects .selected");
+  if (selected) (normalized === "compact" ? $("#sidebar-projects-section") : selected).after($("#sidebar-history"));
+  for (const btn of $$("button[data-sidebar-mode]")) {
     const active = btn.dataset.sidebarMode === normalized;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", String(active));
@@ -826,7 +840,7 @@ function applySidebarMode(mode) {
   try { localStorage.setItem("apix.sidebarMode", normalized); } catch { /* ignore */ }
 }
 try { applySidebarMode(localStorage.getItem("apix.sidebarMode") || "projects"); } catch { applySidebarMode("projects"); }
-for (const btn of $$("[data-sidebar-mode]")) {
+for (const btn of $$("button[data-sidebar-mode]")) {
   btn.addEventListener("click", () => applySidebarMode(btn.dataset.sidebarMode));
 }
 sidebarPopover?.addEventListener("toggle", () => {
@@ -840,6 +854,8 @@ for (const btn of $$("[data-history-jump]")) {
     const targetView = btn.dataset.historyJump;
     const filter = $("#assistant-thread-list select");
     const historyDetails = $("#sidebar-history");
+    $('#sidebar-projects-section').open = true;
+    if (historyDetails) historyDetails.hidden = false;
     if (historyDetails && !historyDetails.open) historyDetails.open = true;
     if (filter && targetView) {
       filter.value = targetView;

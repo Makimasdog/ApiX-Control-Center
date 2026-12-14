@@ -197,20 +197,5 @@ dialog.is-closing::backdrop {
   #assistant-new { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
 }
 @media (max-width: 767px) {
-  .assistant-header {
-    height: auto; min-height: 44px; flex-wrap: wrap;
-    row-gap: 2px; padding: var(--s-1) var(--s-3);
-  }
-  .assistant-header-context { flex: 1 1 100%; min-height: 40px; }
-  .assistant-header-actions {
-    flex: 1 1 100%; justify-content: space-between; overflow: visible;
-  }
-  .assistant-header-actions > .text-action, #assistant-tools summary { width: auto; padding: 0 6px; gap: 4px; }
-  .assistant-header-actions .action-label { display: inline; }
-  #assistant-bot .action-label { max-width: clamp(4em, 18vw, 10em); }
-  .tool-options { left: -42px; right: auto; }
   .assistant-header-actions .tool-options .text-action { min-height: 44px; }
-  /* 标题栏在窄屏变成两行（40 + 44 + 间距），抽屉面板要从标题栏下方开始，避免盖住按钮。 */
-  #page-assistant.show-inspector .assistant-inspector { inset: 94px 0 0 0; }
-  #page-assistant.show-files .workspace-files-pane:not([hidden]) { inset: 94px 0 0 auto; }
 }

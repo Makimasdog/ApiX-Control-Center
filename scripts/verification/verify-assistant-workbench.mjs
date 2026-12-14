@@ -53,7 +53,8 @@ try{
   },{project:h.projectId,id:parent.id});
   await page.goto(h.origin);await page.locator('[data-page-target="assistant"]').first().click();
   assert(await page.locator('.topbar').isHidden());
-  assert.equal(Math.round((await page.locator('.assistant-header').boundingBox()).height),48);
+  assert.equal(Math.round((await page.locator('.assistant-header').boundingBox()).height),40);
+  assert(await page.locator('#workspace-tabs [aria-selected=true]').isVisible());
   assert(await page.locator('#assistant-mode-hint').isVisible());
   assert.equal(await page.locator('#assistant-mode-hint').evaluate(node=>node.closest('form')===null),true);
   const rows=page.locator('#assistant-workers [data-worker-run]');await rows.first().waitFor();assert.equal(await rows.count(),2);
@@ -80,6 +81,8 @@ try{
   await question.locator('textarea').fill('只读');
   await page.waitForResponse(response=>response.url().endsWith('/api/assistant/sessions/'+parent.id));
   assert.equal(await question.locator('textarea').inputValue(),'只读');
+  await page.locator('[data-tree-file="README.md"]').click();
+  await page.locator('[data-preview-close]').waitFor();
   await openOverview();
   await approvalTodo.waitFor();
   assert.equal(await questionTodo.getAttribute('data-overview-interaction'),await question.getAttribute('data-interaction'));
@@ -167,14 +170,13 @@ try{
   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-worker-run')),firstRun);
   await rows.nth(1).click();await panel.locator('[data-interaction]').waitFor();assert.equal(await panel.locator('[data-guidance] textarea').inputValue(),'第二位员工的独立草稿');
   await page.route('**/api/assistant/sessions',route=>route.fulfill({status:503,json:{error:'本地夹具模拟创建失败'}}));
-  // 顶栏“新对话”入口已并入侧栏；#assistant-new 保留为程序化锚点，390 视口下侧栏按钮不在可视区域，用页面内点击驱动。
-  await page.evaluate(()=>document.querySelector('#assistant-new')?.click());
+  await page.locator('#assistant-new').click();
   await page.locator('#assistant-error').getByText('本地夹具模拟创建失败').waitFor();
   assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
   assert.equal(await rows.count(),2);
   await page.unroute('**/api/assistant/sessions');
   const created=page.waitForResponse(response=>response.url().endsWith('/api/assistant/sessions')&&response.request().method()==='POST'&&response.ok());
-  await page.evaluate(()=>document.querySelector('#assistant-new')?.click());await page.waitForFunction(()=>!document.querySelector('#page-assistant').classList.contains('show-agent-workbench'));
+  await page.locator('#assistant-new').click();await page.waitForFunction(()=>!document.querySelector('#page-assistant').classList.contains('show-agent-workbench'));
   const fresh=await (await created).json();
   assert.equal(await page.locator('#assistant-workers [data-worker-run]').count(),0);
   assert.equal(await requests.locator('form').count(),0);
