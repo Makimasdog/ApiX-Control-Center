@@ -9,7 +9,7 @@ import {staticFilePath} from '../../src/infrastructure/static-files.mjs';
 
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true,...(process.env.APIX_BROWSER_CHANNEL?{channel:process.env.APIX_BROWSER_CHANNEL}:{})});
 try {
   const page=await browser.newPage({viewport:{width:1440,height:960},colorScheme:'light',serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
@@ -28,6 +28,7 @@ try {
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url()),path=url.pathname;
     if(url.origin!==origin)return route.abort();
+    if(path==='/api/team-roles')return route.fulfill({json:[]});
     if(path==='/api/snapshot')return route.fulfill({json:snapshot});
     if(path==='/api/external-agents/usage'){
       calls.push([req.method(),req.postDataJSON()]);
@@ -88,6 +89,7 @@ try {
   await click('关闭');
   await page.locator('#activity-close').click();
   assert.equal(calls.length,4);
+  snapshot.agentConnections.push({id:'custom',runtime:'omp',name:'团队角色',available:true,backend:'cli',enabled:1});
   snapshot.sessionPolicies=[{project_id:'demo',subject:'runtime:omp',mode:'ask_approval'}];
   snapshot.projects=[{id:'demo',name:'Demo',path:'/demo'}];
   snapshot.agentConnections[1].available=false;
@@ -104,14 +106,21 @@ try {
   await page.locator('#chat-input').fill('未发送草稿');
   await open.click();
   await click('接入管理');
-  await dialog.locator('[data-bind="antigravity"]').click();
-  const form=page.locator('#editor-form');
+  assert.equal(await dialog.locator('[data-bind], [data-start=custom], [data-configure=custom]').count(),0);
+  assert.doesNotMatch(await dialog.innerText(),/团队角色|绑定员工/);
+  await dialog.getByText('安装指引').click();
+  await dialog.locator('[data-close]').click();
+  await page.locator('#team-roles-open').click();
+  await page.locator('#team-roles [data-create]').click();
+  const form=page.locator('#team-roles form');
+  await form.locator('[name=runtime]').selectOption('antigravity');
   assert.equal(await form.locator('[name=runtime]').inputValue(),'antigravity');
   assert.deepEqual(writes,[['/api/runtimes/scan',{}]]);
   await form.locator('[name=name]').fill('本机员工');
   await form.locator('[name=role]').fill('审查');
   await form.locator('[type=submit]').click();
   await form.waitFor({state:'hidden'});
+  await page.locator('#team-roles [data-close]').click();
   assert.equal(await page.locator('#chat-input').inputValue(),'未发送草稿');
   await open.click();
   await click('接入管理');
@@ -135,7 +144,7 @@ try {
   assert.ok(await fits());
   await click('接入自定义 CLI');
   await page.locator('#adapter-form input:focus').waitFor();
-  assert.deepEqual(writes,[['/api/runtimes/scan',{}],['/api/employees',{name:'本机员工',role:'审查',department:'',runtime:'antigravity'}]]);
+  assert.deepEqual(writes,[['/api/runtimes/scan',{}],['/api/employees',{name:'本机员工',role:'审查',department:'',runtime:'antigravity',enabled:true,profile:{version:0,tags:[],rolePrompt:''}}]]);
   assert.equal(calls.length,5);
   assert.deepEqual(calls.at(-1),['POST',{days:1,refresh:false}]);
   assert.deepEqual(errors,[]);
@@ -151,7 +160,7 @@ try {
       info:{total_token_usage:{input_tokens:50,cached_input_tokens:10,output_tokens:20}},
       rate_limits:{primary:{window_minutes:300,used_percent:27,resets_at:Math.floor(now/1000)+3600}}}};
     await writeFile(join(folder,'rollout-ui.jsonl'),[row,row].map(v=>JSON.stringify(v)).join('\n'));
-    app=await startDeliveryFixture({serverEnv:{HOME:home,USERPROFILE:home}});
+    app=await startDeliveryFixture({startupMs:45000,serverEnv:{HOME:home,USERPROFILE:home}});
     const live=await browser.newPage({viewport:{width:1440,height:900}});
     live.setDefaultTimeout(15000);
     await app.authorize(live);

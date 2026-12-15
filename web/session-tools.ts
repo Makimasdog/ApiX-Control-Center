@@ -18,7 +18,8 @@ export function sessionAccess(data:Snapshot,projectId:string,agentId:string){
   const modes = data.sessionPolicies?.filter(p=>p.project_id===projectId && (p.subject==='apix' || p.subject===agentId)).map(p=>p.mode);
   if(!modes) return {enabled:false,label:'等待权限信息'};
   if(modes.includes('read_only')) return {enabled:false,label:'只读，无法提交'};
-  if(modes.includes('ask_approval')) return agent.requiresFullAccess
+  const unconfiguredRole=agentId.startsWith('role-') && !data.sessionPolicies.some(p=>p.project_id===projectId && p.subject===agentId);
+  if(unconfiguredRole || modes.includes('ask_approval')) return agent.requiresFullAccess
     ? {enabled:false,label:'Amp 不支持逐次确认，请切换 Agent'}
     : {enabled:true,label:'提交后需审批启动'};
   return {enabled:true,label:'提交后自动批准并排队'};

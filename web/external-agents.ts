@@ -11,7 +11,6 @@ type Actions={
   scanAgents:()=>Promise<void>;
   start:(id:string)=>void;
   configure:(id:string)=>void;
-  bind:(runtime:string)=>void;
   adapter:()=>void;
 };
 const statuses={ok:'已读取',empty:'暂无记录',partial:'部分数据',unsupported:'暂不支持',error:'读取失败'};
@@ -43,6 +42,7 @@ export function mountExternalAgents(actions:Actions){
     </section>
     <section id="external-connections" hidden>
       <p>选择 Agent 只会预填会话。发送和执行仍需遵守原有权限与审批规则。</p>
+      <details><summary>安装指引</summary><p>从客户端官网安装 CLI，在终端完成登录，确认命令可用后重新扫描。如果刚更新了 PATH，请重启 ApiX。其他客户端可通过「接入自定义 CLI」配置。</p></details>
       <div class="external-row"><button data-scan>重新扫描</button><button data-adapter>接入自定义 CLI</button></div>
       <p role="status"></p><div data-list></div>
     </section>`;
@@ -114,7 +114,8 @@ export function mountExternalAgents(actions:Actions){
 
   let previousList='';
   function connections(){
-    const {runtimes,agentConnections,selectedProjectId}=actions.state();
+    const {runtimes,agentConnections:all,selectedProjectId}=actions.state();
+    const agentConnections=all.filter(a=>a.id==='runtime:'+a.runtime);
     const rows=[...agentConnections].sort((a,b)=>Number(b.available)-Number(a.available)).map(agent=>{
       const runtime=runtimes.find(r=>r.id===agent.runtime);
       const source=agent.backend==='cli'?runtime?.stateSource:undefined;
@@ -123,7 +124,6 @@ export function mountExternalAgents(actions:Actions){
       return html`<article class="external-row"><div><strong>${agent.name}</strong><small>${agent.runtime==='antigravity'?'agy':agent.runtime} · ${protocol} · ${agent.available?'已发现':'未就绪'}</small>`+
         (limit?html`<small>${limit}</small>`:'')+'</div>'+
         (selectedProjectId && actions.canStartSession(agent)?html`<button data-start="${agent.id}">进入会话</button>`:'')+
-        (agent.id.startsWith('runtime:') && runtime?.managed && runtime.available?html`<button data-bind="${runtime.id}">创建绑定员工</button>`:'')+
         html`<button data-configure="${agent.id}">配置连接</button></article>`;
     }).join('')+runtimes.filter(r=>!agentConnections.some(a=>a.runtime===r.id)).map(r=>
       html`<article>${r.name} · ${r.available?'已发现，暂无连接':'未安装或未发现'}</article>`).join('');
@@ -145,10 +145,9 @@ export function mountExternalAgents(actions:Actions){
   list.onclick=event=>{
     const target=(event.target as Element).closest('button');
     if(!target)return;
-    const {start,bind,configure}=target.dataset;
+    const {start,configure}=target.dataset;
     leave();
     if(start)actions.start(start);
-    else if(bind)actions.bind(bind);
     else if(configure)actions.configure(configure);
   };
   const tabs=dialog.querySelectorAll('nav button');

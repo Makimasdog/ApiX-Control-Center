@@ -1,5 +1,5 @@
-import { projectWorktrees, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
-import { post } from './route-definition.mjs';
+import { projectWorktrees, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
+import { get, post } from './route-definition.mjs';
 
 export const projectsRoutes = [
   post(/^\/api\/projects\/([^/]+)\/worktrees$/,({m,body})=>projectWorktrees(m[1],body),undefined,{strictOwner:true}),
@@ -8,9 +8,10 @@ export const projectsRoutes = [
   post(/^\/api\/projects$/,({body})=>({id:createProject(body)})),
   post(/^\/api\/projects\/([^/]+)$/,({m,body})=>{updateProject(m[1],body);return {updated:true};}),
   // 员工 CRUD
-  post(/^\/api\/employees$/,({body})=>({id:registerEmployee(body)})),
+  get(/^\/api\/team-roles$/,()=>teamRoles()),
+  post(/^\/api\/employees$/,({body})=>({id:body.profile ? saveTeamRole(null,body) : registerEmployee(body)})),
   post(/^\/api\/employees\/([^/]+)\/delete$/,({m})=>{deleteEmployee(m[1]);return {deleted:true};}),
-  post(/^\/api\/employees\/([^/]+)$/,({m,body})=>{updateEmployee(m[1],body);return {updated:true};}),
+  post(/^\/api\/employees\/([^/]+)$/,({m,body})=>{if(body.profile) saveTeamRole(m[1],body); else updateEmployee(m[1],body);return {updated:true};}),
   // 对话 CRUD
   post(/^\/api\/conversations$/,({body})=>({id:createConversation(body)})),
   post(/^\/api\/conversations\/([^/]+)$/,({m,body})=>{renameConversation(m[1],body);return {updated:true};}),

@@ -116,6 +116,8 @@ async function team(t,maxRepairs=1){
     const worker=join(project,'..','worker.mjs');serverEnv.APIX_CODEX_ENTRY=worker;
     await writeFile(worker,`import {writeFileSync,readFileSync} from 'node:fs';
       let prompt='';for await(const chunk of process.stdin)prompt+=chunk;
+      const markers=prompt.match(/PRIVATE_ROLE_[a-f0-9-]+/g)??[];
+      writeFileSync(new URL('./'+process.env.APIX_RUN_ID+'.json',import.meta.url),JSON.stringify(markers));
       const id=prompt.match(/fixture-module-(alpha|beta|summary)/)?.[1];
       if(id){
         if(id==='summary')for(const dep of ['alpha','beta'])if(readFileSync(dep+'.txt','utf8')!==dep)throw Error('missing dependency');
@@ -198,6 +200,10 @@ test('stopping a queued manager plan cancels every task and releases the convers
 
 test('HTTP manager delegates an authorized parallel DAG, supervises dependencies, repairs and integrated acceptance',{timeout:240000},async t=>{
   const h=await team(t);
+  // 已授权旧员工补充角色指令，保留原能力、身份及授权。
+  for(const r of await h.request('/api/team-roles')){
+    await h.request(`/api/employees/${r.id}`,{...r,enabled:true,profile:{version:r.version,tags:r.tags,rolePrompt:`PRIVATE_ROLE_${r.id}`}});
+  }
   h.setInvalid(true);
   const failed=await send(h,await create(h,'manager'),'检查规划失败');
   assert.equal(failed.status,'attention');assert.equal(failed.child_session_id,null);
@@ -229,6 +235,16 @@ test('HTTP manager delegates an authorized parallel DAG, supervises dependencies
   assert(result.tasks.every(task=>task.status==='accepted'&&h.employees.some(e=>e.id===task.employee_id)));
   assert.equal(result.autonomy.state,'completed');assert.equal(result.autonomy.repairs.length,1);
   assert(result.autonomy.checks.some(c=>c.status==='failed'));assert(result.autonomy.checks.some(c=>c.status==='passed'));
+  const {tasks,runs}=await h.request('/api/snapshot');
+  const dispatched=new Set();
+  for(const run of runs){
+    const task=tasks.find(t=>t.id===run.task_id);
+    const markers=JSON.parse(await readFile(join(h.dir,run.id+'.json'),'utf8'));
+    assert.deepEqual(markers,[`PRIVATE_ROLE_${task.employee_id}`]);
+    dispatched.add(task.employee_id);
+  }
+  assert.deepEqual(dispatched,new Set(h.employees.map(e=>e.id)));
+  assert.ok(h.prompts.every(p=>!p.includes('PRIVATE_ROLE_')));
   const prompt=h.prompts.find(p=>p.startsWith('APIX_AGENT_LOOP_JSON'));
   assert.match(prompt,/"name":"delegate"/);
   assert.doesNotMatch(prompt,/"name":"(?:write_file|configure_agents|delegate_subagent|run_command|verify)"/);

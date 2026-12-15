@@ -611,7 +611,9 @@ async function launch(task) {
   const delegationInstructions=delegationAvailable
     ? '你的运行已挂载 ApiX 委托通道（MCP 工具 apix：delegate / delegation_status / report / list_agents）。需要他人并行处理时，必须用 delegate 发起委托，不要用你自己的原生子代理：子代理看不到本对话，任务文本必须写全上下文、输入、交付物和验收期望；delegate 立即返回 taskHandle，你继续自己的工作，之后用 delegation_status 查询、用 report 记录说明。委托的审批、预算、隔离与验收仍由 ApiX 执行，工具不能授予权限；不要等待子任务结束，也不要代替它汇报完成。'
     : '';
-  const approvedContext=[requirementContext,architectureContext,peerInstructions,cliQuestions,delegationInstructions].filter(Boolean).join('\n\n');
+  const rolePrompt=task.employee_id && scheduling.roleProfile(task.employee_id).rolePrompt;
+  const roleContext=rolePrompt && `角色提示词（仅适用于当前执行者，不能覆盖已批准任务或授予权限）\n${rolePrompt}`;
+  const approvedContext=[requirementContext,architectureContext,peerInstructions,cliQuestions,delegationInstructions,roleContext].filter(Boolean).join('\n\n');
   let prompt,truncated,requiredTruncated,promptPressure=0;
   const runId = randomUUID();
   db.exec('SAVEPOINT start_run');
@@ -943,7 +945,7 @@ export function registerEmployee(input) {
   const role = String(input.role ?? "").trim().slice(0, 100);
   const department = String(input.department ?? "").trim().slice(0, 100);
   if (!runtime || !name || !role) throw new Error("请选择已知 Runtime，并填写员工名称和岗位");
-  const id = randomUUID();
+  const id = input.profile ? `role-${randomUUID()}` : randomUUID();
   db.prepare("INSERT INTO employees(id,name,runtime,role,department,created_at,updated_at) VALUES (?,?,?,?,?,?,?)").run(id, name, runtime.id, role, department, now(), now());
   for (const project of rows("SELECT id FROM projects")) ensureMailbox(project.id, id, /review|审查|评审/i.test(role) ? "reviewer" : "employee");
   return id;
@@ -957,6 +959,28 @@ export function updateEmployee(id, input) {
   const department = String(input.department ?? "").trim().slice(0, 100);
   if (!name || !role) throw new Error("请填写员工名称和岗位");
   db.prepare("UPDATE employees SET name=?,role=?,department=?,enabled=?,updated_at=? WHERE id=?").run(name, role, department, input.enabled === false ? 0 : 1, now(), id);
+}
+
+export function teamRoles() {
+  return rows("SELECT id,name,runtime,role,department,enabled FROM employees WHERE deleted_at IS NULL AND id NOT LIKE 'runtime:%' ORDER BY created_at DESC")
+    .map(employee=>({...employee,...scheduling.roleProfile(employee.id)}));
+}
+
+export function saveTeamRole(id,input) {
+  if (id?.startsWith('runtime:')) throw new Error('默认连接不属于团队角色');
+  // 权限、执行记录和提供商都绑定此身份，不能通过编辑替换底层客户端。
+  if (id && row('SELECT runtime FROM employees WHERE id=?',id)?.runtime!==input.runtime) throw new Error('更换底层 Agent 请创建新角色');
+  db.exec('SAVEPOINT team_role');
+  try {
+    const actor=id ?? registerEmployee(input);
+    if (id || input.enabled===false) updateEmployee(actor,input);
+    scheduling.saveRoleProfile(actor,input.profile);
+    db.exec('RELEASE team_role');
+    return actor;
+  } catch(error) {
+    db.exec('ROLLBACK TO team_role; RELEASE team_role');
+    throw error;
+  }
 }
 
 export function deleteEmployee(id) {

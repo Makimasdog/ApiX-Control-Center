@@ -233,10 +233,10 @@ $('#desktop-details').addEventListener('click',()=>toggleInspector(layout.classL
 $('.coord-header').insertAdjacentHTML('beforeend','<button id="desktop-capabilities" class="desktop-capabilities" title="查看工具权限和自动协作设置"></button>');
 $('#desktop-capabilities').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click());
 let setupTarget:'workflow'|'autonomy'|null=null;
-document.addEventListener('apix:team-setup',((event:CustomEvent<'workflow'|'autonomy'>)=>{
-  setupTarget=event.detail;
+document.addEventListener('apix:team-setup',((event:CustomEvent<'workflow'|'autonomy'|'scheduling'>)=>{
+  setupTarget=event.detail==='scheduling'?null:event.detail;
   document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click();
-  document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:'execution'}));
+  document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:event.detail==='scheduling'?'scheduling':'execution'}));
 }) as EventListener);
 function focusSetup(){
   if(!setupTarget)return;

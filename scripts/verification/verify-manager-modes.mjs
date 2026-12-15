@@ -43,6 +43,7 @@ async function mock(route){
   const json=value=>route.fulfill({json:value});
   const body=req.method()==='POST'?req.postDataJSON():null;
   if(body)posts.push({path,body});
+  if(path==='/api/team-roles')return json([]);
   if(path==='/api/snapshot')return json(snapshot);
   if(path==='/api/assistant/sessions')return json(body?create('a'):sessions);
   if(path.startsWith('/api/assistant/sessions/')){
@@ -117,7 +118,12 @@ try{
   await page.locator('#page-coordinator.active-page #coord-tasks .workflow-node').first().waitFor();
   assert.equal(await page.locator('#coord-sessions .selected').getAttribute('data-session'),'goal');
   await page.locator('[data-mode-jump=assistant]').click();
-  await setup('workflow');
+  const beforeSetup=posts.length;
+  await page.getByRole('button',{name:'团队设置',exact:true}).click();
+  await page.locator('[data-team-setup=roles]').click();
+  await page.locator('#team-roles [data-settings=workflow]').click();
+  await page.locator('#settings-tab-execution[aria-selected=true]').waitFor();
+  assert.equal(posts.length,beforeSetup);
   const employee=page.locator('#desktop-automation input[name=employee]');await employee.check();
   assert.equal(posts.length,5);
   await Promise.all([page.waitForResponse(r=>r.url().endsWith('/workflow')&&r.request().method()==='GET'),page.locator('#desktop-automation button').click()]);

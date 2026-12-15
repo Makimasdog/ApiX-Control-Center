@@ -39,6 +39,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button type="button" class="text-action" popovertarget="team-setup">团队设置</button>
   <section id="team-setup" popover aria-label="自动团队设置">
     <strong>自动团队</strong><p>工作模式只决定如何分工，执行权限单独设置。自动协作需要项目授权和所选员工授权，并在自主交付中批准验收命令。切换模式不会授权。</p>
+    <button type="button" class="outline-button" data-team-setup="roles">团队管理</button>
     <button type="button" class="outline-button" data-team-setup="workflow">项目与员工授权</button>
     <button type="button" class="outline-button" data-team-setup="autonomy">自主交付与验收命令</button>
   </section>
@@ -253,6 +254,7 @@ $('#team-setup').addEventListener('click',event=>{
   const section=(event.target as HTMLElement).dataset.teamSetup;
   if(!section)return;
   $('#team-setup').hidePopover();
+  if(section==='roles'){document.querySelector<HTMLButtonElement>('#team-roles-open')!.click();return;}
   if(!projectId){root.querySelector<HTMLButtonElement>('[data-create-project]')?.click();return;}
   document.dispatchEvent(new CustomEvent('apix:team-setup',{detail:section}));
 });

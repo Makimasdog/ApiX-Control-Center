@@ -150,7 +150,31 @@ export function createScheduling(store: Store, dependencies: {
   ensureModuleSchema(db, "coordination-scheduling-2");
   if(!rows<{name:string}>('PRAGMA table_info(scheduling_attempts)').some(c=>c.name==='observed_model'))db.exec('ALTER TABLE scheduling_attempts ADD COLUMN observed_model TEXT');
   /** 获取员工能力档案（未注册则返回空白默认值） */
-  function profile(id: string): CapabilityProfile { const saved=row<{body:string}>('SELECT body FROM scheduling_profiles WHERE employee_id=?',id);return saved?JSON.parse(saved.body) as CapabilityProfile:{...blankProfile}; }
+  function storedProfile(id:string): CapabilityProfile & {rolePrompt?:string} {
+    const saved=row<{body:string}>('SELECT body FROM scheduling_profiles WHERE employee_id=?',id);
+    return saved ? JSON.parse(saved.body) : {...blankProfile};
+  }
+  // 调度档案还会提供给规划模型，私有角色指令只由团队编辑器和执行入口读取。
+  function profile(id:string): CapabilityProfile {
+    const value=storedProfile(id);
+    delete value.rolePrompt;
+    return value;
+  }
+  function roleProfile(id:string) {
+    const {tags,version,rolePrompt=''}=storedProfile(id);
+    return {tags,version,rolePrompt};
+  }
+  function saveRoleProfile(id:string,input:Record<string,unknown>) {
+    const previous=profile(id);
+    if(input.version!==previous.version)throw new Error('角色或能力档案已变化，请重新打开团队管理');
+    const rolePrompt=input.rolePrompt??'';
+    if(typeof rolePrompt!=='string'||rolePrompt.length>4000||rolePrompt.includes('\0'))throw new Error('角色提示词无效或超过 4000 字');
+    persistProfile(id,{...previous,tags:list(input.tags??[],'能力标签'),version:previous.version+1,updatedAt:now()},rolePrompt.trim());
+  }
+  function persistProfile(id:string,value:CapabilityProfile,rolePrompt?:string) {
+    db.prepare('INSERT INTO scheduling_profiles VALUES (?,?) ON CONFLICT(employee_id) DO UPDATE SET body=excluded.body')
+      .run(id,JSON.stringify(rolePrompt?{...value,rolePrompt}:value));
+  }
   /** 获取所有计费账户列表 */
   function accounts(): Account[] {return rows<{body:string}>('SELECT body FROM scheduling_accounts ORDER BY id').map(r=>JSON.parse(r.body) as Account);}
   /** 获取项目调度策略（未设置则返回默认值） */
@@ -162,7 +186,7 @@ export function createScheduling(store: Store, dependencies: {
   /** 保存员工能力档案（乐观锁校验版本号） */
   function saveProfile(id: string,input: Record<string,unknown>) {
     if (!row('SELECT id FROM employees WHERE id=? AND deleted_at IS NULL',id)) throw new Error('员工不存在');
-    const previous=profile(id);if(input.version!==previous.version)throw new Error('能力档案已变化，请刷新');
+    const previous=storedProfile(id);if(input.version!==previous.version)throw new Error('能力档案已变化，请刷新');
     const accountId=input.accountId==null || input.accountId===''?null:text(input.accountId,100);
     if(accountId && !accounts().some(a=>a.id===accountId))throw new Error('账户不存在');
     const model=input.model==null?'':String(input.model).trim();if(model.length>200)throw new Error('模型名称过长');
@@ -176,7 +200,8 @@ export function createScheduling(store: Store, dependencies: {
     const projectIds=list(input.projectIds ?? [],'熟悉项目');if(projectIds.some(p=>!row('SELECT id FROM projects WHERE id=?',p)))throw new Error('熟悉项目不存在');
     const result:CapabilityProfile={reasoningEffort,reasoningLevel,pricing,model,tags:list(input.tags ?? [],'能力标签'),tools:list(input.tools ?? [],'工具'),languages:list(input.languages ?? [],'语言'),projectIds,
       contextTokens:integer(input.contextTokens,'上下文容量'),accountId,version:previous.version+1,updatedAt:now()};
-    db.prepare('INSERT INTO scheduling_profiles VALUES (?,?) ON CONFLICT(employee_id) DO UPDATE SET body=excluded.body').run(id,JSON.stringify(result));return result;
+    persistProfile(id,result,previous.rolePrompt);
+    return result;
   }
   /** 保存计费账户（乐观锁校验版本号） */
   function saveAccount(input: Record<string,unknown>) {
@@ -451,6 +476,6 @@ export function createScheduling(store: Store, dependencies: {
    * @returns SHA-256 哈希值
    */
   function fingerprint(projectId:string,employeeIds?:string[]) {const p=policy(projectId);const employees=[...dependencies.employees().filter(e=>!employeeIds||employeeIds.includes(e.id)),...(employeeIds??[]).flatMap(id=>{const item=dependencies.scopedEmployee?.(id);return item?[item]:[];})].map(e=>({id:e.id,enabled:e.enabled,runtime:e.runtime,denied:dependencies.denied(projectId,e.id),available:dependencies.available(e.runtime,e.id),profile:profile(e.id)}));const accountIds=employees.map(e=>e.profile.accountId).concat(p.managerAccountId);return createHash('sha256').update(JSON.stringify({policy:p,accounts:accounts().filter(a=>accountIds.includes(a.id)),employees})).digest('hex');}
-  return {profile,saveProfile,accounts,saveAccount,pauseAccount,pauseAccountId,resumeAccount,policy,savePolicy,candidates,assign,bind,approveBinding,taskSpec,assertBinding,admission,reserve,reserveManager,settle,settleReported,attempt,observeModel,view,reports,fingerprint};
+  return {profile,saveProfile,roleProfile,saveRoleProfile,accounts,saveAccount,pauseAccount,pauseAccountId,resumeAccount,policy,savePolicy,candidates,assign,bind,approveBinding,taskSpec,assertBinding,admission,reserve,reserveManager,settle,settleReported,attempt,observeModel,view,reports,fingerprint};
 }
 export type Scheduling = ReturnType<typeof createScheduling>;

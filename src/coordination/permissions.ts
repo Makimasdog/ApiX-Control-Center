@@ -38,10 +38,11 @@ export function createPermissions(store: Store, memory: Memory) {
    * get - 获取权限策略
    * @param projectId - 项目 ID
    * @param subject - 主体（默认 'apix'，也可为员工 ID）
-   * @returns 权限策略（未设置时默认 full_access：默认全自动，只有不可逆外发动作才单独确认）
+   * @returns 新角色在每个项目中默认逐次审批，旧员工和客户端沿用原策略。
    */
   function get(projectId: string, subject = 'apix'): Policy {
-    return row<Policy>('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', projectId, subject) ?? { mode: 'full_access', version: 0 };
+    return row<Policy>('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', projectId, subject)
+      ?? { mode: subject.startsWith('role-') ? 'ask_approval' : 'full_access', version: 0 };
   }
 
   /**
