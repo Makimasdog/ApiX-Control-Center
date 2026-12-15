@@ -150,7 +150,31 @@ export function createScheduling(store: Store, dependencies: {
   ensureModuleSchema(db, "coordination-scheduling-2");
   if(!rows<{name:string}>('PRAGMA table_info(scheduling_attempts)').some(c=>c.name==='observed_model'))db.exec('ALTER TABLE scheduling_attempts ADD COLUMN observed_model TEXT');
   /** 获取员工能力档案（未注册则返回空白默认值） */
-  function profile(id: string): CapabilityProfile { const saved=row<{body:string}>('SELECT body FROM scheduling_profiles WHERE employee_id=?',id);return saved?JSON.parse(saved.body) as CapabilityProfile:{...blankProfile}; }
+  function storedProfile(id:string): CapabilityProfile & {rolePrompt?:string} {
+    const saved=row<{body:string}>('SELECT body FROM scheduling_profiles WHERE employee_id=?',id);
+    return saved ? JSON.parse(saved.body) : {...blankProfile};
+  }
+  // 调度档案还会提供给规划模型，私有角色指令只由团队编辑器和执行入口读取。
+  function profile(id:string): CapabilityProfile {
+    const value=storedProfile(id);
+    delete value.rolePrompt;
+    return value;
+  }
+  function roleProfile(id:string) {
+    const {tags,version,rolePrompt=''}=storedProfile(id);
+    return {tags,version,rolePrompt};
+  }
+  function saveRoleProfile(id:string,input:Record<string,unknown>) {
+    const previous=profile(id);
+    if(input.version!==previous.version)throw new Error('角色或能力档案已变化，请重新打开团队管理');
+    const rolePrompt=input.rolePrompt??'';
+    if(typeof rolePrompt!=='string'||rolePrompt.length>4000||rolePrompt.includes('\0'))throw new Error('角色提示词无效或超过 4000 字');
+    persistProfile(id,{...previous,tags:list(input.tags??[],'能力标签'),version:previous.version+1,updatedAt:now()},rolePrompt.trim());
+  }
+  function persistProfile(id:string,value:CapabilityProfile,rolePrompt?:string) {
+    db.prepare('INSERT INTO scheduling_profiles VALUES (?,?) ON CONFLICT(employee_id) DO UPDATE SET body=excluded.body')
+      .run(id,JSON.stringify(rolePrompt?{...value,rolePrompt}:value));
+  }
   /** 获取所有计费账户列表 */
   function accounts(): Account[] {return rows<{body:string}>('SELECT body FROM scheduling_accounts ORDER BY id').map(r=>JSON.parse(r.body) as Account);}
   /** 获取项目调度策略（未设置则返回默认值） */
@@ -162,7 +186,7 @@ export function createScheduling(store: Store, dependencies: {
   /** 保存员工能力档案（乐观锁校验版本号） */
   function saveProfile(id: string,input: Record<string,unknown>) {
     if (!row('SELECT id FROM employees WHERE id=? AND deleted_at IS NULL',id)) throw new Error('员工不存在');
-    const previous=profile(id);if(input.version!==previous.version)throw new Error('能力档案已变化，请刷新');
+    const previous=storedProfile(id);if(input.version!==previous.version)throw new Error('能力档案已变化，请刷新');
     const accountId=input.accountId==null || input.accountId===''?null:text(input.accountId,100);
     if(accountId && !accounts().some(a=>a.id===accountId))throw new Error('账户不存在');
     const model=input.model==null?'':String(input.model).trim();if(model.length>200)throw new Error('模型名称过长');
@@ -176,7 +200,8 @@ export function createScheduling(store: Store, dependencies: {
     const projectIds=list(input.projectIds ?? [],'熟悉项目');if(projectIds.some(p=>!row('SELECT id FROM projects WHERE id=?',p)))throw new Error('熟悉项目不存在');
     const result:CapabilityProfile={reasoningEffort,reasoningLevel,pricing,model,tags:list(input.tags ?? [],'能力标签'),tools:list(input.tools ?? [],'工具'),languages:list(input.languages ?? [],'语言'),projectIds,
       contextTokens:integer(input.contextTokens,'上下文容量'),accountId,version:previous.version+1,updatedAt:now()};
-    db.prepare('INSERT INTO scheduling_profiles VALUES (?,?) ON CONFLICT(employee_id) DO UPDATE SET body=excluded.body').run(id,JSON.stringify(result));return result;
+    persistProfile(id,result,previous.rolePrompt);
+    return result;
   }
   /** 保存计费账户（乐观锁校验版本号） */
   function saveAccount(input: Record<string,unknown>) {
@@ -234,7 +259,7 @@ export function createScheduling(store: Store, dependencies: {
    * @returns reasons=拒绝原因列表, warnings=警告列表, account=关联账户
    */
   const employee = (id: string) => dependencies.scopedEmployee?.(id) ?? dependencies.employees().find(e=>e.id===id);
-  function check(projectId: string, employeeId: string, spec: TaskProfile, drafting=false): {reasons:string[];warnings:string[];account:Account|undefined} {
+  function check(projectId: string, employeeId: string, spec: TaskProfile, drafting=false): {reasons:string[];warnings:string[];account:Account|undefined;quotaMargin:number|null} {
     spec=forEmployee(spec,employeeId);
     const p=policy(projectId);const e=employee(employeeId);const profileValue=profile(employeeId);const account=accounts().find(a=>a.id===profileValue.accountId);
     const reasons:string[]=[];const warnings:string[]=[];
@@ -261,7 +286,8 @@ export function createScheduling(store: Store, dependencies: {
     if(!profileValue.model)warnings.push('模型版本未知');
     if(!spec.writePaths.length)warnings.push('文件范围未声明，不能据此保证并行写入互不重叠');
     if(spec.estimateMinor!==null && account?.type!=='api')reasons.push('费用上界需要 API 账户');
-    return {reasons:[...new Set(reasons)],warnings,account};
+    const quotaMargin=q==='known' && account?.remainingPercent!=null ? account.remainingPercent-account.reservePercent : null;
+    return {reasons:[...new Set(reasons)],warnings,account,quotaMargin};
   }
   /** 查询员工历史执行统计（样本数、验收率、返工率、平均耗时） */
   function history(employeeId: string, model: string, kind: string) {
@@ -275,7 +301,7 @@ export function createScheduling(store: Store, dependencies: {
    * @returns 按综合打分排序的候选列表（eligible 优先，然后按费用、历史、熟悉度等排序）
    * 设计意图：多维度排序确保选择最合适的员工，而不是最简单的匹配。
    */
-  function candidates(projectId: string, spec: TaskProfile, preferred: string | null = null, allowedEmployees?: ReadonlySet<string>) {
+  function candidates(projectId: string, spec: TaskProfile, preferred: string | null = null, allowedEmployees?: ReadonlySet<string>, planned?: ReadonlyMap<string,number>) {
     const candidates = allowedEmployees
       ? [...allowedEmployees].flatMap(id=>{const candidate=employee(id);return candidate?[candidate]:[];})
       : dependencies.employees();
@@ -286,17 +312,24 @@ export function createScheduling(store: Store, dependencies: {
       const estimate=forEmployee(spec,e.id);
       const rate=p.pricing?.model===p.model?p.pricing:null;
       const forecastMinor=forecast(p,spec);
-      return {employeeId:e.id,name:e.name,eligible:gate.reasons.length===0,reasons:gate.reasons,warnings:gate.warnings,waiting:wait,model:p.model || null,reasoningLevel:p.reasoningLevel??null,forecastMinor,forecastCurrency:rate?.currency??null,forecastSource:forecastMinor===null?'unknown':'declared_rates_and_estimated_workload',rateVersion:rate?.version??null,profileVersion:p.version,capabilitySource:'user_declared',history:stats,projectFamiliar:p.projectIds.includes(projectId),queuedTasks:tasks,preferred:e.id===preferred,estimateMinor:estimate.estimateMinor,minutes:estimate.minutes ?? (stats.samples>=3 && stats.averageMs!==null?Math.ceil(stats.averageMs/60000):null),timeSource:estimate.minutes!==null?'user_estimate':stats.samples>=3?'accepted_history':'unknown',currency:gate.account?.currency ?? null};
+      return {employeeId:e.id,name:e.name,eligible:gate.reasons.length===0,reasons:gate.reasons,warnings:gate.warnings,waiting:wait,model:p.model || null,reasoningLevel:p.reasoningLevel??null,forecastMinor,forecastCurrency:rate?.currency??null,forecastSource:forecastMinor===null?'unknown':'declared_rates_and_estimated_workload',rateVersion:rate?.version??null,profileVersion:p.version,capabilitySource:'user_declared',history:stats,projectFamiliar:p.projectIds.includes(projectId),queuedTasks:tasks,plannedTasks:planned?.get(e.id)??0,quotaMargin:gate.quotaMargin,preferred:e.id===preferred,estimateMinor:estimate.estimateMinor,minutes:estimate.minutes ?? (stats.samples>=3 && stats.averageMs!==null?Math.ceil(stats.averageMs/60000):null),timeSource:estimate.minutes!==null?'user_estimate':stats.samples>=3?'accepted_history':'unknown',currency:gate.account?.currency ?? null};
     });
+    // 只比较已绑定且仍有效的账户余量。缺少快照时，保持原来的偏好排序。
+    const comparableQuota=items.every(i=>!i.eligible || i.quotaMargin!==null);
+    function breakTie(a:typeof items[number],b:typeof items[number]) {
+      return (a.queuedTasks+a.plannedTasks)-(b.queuedTasks+b.plannedTasks)
+        || (comparableQuota && a.eligible && b.eligible ? b.quotaMargin!-a.quotaMargin! : 0)
+        || Number(b.preferred)-Number(a.preferred) || a.employeeId.localeCompare(b.employeeId);
+    }
     const measured=items.filter(i=>i.eligible && i.estimateMinor!==null);
     const comparable=measured.length>0 && measured.every(i=>i.currency && i.currency===measured[0]!.currency);
     if(spec.difficulty!=null){
       const forecasts=items.filter(i=>i.eligible && i.forecastMinor!==null);const comparableForecast=forecasts.length>0 && forecasts.every(i=>i.forecastCurrency===forecasts[0]!.forecastCurrency);
-      return items.sort((a,b)=>Number(b.eligible)-Number(a.eligible) || (comparableForecast?(Number(a.forecastMinor===null)-Number(b.forecastMinor===null) || (a.forecastMinor??0)-(b.forecastMinor??0)):0) || Number(!!a.waiting)-Number(!!b.waiting) || b.history.accepted/Math.max(1,b.history.samples)-a.history.accepted/Math.max(1,a.history.samples) || a.queuedTasks-b.queuedTasks || Number(b.preferred)-Number(a.preferred) || a.employeeId.localeCompare(b.employeeId));
+      return items.sort((a,b)=>Number(b.eligible)-Number(a.eligible) || (comparableForecast?(Number(a.forecastMinor===null)-Number(b.forecastMinor===null) || (a.forecastMinor??0)-(b.forecastMinor??0)):0) || Number(!!a.waiting)-Number(!!b.waiting) || b.history.accepted/Math.max(1,b.history.samples)-a.history.accepted/Math.max(1,a.history.samples) || breakTie(a,b));
     }
     // 排序逻辑：eligible 优先，然后按费用、历史表现、熟悉度、负载等综合打分
     // 缺失费率不能视为零，不同币种不能隐式换算
-    return items.sort((a,b)=>Number(b.eligible)-Number(a.eligible) || Number(!!a.waiting)-Number(!!b.waiting) || Number(b.history.samples>=3 && b.history.accepted===b.history.samples)-Number(a.history.samples>=3 && a.history.accepted===a.history.samples) || Number(b.projectFamiliar)-Number(a.projectFamiliar) || (comparable?(Number(a.estimateMinor===null)-Number(b.estimateMinor===null) || (a.estimateMinor ?? 0)-(b.estimateMinor ?? 0)):0) || Number(a.minutes===null)-Number(b.minutes===null) || (a.minutes ?? 0)-(b.minutes ?? 0) || a.queuedTasks-b.queuedTasks || Number(b.preferred)-Number(a.preferred) || a.employeeId.localeCompare(b.employeeId));
+    return items.sort((a,b)=>Number(b.eligible)-Number(a.eligible) || Number(!!a.waiting)-Number(!!b.waiting) || Number(b.history.samples>=3 && b.history.accepted===b.history.samples)-Number(a.history.samples>=3 && a.history.accepted===a.history.samples) || Number(b.projectFamiliar)-Number(a.projectFamiliar) || (comparable?(Number(a.estimateMinor===null)-Number(b.estimateMinor===null) || (a.estimateMinor ?? 0)-(b.estimateMinor ?? 0)):0) || Number(a.minutes===null)-Number(b.minutes===null) || (a.minutes ?? 0)-(b.minutes ?? 0) || breakTie(a,b));
   }
   /**
    * assign - 为计划步骤分配员工并校验约束
@@ -308,16 +341,29 @@ export function createScheduling(store: Store, dependencies: {
    */
   function assign(projectId: string, steps: PlanStep[], reselect: boolean, allowedEmployees?: ReadonlySet<string>, scopedEmployees?: ReadonlySet<string>) {
     if(steps.some((s,i)=>s.dependsOn.some(n=>!Number.isInteger(n) || n<0 || n>=i)))throw new Error('依赖只能引用前序步骤');
-    const selected=steps.map(step=>{const spec=taskProfile(step.scheduling);const options=candidates(projectId,spec,step.employeeId,scopedEmployees).filter(e=>!allowedEmployees||allowedEmployees.has(e.employeeId));const chosen=reselect?options.find(e=>e.eligible):options.find(e=>e.employeeId===step.employeeId && e.eligible);
+    // 计划落库之前，队列还看不到本批任务。只在同一依赖层内累计负载，避免惩罚串行接力。
+    const layers:number[]=[];
+    const loads=new Map<number,Map<string,number>>();
+    const owners:string[]=[];
+    const selected=steps.map(step=>{
+      const spec=taskProfile(step.scheduling);
+      const layer=step.dependsOn.reduce((depth,i)=>Math.max(depth,layers[i]!+1),0);
+      const load=loads.get(layer)??new Map<string,number>();
+      const options=candidates(projectId,spec,step.employeeId,scopedEmployees??allowedEmployees,load)
+        .filter(e=>!allowedEmployees||allowedEmployees.has(e.employeeId));
+      const eligible=options.filter(e=>e.eligible && (reselect || e.employeeId===step.employeeId));
+      const authors=spec.kind==='review'?step.dependsOn.map(n=>owners[n]!):[];
+      const chosen=eligible.find(e=>!authors.includes(e.employeeId))??eligible[0];
       if(!chosen)throw new Error('没有满足任务能力、权限及预算约束的员工，请检查候选原因');
-      return {...step,employeeId:chosen.employeeId,scheduling:spec,decision:{strategy:'balanced',selectedEmployeeId:chosen.employeeId,candidates:options,estimateSource:'user_approved_upper_bound'}};
+      const employeeId=chosen.employeeId;
+      owners.push(employeeId);
+      layers.push(layer);
+      load.set(employeeId,(load.get(employeeId)??0)+1);
+      loads.set(layer,load);
+      const decision={strategy:'balanced',selectedEmployeeId:employeeId,candidates:options,estimateSource:'user_approved_upper_bound'};
+      if(spec.kind==='review')Object.assign(decision,{reviewMode:!authors.length?'unverified_independence':authors.includes(employeeId)?'self_review':'independent'});
+      return {...step,employeeId,scheduling:spec,decision};
     });
-    // 审查步骤尽量分配独立员工（避免自审）
-    for(const step of selected)if(step.scheduling.kind==='review'){
-      const authors=step.dependsOn.map(n=>selected[n]!.employeeId);
-      if(reselect){const independent=step.decision.candidates.find(e=>e.eligible && !authors.includes(e.employeeId));if(independent){step.employeeId=independent.employeeId;step.decision.selectedEmployeeId=independent.employeeId;}}
-      Object.assign(step.decision,{reviewMode:!authors.length?'unverified_independence':authors.includes(step.employeeId)?'self_review':'independent'});
-    }
     function depends(index:number,other:number):boolean{return selected[index]!.dependsOn.some(n=>n===other || depends(n,other));}
     // 校验并行任务写入范围不重叠（防止并发写冲突）
     for(let i=0;i<selected.length;i++)for(let j=0;j<i;j++)if(!depends(i,j) && overlaps(selected[i]!.scheduling.writePaths,selected[j]!.scheduling.writePaths))throw new Error('并行任务写入范围重叠，请增加依赖或调整文件归属');
@@ -430,6 +476,6 @@ export function createScheduling(store: Store, dependencies: {
    * @returns SHA-256 哈希值
    */
   function fingerprint(projectId:string,employeeIds?:string[]) {const p=policy(projectId);const employees=[...dependencies.employees().filter(e=>!employeeIds||employeeIds.includes(e.id)),...(employeeIds??[]).flatMap(id=>{const item=dependencies.scopedEmployee?.(id);return item?[item]:[];})].map(e=>({id:e.id,enabled:e.enabled,runtime:e.runtime,denied:dependencies.denied(projectId,e.id),available:dependencies.available(e.runtime,e.id),profile:profile(e.id)}));const accountIds=employees.map(e=>e.profile.accountId).concat(p.managerAccountId);return createHash('sha256').update(JSON.stringify({policy:p,accounts:accounts().filter(a=>accountIds.includes(a.id)),employees})).digest('hex');}
-  return {profile,saveProfile,accounts,saveAccount,pauseAccount,pauseAccountId,resumeAccount,policy,savePolicy,candidates,assign,bind,approveBinding,taskSpec,assertBinding,admission,reserve,reserveManager,settle,settleReported,attempt,observeModel,view,reports,fingerprint};
+  return {profile,saveProfile,roleProfile,saveRoleProfile,accounts,saveAccount,pauseAccount,pauseAccountId,resumeAccount,policy,savePolicy,candidates,assign,bind,approveBinding,taskSpec,assertBinding,admission,reserve,reserveManager,settle,settleReported,attempt,observeModel,view,reports,fingerprint};
 }
 export type Scheduling = ReturnType<typeof createScheduling>;

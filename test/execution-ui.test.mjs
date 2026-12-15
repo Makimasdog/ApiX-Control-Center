@@ -18,11 +18,11 @@ const button=html=>html.match(/<button\b[^>]*>/)[0];
 test('never-run queued form shows actual queue reason and dependency precondition',()=>{
   const html=render();
   assert.match(html,/项目暂停/);
-  assert.match(html,/前置任务全部验收后才能换员工/);
+  assert.match(html,/前置任务全部验收后才能换角色/);
   assert.match(html,/未启动过，无历史运行记录/);
-  assert.match(html,/已检查依赖验收状态、换员工原因与验收要求/);
+  assert.match(html,/已检查依赖验收状态、换角色原因与验收要求/);
   assert.match(html,/<option value="a" selected>/);
-  assert.match(html,/换员工并重新排队/);
+  assert.match(html,/换角色并重新排队/);
   assert.doesNotMatch(button(html),/disabled/);
 });
 

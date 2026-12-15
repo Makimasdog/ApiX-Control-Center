@@ -2,21 +2,26 @@ import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+import {startDeliveryFixture,verifyInitialProbe} from '../../test/delivery-fixture.mjs';
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
 const fixture=await startDeliveryFixture({startupMs:20000}),output=resolve('.tmp-navigation-review');let browser;
 try{
+  await verifyInitialProbe(fixture);
   await mkdir(output,{recursive:true});browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:960}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));await fixture.authorize(page);await page.goto(fixture.origin);
-  const openBoard=()=>page.locator('.nav-item[data-page-target="coordinator"]').click();
+  const openBoard=()=>page.locator('[data-mode-jump="coordinator"]').click();
+  const openOverview=async()=>{
+    await page.locator('#sidebar-more-popover > summary').click();
+    await page.locator('.nav-item[data-page-target="overview"]').click();
+  };
   await openBoard();await page.getByRole('heading',{name:'暂无协作流程'}).waitFor();
   assert.equal(await page.locator('#desktop-start,#coord-create,#desktop-mobile-new,#desktop-new-chat').count(),0);
   assert.equal(await page.locator('#page-coordinator textarea:visible').count(),0);
   assert.equal((await fixture.request('/api/coordination/sessions?projectId='+fixture.projectId)).length,0);
   await page.screenshot({path:join(output,'empty-1440.png')});
-  await page.getByRole('button',{name:'前往与 ApiX 对话',exact:true}).click();
+  await page.getByRole('button',{name:'前往主对话',exact:true}).click();
   assert(await page.locator('#assistant-input').isVisible());await page.locator('#assistant-input').fill('保留主对话草稿');
   const first=await fixture.request('/api/coordination/sessions',{projectId:fixture.projectId,goal:'已有协作一'});
   const second=await fixture.request('/api/coordination/sessions',{projectId:fixture.projectId,goal:'已有协作二'});
@@ -43,7 +48,7 @@ try{
   }
   await page.setViewportSize({width:1440,height:960});await page.locator('#desktop-back-assistant').click();
   assert.equal(await page.locator('#assistant-input').inputValue(),'保留主对话草稿');
-  await page.locator('.nav-item[data-page-target="overview"]').click();
+  await openOverview();
   await page.locator('[data-overview-nav="assistant"]').click();assert(await page.locator('#assistant-input').isVisible());
   // Exercise the view contract for a real existing child without dispatching workers.
   const source=await fixture.request('/api/assistant/sessions',{projectId:fixture.projectId});
@@ -57,7 +62,7 @@ try{
     const response=await route.fetch();const session=await response.json();
     await route.fulfill({response,json:{...session,childAttention:{childSessionId:first.id,reason:'模块检查未通过，需要确认是否继续',taskId:null,canResume:false}}});
   });
-  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('Agent流程需要你的确认'));
+  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('角色流程需要你的确认'));
   assert.match(await page.locator('#assistant-options').innerText(),/模块检查未通过，需要确认是否继续/);
   assert.equal(await page.locator('#assistant-approve').innerText(),'查看详细记录');
   await page.locator('#assistant-request-dismiss').click();
@@ -68,20 +73,20 @@ try{
   await page.waitForTimeout(1500);
   assert(!await page.locator('#assistant-dialog').evaluate(dialog=>dialog.open),'同一项异常在本页稍后处理后不得反复弹窗');
   await page.locator('#assistant-open-child-attention').click();
-  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('Agent流程需要你的确认'));
+  await page.waitForFunction(()=>document.querySelector('#assistant-dialog[open] #assistant-question')?.textContent.includes('角色流程需要你的确认'));
   await page.locator('#assistant-dialog').getByRole('button',{name:'查看详细记录',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#page-coordinator.active-page #coord-title')?.textContent==='已有协作一');
   await page.unroute(`**/api/assistant/sessions/${source.id}`);
   await page.locator('#desktop-back-assistant').click();
-  await page.locator('#assistant-advanced').click();
+  await openBoard();
   await page.waitForFunction(()=>document.querySelector('#page-coordinator.active-page #coord-title')?.textContent==='已有协作一');
   assert.equal((await fixture.request('/api/coordination/sessions?projectId='+fixture.projectId)).length,2,'导航不得另建协作目标');
   assert.equal(fixture.calls.length,0);
   const work=await fixture.request('/api/assistant/sessions',{projectId:fixture.projectId});
   const base='/api/assistant/sessions/'+work.id;
   await fixture.request(base+'/messages',{content:'修复加法并交付'});
-  const openOverview=()=>page.locator('.nav-item[data-page-target="overview"]').click();
-  const row=page.locator(`[data-overview-assistant="${work.id}"]`);
+
+  const row=page.locator(`#overview-action-list [data-overview-assistant="${work.id}"]`);
   await openOverview();
   await row.filter({hasText:'操作等待审批'}).click();
   await page.locator('#assistant-dialog[open]').waitFor();

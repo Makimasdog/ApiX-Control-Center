@@ -5,7 +5,7 @@ import type {UsageDetails} from '../src/models/model-usage.js';
 import {usageBar} from './ui.js';
 // 缺失计数显示“未知”，不能用零替代，也不能把估算冒充供应商实际计数。
 const number=(value:unknown)=>typeof value==='number'?value.toLocaleString():'未知';
-const purposes:Record<string,string>={assistant_loop:'任务推理',compaction:'历史压缩',format_repair:'格式纠正',planning:'规划',discussion:'讨论',connection_test:'连接测试',legacy_director:'遗留规划',worker_question:'员工提问',bot_answer:'Bot 代答'};
+const purposes:Record<string,string>={assistant_loop:'任务推理',compaction:'历史压缩',format_repair:'格式纠正',planning:'规划',discussion:'讨论',connection_test:'连接测试',legacy_director:'遗留规划',worker_question:'角色提问',bot_answer:'智能体代答'};
 function usageDetailsView(value:unknown){
   if(!value)return '';
   const d=value as UsageDetails,sources={standard:'标准字段',native:'原生字段',both:'标准与原生字段',missing:'未知'};
@@ -14,7 +14,7 @@ function usageDetailsView(value:unknown){
 function stableCoreView(d:RequestDiagnostic){
   const s=d.stableCore;if(!s)return '';
   const labels={unknown:'核心未比较',preserved:'共同旧核心保持',unreported_change:'同代核心发生未声明变化',declared_generation:'已声明切代'};
-  const reasons:Record<string,string>={explicit_strategy_switch:'切换输入布局',layout_version:'布局版本变化',optimization_mode:'上下文模式变化',catalog_contract:'工具定义变化',model_route:'模型配置变化',compaction:'历史压缩',history_rewind:'历史水位回退',permission_scope_change:'权限范围变化',bot_identity:'Bot 身份变化',instructions:'固定指令变化'};
+  const reasons:Record<string,string>={explicit_strategy_switch:'切换输入布局',layout_version:'布局版本变化',optimization_mode:'上下文模式变化',catalog_contract:'工具定义变化',model_route:'模型配置变化',compaction:'历史压缩',history_rewind:'历史水位回退',permission_scope_change:'权限范围变化',bot_identity:'智能体身份变化',instructions:'固定指令变化'};
   return html`<p>稳定核心 ${number(s.bytes)} 字节；${labels[s.change]}；共同核心前缀 ${number(s.commonPrefixBytes)} 字节；动态尾部${s.tailChanged===null?'未比较':s.tailChanged?'变化':'保持'}。本代建立原因：${reasons[s.generationReason??'']??'未知'}。代：${d.generation??'未知'}。</p>`;
 }
 function requestDiagnosticView(value:unknown){

@@ -20,6 +20,7 @@ type FilePreview = {
 };
 
 export type ProjectFilesController = {
+  openFile(path:string): Promise<void>;
   setProject(projectId: string): void;
   setOpen(open: boolean, persist?: boolean): void;
   isOpen(): boolean;
@@ -29,7 +30,7 @@ export type ProjectFilesController = {
 };
 
 const STORAGE_KEY = 'apix.filesPanel';
-const WIDE_BREAKPOINT = 1360;
+const WIDE_BREAKPOINT = 1201;
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -64,12 +65,12 @@ function defaultOpen(): boolean {
 
 export function mountProjectFiles(
   host: HTMLElement,
-  options: {onToggleChange?: (open: boolean) => void; onOpenInspector?: () => void} = {},
+  options: {onToggleChange?: (open: boolean) => void; onOpenInspector?: () => void; previewHost?: HTMLElement; onFile?: (path:string)=>void; onCloseFile?: ()=>void; onReturn?: ()=>void} = {},
 ): ProjectFilesController {
   host.innerHTML = html`
     <div class="workspace-files-bar">
       <div class="workspace-files-tabs">
-        <button type="button" class="files-bar-btn is-active" data-files-tab="tree" aria-label="文件树与预览" title="文件树与预览">
+        <button type="button" class="files-bar-btn is-active" data-files-tab="tree" aria-label="搜索文件树" title="搜索文件树">
           <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
         </button>
         <button type="button" class="files-bar-btn" data-files-open-inspector aria-label="打开工作详情与会话改动" title="工作详情与会话改动">
@@ -78,7 +79,7 @@ export function mountProjectFiles(
         </button>
       </div>
       <div class="workspace-files-window-actions">
-        <button type="button" class="files-bar-btn" data-files-toggle-preview aria-label="切换预览栏" title="切换预览栏" aria-pressed="true">
+        <button type="button" class="files-bar-btn" data-files-toggle-preview aria-label="切换文件与对话" title="切换文件与对话">
           <svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg>
         </button>
         <button type="button" class="files-bar-btn" data-files-close aria-label="收起文件工作区" title="收起文件工作区">
@@ -129,7 +130,7 @@ export function mountProjectFiles(
 
   let projectId = '';
   let open = defaultOpen();
-  let previewVisible = true;
+  if(options.previewHost) options.previewHost.after(previewEl);
   let showHidden = false;
   let selectedPath = '';
   let filterText = '';
@@ -140,10 +141,10 @@ export function mountProjectFiles(
   let currentPreview: FilePreview | null = null;
 
   function syncVisibility() {
-    host.hidden = !open;
-    host.classList.toggle('preview-hidden', !previewVisible);
-    previewToggleBtn.setAttribute('aria-pressed', String(previewVisible));
-    options.onToggleChange?.(open);
+    host.hidden = !open || !projectId;
+    previewToggleBtn.disabled = !selectedPath;
+    if (!options.previewHost) host.classList.toggle('preview-hidden', !selectedPath);
+    options.onToggleChange?.(!host.hidden);
   }
 
   function renderTree() {
@@ -246,7 +247,9 @@ export function mountProjectFiles(
   async function openFile(relPath: string) {
     if (!projectId) return;
     selectedPath = relPath;
-    previewVisible = true;
+    currentPreview = null;
+    options.onFile?.(relPath);
+    if(window.innerWidth < WIDE_BREAKPOINT) open = false;
     syncVisibility();
     renderTree();
     const id = projectId;
@@ -321,9 +324,15 @@ export function mountProjectFiles(
       refresh();
       return;
     }
+    if (target.closest('[data-files-tab]')) {
+      if (searchWrap.hidden) filterBtn.click();
+      searchInput.focus();
+      return;
+    }
     if (target.closest('[data-files-toggle-preview]')) {
-      previewVisible = !previewVisible;
-      syncVisibility();
+      if (!options.previewHost) host.classList.toggle('preview-hidden');
+      else if (previewEl.checkVisibility()) options.onReturn?.();
+      else void openFile(selectedPath);
       return;
     }
     if (target.closest('[data-files-close]')) {
@@ -334,11 +343,17 @@ export function mountProjectFiles(
       options.onOpenInspector?.();
       return;
     }
+  });
+  previewEl.addEventListener('click', event => {
+    const target = event.target as Element;
     if (target.closest('[data-preview-close]')) {
+      previewGeneration++;
       selectedPath = '';
       currentPreview = null;
       renderTree();
       renderPreview();
+      syncVisibility();
+      options.onCloseFile?.();
       return;
     }
     const copyBtn = target.closest<HTMLButtonElement>('[data-preview-copy]');
@@ -365,15 +380,22 @@ export function mountProjectFiles(
   });
 
   const controller: ProjectFilesController = {
+    openFile,
     setProject(nextProjectId: string) {
       if (nextProjectId === projectId) return;
       projectId = nextProjectId;
+      previewGeneration++;
+      loadGeneration++;
+      filterText = searchInput.value = '';
+      searchWrap.hidden = true;
+      filterBtn.setAttribute('aria-expanded','false');
       expanded.clear();
       dirCache.clear();
       selectedPath = '';
       currentPreview = null;
       renderTree();
       renderPreview();
+      syncVisibility();
       if (open && projectId) refresh();
     },
     setOpen(nextOpen: boolean, persist = false) {

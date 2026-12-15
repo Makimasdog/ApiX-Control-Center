@@ -7,7 +7,7 @@ import {emptyState, skeletonList} from './ui.js';
 
 const phases:Record<string,string>={executing:'运行中',waiting_input:'等待回答',waiting_approval:'等待批准',closing:'正在关闭',stopping:'正在停止',unknown:'停止或执行未确认',completed:'执行结束，待验证',failed:'失败',cancelled:'已取消'};
 let selection=0,runId='',taskId='',timer:ReturnType<typeof setTimeout>|undefined,events:RunEvent[]=[],cursor:number|null=null,expandedGroups=new Set<string>(),groupSignature='';
-const dialog=document.createElement('dialog');dialog.className='agent-run-dialog';dialog.setAttribute('aria-label','Agent任务过程与成果');document.body.append(dialog);
+const dialog=document.createElement('dialog');dialog.className='agent-run-dialog';dialog.setAttribute('aria-label','角色任务过程与成果');document.body.append(dialog);
 async function api(path:string,body?:unknown){const response=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:undefined,body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error??'读取失败');return result;}
 const panel=document.createElement('section');panel.className='agent-run-panel';dialog.append(panel);
 const wide=matchMedia('(min-width: 1100px)');
@@ -19,7 +19,7 @@ function present(){
   const root=document.querySelector<HTMLElement>('#page-assistant')!;
   let dock=root.querySelector<HTMLElement>('#assistant-run-dock');
   if(workspace&&wide.matches){
-    if(!dock){dock=document.createElement('aside');dock.id='assistant-run-dock';dock.setAttribute('aria-label','Agent过程与成果');root.querySelector('.assistant-workspace')!.append(dock);}
+    if(!dock){dock=document.createElement('aside');dock.id='assistant-run-dock';dock.setAttribute('aria-label','角色过程与成果');root.querySelector('.assistant-workspace')!.append(dock);}
     dock.hidden=false;dock.append(panel);root.classList.add('show-agent-workbench');root.classList.remove('show-inspector');root.querySelector('#assistant-details')?.setAttribute('aria-expanded','false');if(dialog.open)dialog.close();
   }else{dialog.append(panel);if(dock)dock.hidden=true;root.classList.remove('show-agent-workbench');if(!dialog.open)dialog.showModal();}
 }
@@ -59,7 +59,7 @@ async function load(generation:number){
         });
         const status=document.createElement('p');
         const labels:Record<string,string>={answered:'已回答',denied:'已拒绝',invalidated:'已失效',expired:'已过期'};
-        status.textContent=item.reviewing?'ApiX 正在核对项目依据':(item.kind==='question'?'问题':'审批')+' · '+(item.answerSource==='apix'?({accepted:'ApiX 已代答',queued:'ApiX 已答复，等待Agent确认',cancelled:'Agent未确认收到答复'}[item.answerDelivery as 'accepted'|'queued'|'cancelled']??'ApiX 的答复待核对'):labels[item.state]??item.state)+' · '+instructionState('',item.answerDelivery);
+        status.textContent=item.reviewing?'ApiX 正在核对项目依据':(item.kind==='question'?'问题':'审批')+' · '+(item.answerSource==='apix'?({accepted:'ApiX 已代答',queued:'ApiX 已答复，等待角色确认',cancelled:'角色未确认收到答复'}[item.answerDelivery as 'accepted'|'queued'|'cancelled']??'ApiX 的答复待核对'):labels[item.state]??item.state)+' · '+instructionState('',item.answerDelivery);
         return status;
       }));
     }
@@ -76,7 +76,7 @@ async function load(generation:number){
 export function openAgentRun(run:string,task:string,inWorkspace=false){
   saveDraft();opener=document.activeElement as HTMLElement;opened=true;workspace=inWorkspace;
   selection++;clearTimeout(timer);runId=run;taskId=task;events=[];cursor=null;expandedGroups=new Set<string>();groupSignature='';
-  panel.innerHTML=html`<header><div><h2>Agent任务 · Run ${run.slice(0,8)}</h2><p data-task-name>正在读取任务…</p><small data-origin></small></div><div class="agent-run-actions"><button class="text-action" type="button" data-show-results>成果与检查 ↓</button><button class="outline-button" type="button" data-close aria-label="关闭Agent过程">关闭</button></div></header><p data-phase>正在读取…</p><p data-error role="alert"></p><div class="agent-run-layout"><section><details open><summary>公开执行过程</summary><div data-process class="agent-run-process"></div></details><button class="outline-button" data-more hidden>继续加载历史</button><button class="outline-button" data-retry hidden>重试加载</button><div data-interactions></div><div data-deliveries></div><form data-guidance hidden><label>给当前Agent的指导<textarea name="content" maxlength="16000" required></textarea></label><label>投递方式<select name="mode"><option value="steer">运行中指导</option><option value="queue">排队补充</option></select></label><button class="outline-button">发送给Agent</button><p data-delivery role="status"></p></form></section><aside data-results><h3>成果与检查</h3><button class="text-action" type="button" data-show-process>返回过程与互动 ↑</button><p>执行结束不代表验收通过；文件、验证和冻结仍以任务证据为准。</p><button class="outline-button" data-artifacts>查看代码差异与交付</button><div data-report></div><div data-verification>实际验证：尚未读取，不能认定为通过。</div><div data-artifact-view></div></aside></div>`;
+  panel.innerHTML=html`<header><div><h2>角色任务 · Run ${run.slice(0,8)}</h2><p data-task-name>正在读取任务…</p><small data-origin></small></div><div class="agent-run-actions"><button class="text-action" type="button" data-show-results>成果与检查 ↓</button><button class="outline-button" type="button" data-close aria-label="关闭角色过程">关闭</button></div></header><p data-phase>正在读取…</p><p data-error role="alert"></p><div class="agent-run-layout"><section><details open><summary>公开执行过程</summary><div data-process class="agent-run-process"></div></details><button class="outline-button" data-more hidden>继续加载历史</button><button class="outline-button" data-retry hidden>重试加载</button><div data-interactions></div><div data-deliveries></div><form data-guidance hidden><label>给当前角色的指导<textarea name="content" maxlength="16000" required></textarea></label><label>投递方式<select name="mode"><option value="steer">运行中指导</option><option value="queue">排队补充</option></select></label><button class="outline-button">发送给角色</button><p data-delivery role="status"></p></form></section><aside data-results><h3>成果与检查</h3><button class="text-action" type="button" data-show-process>返回过程与互动 ↑</button><p>执行结束不代表验收通过；文件、验证和冻结仍以任务证据为准。</p><button class="outline-button" data-artifacts>查看代码差异与交付</button><div data-report></div><div data-verification>实际验证：尚未读取，不能认定为通过。</div><div data-artifact-view></div></aside></div>`;
   const process=field('[data-process]');
   process.addEventListener('toggle',event=>{const details=(event.target as Element).closest<HTMLDetailsElement>('details[data-run-group]');if(!details?.dataset.runGroup)return;if(details.open)expandedGroups.add(details.dataset.runGroup);else expandedGroups.delete(details.dataset.runGroup);},true);
   process.innerHTML=skeletonList(3,'正在读取运行过程');

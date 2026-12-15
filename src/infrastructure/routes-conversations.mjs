@@ -1,4 +1,4 @@
-import { saveProjectMemorySettings, assistantCompact, assistantOptimization, assistantNpmProposal, assistantApproveNpm, saveConversationModel, assistantStartTask, assistantReviewDelivery, changeChatHistory, createCoordinationSession, answerCoordinationSession, confirmCoordinationSession, dispatchCoordinationSession, reviseCoordinationSession, discussCoordinationSession, setCoordinationInteractionMode, editCoordinationPlan, instructCoordinationEmployee, runPlanningMeeting, applyPlanningMeeting, stopCoordinationSession, resumeAutonomySession, createAssistantSession, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantUndoChanges, assistantSwitchBot } from '../../control-plane.mjs';
+import { saveProjectMemorySettings, assistantCompact, assistantOptimization, assistantNpmProposal, assistantApproveNpm, saveConversationModel, assistantStartTask, assistantReviewDelivery, changeChatHistory, createCoordinationSession, answerCoordinationSession, confirmCoordinationSession, dispatchCoordinationSession, reviseCoordinationSession, discussCoordinationSession, setCoordinationInteractionMode, editCoordinationPlan, instructCoordinationEmployee, runPlanningMeeting, applyPlanningMeeting, stopCoordinationSession, resumeAutonomySession, createAssistantSession, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantUndoChanges, assistantSwitchBot, assistantSetWorkMode } from '../../control-plane.mjs';
 import { get, post, messageLimit, configLimit } from './route-definition.mjs';
 
 export const conversationsRoutes = [
@@ -25,7 +25,8 @@ export const conversationsRoutes = [
   post(/^\/api\/assistant\/sessions\/([^/]+)\/reply$/,async({m,body})=>assistantReply(m[1],body),messageLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/stop$/,({m})=>assistantStop(m[1])),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/resume$/,({m,body})=>assistantResume(m[1],body)),
-  // 只允许空闲会话切换 Bot；执行中由主循环拒绝。
+  // 只允许空闲会话切换工作模式或 Bot；执行中由主循环拒绝。
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/work-mode$/,({m,body})=>assistantSetWorkMode(m[1],body),configLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/bot$/,({m,body})=>assistantSwitchBot(m[1],body),configLimit),
   // 助手会话：优化/压缩/记忆编辑/记忆设置
   post(/^\/api\/assistant\/sessions\/([^/]+)\/optimization$/,({m,body})=>assistantOptimization(m[1],body),configLimit),

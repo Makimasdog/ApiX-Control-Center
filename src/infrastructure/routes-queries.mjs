@@ -1,4 +1,4 @@
-import { projectMemoryState, assistantContext, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges } from '../../control-plane.mjs';
+import { projectActivity, projectMemoryState, assistantContext, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges } from '../../control-plane.mjs';
 import { browseFolders } from '../projects/project-folders.mjs';
 import { BUILTIN_PROVIDERS } from '../../dist/src/models/model-providers.js';
 import { get, requiredProject } from './route-definition.mjs';
@@ -14,6 +14,7 @@ export const settingsQueryRoutes = [
 ];
 
 export const projectQueryRoutes = [
+  get(/^\/api\/activity-insights$/,({query})=>projectActivity(requiredProject(query),query)),
   // 项目目录浏览
   get(/^\/api\/project-folders$/,({query})=>browseFolders(query.get('path'))),
   // 项目内只读文件树与文件内容预览

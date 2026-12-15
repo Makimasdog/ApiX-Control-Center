@@ -24,7 +24,7 @@ try{
   for(const name of ['范围核查员','文档核查员']){
     const {id}=await h.request('/api/employees',{name,runtime:'codex',role:'只读核查'});employees.push(id);
     await h.request('/api/employees/'+id+'/runtime-settings',{expectedVersion:0,backend:'codex-app-server',acknowledgeExperimental:true});
-    await h.request('/api/permissions',{projectId:h.projectId,subject:id,mode:'full_access',version:0});
+    await h.request('/api/permissions',{projectId:h.projectId,subject:id,mode:name==='文档核查员'?'ask_approval':'full_access',version:0});
   }
   let child=await h.request('/api/coordination/sessions',{projectId:h.projectId,goal:'两位员工并行只读核查来源与范围'});
   const base='/api/coordination/sessions/'+child.id;
@@ -53,7 +53,8 @@ try{
   },{project:h.projectId,id:parent.id});
   await page.goto(h.origin);await page.locator('[data-page-target="assistant"]').first().click();
   assert(await page.locator('.topbar').isHidden());
-  assert.equal(Math.round((await page.locator('.assistant-header').boundingBox()).height),48);
+  assert.equal(Math.round((await page.locator('.assistant-header').boundingBox()).height),40);
+  assert(await page.locator('#workspace-tabs [aria-selected=true]').isVisible());
   assert(await page.locator('#assistant-mode-hint').isVisible());
   assert.equal(await page.locator('#assistant-mode-hint').evaluate(node=>node.closest('form')===null),true);
   const rows=page.locator('#assistant-workers [data-worker-run]');await rows.first().waitFor();assert.equal(await rows.count(),2);
@@ -62,23 +63,27 @@ try{
   assert.equal(await scene.locator('.collaboration-agent').count(),3);
   assert.equal(new Set(await scene.locator('.collaboration-avatars .collaboration-avatar').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).backgroundColor))).size,3);
   const requests=page.locator('#assistant-worker-interactions');
-  const question=requests.locator('form').filter({hasText:'范围核查员 · Agent提问'});
+  const question=requests.locator('form').filter({hasText:'范围核查员 · 角色提问'});
   const approval=requests.locator('form').filter({hasText:'文档核查员 · 操作审批'});
   const openOverview=async()=>{
     // 对话页合并顶栏后，移动端菜单按钮是会话头部的 #assistant-menu；桌面端侧栏常开无需切换。
     const menu=page.locator('#assistant-menu');
     if(await menu.isVisible())await menu.click();
     else{const navigation=page.locator('#navigation-toggle');if(await navigation.isVisible())await navigation.click();}
+    await page.locator('#sidebar-more-popover > summary').click();
     await page.locator('.nav-item[data-page-target="overview"]').click();
   };
   const attention=page.locator('#overview-action-list');
-  const questionTodo=attention.getByRole('button',{name:/范围核查员 · Agent提问等待回答/});
-  const approvalTodo=attention.getByRole('button',{name:/文档核查员 · Agent 操作等待审批/});
+  const questionTodo=attention.getByRole('button',{name:/范围核查员 · 角色提问等待回答/});
+  const approvalTodo=attention.getByRole('button',{name:/文档核查员 · 角色操作等待审批/});
   await question.waitFor();await approval.waitFor();
   assert.match(await approval.innerText(),/运行命令 · node check\.mjs/);
+  assert.equal(await page.locator('#assistant-dialog[open]').count(),0,'角色请求可直接处理，流程提醒不应遮挡回答');
   await question.locator('textarea').fill('只读');
   await page.waitForResponse(response=>response.url().endsWith('/api/assistant/sessions/'+parent.id));
   assert.equal(await question.locator('textarea').inputValue(),'只读');
+  await page.locator('[data-tree-file="README.md"]').click();
+  await page.locator('[data-preview-close]').waitFor();
   await openOverview();
   await approvalTodo.waitFor();
   assert.equal(await questionTodo.getAttribute('data-overview-interaction'),await question.getAttribute('data-interaction'));
@@ -116,6 +121,9 @@ try{
     assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    assert(await page.locator('#assistant-files-pane').isHidden());
+    assert(await page.locator('#assistant-transcript').evaluate(el=>el.clientHeight>=120),`消息区被挤压 ${width}`);
+    assert(await page.locator('#assistant-mode-hint').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
     if(width>=1100){const main=await page.locator('.assistant-main').boundingBox(),side=await dock.boundingBox();assert(main.x+main.width<=side.x+1);assert(await page.locator('#assistant-input').isVisible());}
     else assert(await page.evaluate(()=>document.querySelector('.agent-run-dialog').contains(document.activeElement)));
     await page.screenshot({path:join(output,'workbench-'+width+'.png'),animations:'disabled'});
@@ -163,14 +171,13 @@ try{
   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-worker-run')),firstRun);
   await rows.nth(1).click();await panel.locator('[data-interaction]').waitFor();assert.equal(await panel.locator('[data-guidance] textarea').inputValue(),'第二位员工的独立草稿');
   await page.route('**/api/assistant/sessions',route=>route.fulfill({status:503,json:{error:'本地夹具模拟创建失败'}}));
-  // 顶栏“新对话”入口已并入侧栏；#assistant-new 保留为程序化锚点，390 视口下侧栏按钮不在可视区域，用页面内点击驱动。
-  await page.evaluate(()=>document.querySelector('#assistant-new')?.click());
+  await page.locator('#sidebar-quick-new').click();
   await page.locator('#assistant-error').getByText('本地夹具模拟创建失败').waitFor();
   assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
   assert.equal(await rows.count(),2);
   await page.unroute('**/api/assistant/sessions');
   const created=page.waitForResponse(response=>response.url().endsWith('/api/assistant/sessions')&&response.request().method()==='POST'&&response.ok());
-  await page.evaluate(()=>document.querySelector('#assistant-new')?.click());await page.waitForFunction(()=>!document.querySelector('#page-assistant').classList.contains('show-agent-workbench'));
+  await page.locator('#sidebar-quick-new').click();await page.waitForFunction(()=>!document.querySelector('#page-assistant').classList.contains('show-agent-workbench'));
   const fresh=await (await created).json();
   assert.equal(await page.locator('#assistant-workers [data-worker-run]').count(),0);
   assert.equal(await requests.locator('form').count(),0);
@@ -180,7 +187,9 @@ try{
   await page.unroute('**'+base);await rows.first().waitFor();assert.equal(await rows.count(),2);
   assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
   // Exercise the failure display contract without failing or retrying an actual user run.
-  await page.route('**'+base,async route=>{const response=await route.fetch(),state=await response.json();state.tasks[0]={...state.tasks[0],status:'failed',result:'本地诊断失败 <script>unsafe</script>',recovery:{state:'waiting',automatic:true,attempts:0,maxAttempts:2,reason:'等待可用员工修复'}};await route.fulfill({response,json:state});});
+  const failedState=await h.request(base);
+  failedState.tasks[0]={...failedState.tasks[0],status:'failed',result:'本地诊断失败 <script>unsafe</script>',recovery:{state:'waiting',automatic:true,attempts:0,maxAttempts:2,reason:'等待可用员工修复'}};
+  await page.route('**'+base,route=>route.fulfill({json:failedState}));
   await page.waitForFunction(()=>document.querySelector('#assistant-workers')?.textContent.includes('等待自动修复'));
   assert((await rows.first().innerText()).includes('本地诊断失败 <script>unsafe</script>'));
   assert.equal(await page.locator('#assistant-workers script').count(),0);
@@ -188,6 +197,7 @@ try{
   await page.setViewportSize({width:390,height:1000});
   await openOverview();
   await approvalTodo.waitFor();
+  await questionTodo.waitFor({state:'detached'});
   assert.equal(await questionTodo.count(),0);
   await approvalTodo.click();
   await approval.and(page.locator(':focus')).waitFor();
@@ -201,10 +211,13 @@ try{
   const denied=await h.request('/api/runs/'+secondRun+'/interactions');
   assert.equal(denied[0].state,'denied');assert.equal(denied[0].answerDelivery,'accepted');
   assert.deepEqual(await h.request(notificationsPath),[]);
-  await Promise.all([
-    page.waitForResponse(response=>response.url().includes('view=attention')&&response.ok()),
-    openOverview(),
-  ]);
+  // 拒绝后流程可能转入等待确认，关闭提醒但不批准任何操作。
+  await page.addLocatorHandler(page.locator('#assistant-dialog[open][data-attention-child]'),async dialog=>{
+    await dialog.locator('#assistant-request-dismiss').click();
+  });
+  const refreshed=page.waitForResponse(response=>response.url().includes('view=attention')&&response.ok());
+  await openOverview();
+  await refreshed;
   await approvalTodo.waitFor({state:'detached'});
   await page.setViewportSize({width:1440,height:1000});
   await page.locator('[data-page-target="assistant"]').first().click();
@@ -252,6 +265,6 @@ try{
   const team=page.locator('#assistant-team-details');
   if(!await team.evaluate(details=>details.open))await team.locator('> summary').click();
   await page.locator('#assistant-employees').click();assert(await page.locator('#page-missions').evaluate(e=>e.classList.contains('active-page')));
-  assert.deepEqual(errors,[]);assert.equal(h.calls.filter(c=>c.phase==='planning').length,1);assert.equal(h.calls.length,1);
+  assert.deepEqual(errors,[]);assert.equal(h.calls.filter(c=>c.phase==='planning').length,1);assert.deepEqual(h.calls.map(call=>call.phase).sort(),['connection_test','planning']);
   console.log(JSON.stringify({passed:true,paidModelCalls:0,localPlanningCalls:1,localNativeRuns:2,output,cases:['main-workbench','real-child-workers','employee-isolation','guidance-drafts','main-draft','docked-and-drawer','resize-focus','escape-close','light-dark','guidance','main-question','main-approval-denial','overview-exact-card-focus','overview-processed-removal','notification-owner-boundary','notification-cross-project','notification-pending-removal','artifacts','focus-return','thread-reset','new-thread-failure','archive-restore-draft','worker-list-retry','failure-diagnostics','employee-navigation','single-header','composer-hint-outside-form','history-search-and-menu','stopped-recovery-bar']}));
 }finally{await browser?.close();await h.close();}

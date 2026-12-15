@@ -106,6 +106,8 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, runtime
     const {listed,bound}=await listAcpSessionsFor(projectId,employeeId);
     assertAcpBinding(projectId,bound,listed,sessionId);
     if (continuation) {
+      // 拒绝首次导入后，不能借续轮绕过对历史来源的人工确认。
+      if (!row("SELECT 1 FROM approvals WHERE task_id=? AND action='start-agent-in-project' AND status='approved'", continuation.sourceTaskId)) throw new Error('请先批准 ACP 历史导入，已拒绝的会话需重新导入');
       const latest = row(`SELECT t.id,i.cwd,i.provider_command,i.provider_args_json,i.provider_version FROM tasks t
       LEFT JOIN agent_acp_session_imports i ON i.task_id=t.id WHERE t.project_id=? AND t.conversation_id=? ORDER BY t.rowid DESC LIMIT 1`, projectId, continuation.conversationId);
       if (latest?.id !== continuation.previousTaskId) throw new Error('查询期间会话已更新，请重新提交');
@@ -115,7 +117,7 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, runtime
       // 用查询时的目录（bound.cwd）落库：与 session/list 和 launch 的 sourcePath 同一来源。
       db.prepare('INSERT INTO agent_acp_session_imports(task_id,employee_id,source_task_id,native_session_id,cwd,provider_command,provider_args_json,provider_version,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(taskId,bound.employeeId,continuation?.sourceTaskId??taskId,sessionId,bound.cwd,bound.providerCommand,JSON.stringify(bound.providerArgs),bound.providerVersion,now());
-    });
+    }, {acpContinuation:!!continuation});
     return {...draft,sessionId,cwd:bound.cwd,title:listed.sessions.find(item=>item.sessionId===sessionId)?.title??''};
   }
 

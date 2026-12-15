@@ -1,23 +1,14 @@
 import {authorizePage} from './local-fetch.mjs';
 import {assistantPromptContext} from './assistant-prompt-fixture.mjs';
 import {fetch} from './local-fetch.mjs';
-import {randomInt} from 'node:crypto';
 import assert from 'node:assert/strict';import http from 'node:http';import {spawn} from 'node:child_process';import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {join,resolve,sep} from 'node:path';import {tmpdir} from 'node:os';
-import {serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';import {fixtureDecision,selectTasks} from '../scripts/evaluation/coding-evaluation-tasks.mjs';
-async function listenFixtureHttp(server){
- for(let attempt=0;attempt<10;attempt++){
-  // Windows can assign a port that Fetch and Chromium refuse to use.
-  const port=randomInt(49152,65536);
-  try{
-   await new Promise((done,reject)=>{
-    const failed=error=>{server.off('listening',ready);reject(error);};
-    const ready=()=>{server.off('error',failed);done();};
-    server.once('error',failed).once('listening',ready).listen(port,'127.0.0.1');
-   });
-   return port;
-  }catch(error){if(error.code!=='EADDRINUSE'&&error.code!=='EACCES')throw error;}
- }
- throw new Error('无法为 HTTP 验收夹具分配本机端口');
+import {listenFixtureHttp,serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';import {fixtureDecision,selectTasks} from '../scripts/evaluation/coding-evaluation-tasks.mjs';
+// 把首次启动的本地连接探测与后续不得调用模型的页面操作分开计数。
+export async function verifyInitialProbe(app){
+  await app.request(`/api/readiness?projectId=${app.projectId}`);
+  for(let i=0;i<100&&!app.calls.length;i++)await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(app.calls,[{phase:'connection_test'}]);
+  app.calls.length=0;
 }
 export async function startDeliveryFixture({setup,decide,channelReply,summarize,usage,plan,botAnswer,requestMs=10000,runtimeEntries={},serverArgs=[],serverEnv={},nodeArgs=[],legacy=false,name="P11 交付审阅演示",idleMs=25000,startupMs=9000}={}){
  const dir=await mkdtemp(join(tmpdir(),'apix-delivery-fixture-')),project=join(dir,'project'),calls=[],states=new Map();let child,failure;await mkdir(join(project,'src'),{recursive:true});const task=selectTasks('logic')[0];if(setup)await setup(project);else for(const [path,content] of Object.entries({...task.files,'check.cjs':task.runtimeCheck}))await writeFile(join(project,path),content);

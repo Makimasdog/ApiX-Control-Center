@@ -55,8 +55,13 @@ export function createContextOutputs(store:Store){
     if(!saved){const id=randomUUID(),sha256=createHash('sha256').update(e.body).digest('hex');if(persist)db.prepare('INSERT INTO assistant_outputs VALUES (?,?,?,?,?,?)').run(id,sessionId,e.id,e.body,sha256,now());saved={id,sha256};}
     // 退出码、失败与未知状态必须随引用保留，避免精简正文后把失败误读为成功。
     const result=body.result??body;const flags=hostResultSummary(result);
+    // Keep every task and its outcome visible even when large reports move behind read_context.
+    const child=e.kind==='delegation_result'?body:e.kind==='supervision_event'?body.child:null;
+    const summary=Array.isArray(child?.tasks)?{id:child.id,status:child.status,kind:child.kind,
+      tasks:child.tasks.map(({id,moduleId,status,employee_id}:Record<string,unknown>)=>({id,moduleId,status,employee_id})),
+      autonomy:child.autonomy?{state:child.autonomy.state,reason:child.autonomy.reason}:undefined}:{};
     const reference={...flags,outputRef:saved.id,sha256:flags.sha256??saved.sha256,savedResultSha256:saved.sha256,referenceKind:'tool_result_json',characters:e.body.length,preview:e.body.slice(0,fold?200:1200),fullResultAvailable:true};
-    return {...e,body:e.kind==='tool_started'?{tool:body.tool,args:{path:body.args?.path,executable:body.args?.executable,...reference}}:{tool:body.tool,ok:body.ok,result:reference}};
+    return {...e,body:e.kind==='tool_started'?{tool:body.tool,args:{path:body.args?.path,executable:body.args?.executable,...reference}}:{...summary,tool:body.tool,ok:body.ok,result:reference}};
     });
     if(!saving)return projected;
     const visible=new Map<string,number>();

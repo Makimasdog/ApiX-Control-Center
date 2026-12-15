@@ -2,17 +2,18 @@ import assert from 'node:assert/strict';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+import {startDeliveryFixture,verifyInitialProbe} from '../../test/delivery-fixture.mjs';
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
 const fixture=await startDeliveryFixture({startupMs:20000}),out=resolve('.tmp/verification/providers');let browser;
 try{
+  await verifyInitialProbe(fixture);
   await mkdir(out,{recursive:true});const employee=await fixture.request('/api/employees',{name:'测试需求分析员',runtime:'codex',role:'需求分析'});
   browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1440,height:1100}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));await fixture.authorize(page);await page.goto(fixture.origin,{waitUntil:'load'});
-  // #assistant-new 已移到侧栏入口 #assistant-new-chat，按钮本身保留为程序化锚点。
-  await page.locator('#assistant-new-chat').click();
+  await page.locator('#sidebar-quick-new').click();
   await page.waitForFunction(()=>document.querySelector('#assistant-model input')?.value==='delivery-local-protocol');
+  await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="settings"]').first().click();
   const root=page.locator('.provider-center'),routes=page.locator('#settings-panel-routing');
   const selectTab=id=>page.locator(`[data-settings-tab="${id}"]`).click();
@@ -33,7 +34,7 @@ try{
   assert.equal(await routes.locator('[data-test-connection]').isVisible(),true);
   const row=routes.locator('[data-agent="'+employee.id+'"]');await row.locator('select').selectOption(p.id);await page.locator('[data-unsaved-save]').click();
   await page.waitForFunction(async id=>(await (await fetch('/api/agent-providers')).json()).agents.find(a=>a.id===id)?.providerId,employee.id);
-  await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('Agent供应商已应用'));
+  await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('角色供应商已应用'));
   assert.equal((await fixture.request('/api/agent-providers')).agents.find(a=>a.id===employee.id).providerId,p.id);
   await selectTab('providers');await page.locator('[data-provider-refresh]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.startsWith('已刷新'));
   assert.equal(await page.locator('[data-provider-refresh]').isEnabled(),true,'刷新按钮应保持可用');

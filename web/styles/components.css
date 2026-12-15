@@ -177,7 +177,18 @@ dialog.is-closing::backdrop {
 #assistant-bot .action-label {
   max-width: 11em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-@media (max-width: 900px) {
+#assistant-tools { position: relative; }
+#assistant-tools summary { list-style: none; cursor: pointer; }
+#assistant-tools summary::-webkit-details-marker { display: none; }
+#assistant-tools[open] summary, .assistant-header-actions [aria-expanded=true] { background: var(--accent-subtle); color: var(--text-primary); }
+.tool-options {
+  position: absolute; z-index: var(--z-sticky); top: calc(100% + 6px); right: 0;
+  display: grid; width: 180px; padding: 6px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-3);
+}
+.assistant-header-actions .tool-options .text-action { width: 100%; justify-content: flex-start; min-height: 40px; padding: 0 10px; }
+.assistant-header-actions .tool-options .action-label { display: inline; font-size: 13px; color: var(--text-primary); }
+@media (max-width: 1000px) {
   .assistant-header-actions .action-label { display: none; }
   .assistant-header-actions .text-action {
     width: 44px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0;
@@ -185,18 +196,6 @@ dialog.is-closing::backdrop {
   #assistant-bot { max-width: none; }
   #assistant-new { min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
 }
-@media (max-width: 760px) {
-  .assistant-header {
-    height: auto; min-height: 44px; flex-wrap: wrap;
-    row-gap: 2px; padding: var(--s-1) var(--s-3);
-  }
-  .assistant-header-context { flex: 1 1 100%; min-height: 40px; }
-  .assistant-header-actions {
-    flex: 1 1 100%; justify-content: flex-start;
-    overflow-x: auto; scrollbar-width: none;
-  }
-  .assistant-header-actions::-webkit-scrollbar { display: none; }
-  /* 标题栏在窄屏变成两行（40 + 44 + 间距），抽屉面板要从标题栏下方开始，避免盖住按钮。 */
-  #page-assistant.show-inspector .assistant-inspector { inset: 94px 0 0 0; }
-  #page-assistant.show-files .workspace-files-pane:not([hidden]) { inset: 94px 0 0 auto; }
+@media (max-width: 767px) {
+  .assistant-header-actions .tool-options .text-action { min-height: 44px; }
 }

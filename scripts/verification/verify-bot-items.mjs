@@ -14,6 +14,7 @@ let browser;
 try {
   const catalog = await fixture.request('/api/bots');
   const botId = catalog.defaultBotId;
+  assert.equal(catalog.bots.find(bot => bot.id === botId).name, 'ApiX');
   const item = await fixture.request('/api/bot-items', {
     botId,
     title: '浏览器验收工作项',
@@ -32,10 +33,11 @@ try {
   await page.locator('[data-page-target="assistant"]').first().click();
 
   const open = page.locator('#assistant-items');
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await open.click();
   const dialog = page.locator('#bot-items-dialog[open]');
   await dialog.waitFor();
-  assert.equal(await page.locator('#bot-items-bot').innerText(), `当前 Bot：${catalog.bots.find(bot => bot.id === botId).name}`);
+  assert.equal(await page.locator('#bot-items-bot').innerText(), `当前智能体：ApiX 助手`);
 
   // 提问把工作项推到「需要你」，默认的「进行中」页签应显示空态。
   await dialog.getByText(/「进行中」下没有工作项/).waitFor();
@@ -72,6 +74,7 @@ try {
 
   // 移动端不横向溢出。
   await page.setViewportSize({width: 390, height: 844});
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await open.click();
   await page.locator('#bot-items-dialog[open]').waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
