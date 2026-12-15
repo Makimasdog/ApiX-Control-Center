@@ -1,13 +1,13 @@
 # 01 · 信息架构
 
-## 1.1 现状核对（读代码得出，不是估算）
+## 1.1 现状核对（2026-11-18 改版前基线实测，后续演进见 [redesign/README.md](README.md)）
 
 | 项 | 实测 |
 |---|---|
 | `<main id="page-*">` | 11 个：overview / assistant / settings / coordinator / workspace / director / missions / knowledge / memory / projects / resources |
 | 侧栏入口 | 9 个 `<button class="nav-item" data-page-target>`：assistant、overview、coordinator、missions 常显；settings、knowledge、memory、projects、resources 藏在 `<details class="assistant-more">` 里 |
 | 无导航入口的页面 | `workspace`（HTML 里就是 `active-page` 默认页）、`director`；两者只能靠页面内跳转进入 |
-| 前端模块 | `web/*.ts` 共 29 个，其中 24 个通过 `html` 标签模板产出 HTML |
+| 前端模块 | `web/*.ts` 11-18 基线共 29 个，其中 24 个通过 `html` 标签模板产出 HTML（后续已增至 41 个） |
 | 模块依赖（关键） | `coordinator.ts` 已挂载 requirements-form、scheduling-view、execution-view、autonomy-view、workflow-graph、readiness、runtime-interaction-form；`assistant.ts` 挂载 delivery-view、token-usage-view、collaboration-scene、runtime-interaction-form |
 | 结论 | **同一个任务生命周期已被拆成：契约/调度/执行在 coordinator，交付审阅与用量在 assistant，工作区在 workspace 且无入口。** 页面数量不是主因，重复挂载才是。 |
 
@@ -45,7 +45,7 @@
 
 导航实现保持现状：`<button class="nav-item" data-page-target>` + `aria-current="page"`，760px 以下走 `#navigation-toggle` 抽屉（`inert`、Tab 循环、Esc、焦点恢复均已有实现，阈值统一到 767）。
 
-侧栏底部保留现有的 `local-badge` 与版本号，并加一行 `Ctrl K 打开命令条` 提示。**不新增手动主题切换**：明暗跟随系统（`prefers-color-scheme`），与现有实现一致，避免引入第二套主题状态。
+侧栏底部保留现有的 `local-badge` 与版本号，并加一行 `Ctrl K 打开命令条` 提示。11-18 原方案曾约定不新增手动主题切换，后续于 12-02 实际演进中已在设置页提供 `#settings-theme`（跟随系统/深色/浅色）。
 
 **删除 `<details class="assistant-more">`**：5 个入口藏进折叠是本轮信息架构问题的直接证据，6 个入口全部平铺。
 

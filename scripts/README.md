@@ -3,9 +3,15 @@
 | 目录 | 用途 |
 | --- | --- |
 | `evaluation/` | 编码任务目录与离线/真实模型评测入口 |
-| `verification/` | 交付、npm 浏览器流程及真实协作/自主执行验证 |
+| `verification/` | 浏览器、交付、Bot 面板、ACP 续跑、真实协作及桌面通知验证 |
 | `diagnostics/` | 独立架构能力诊断 |
 | `maintenance/` | 本地临时产物归档（支持 `-WhatIf`，不删除） |
+| `benchmark/` | 冷启动、空闲 RSS、派活延迟与账本写入性能基准（`run.mjs`） |
+| `inspect/` | 只读账本单命令追溯（`why.mjs`） |
+| `sweep/` | P0 只读巡检器（`sweep.mjs`，见 [Sweep 说明](sweep/README.md)） |
+| `verify/` | 账本投影重建校验（`rebuild-projection.mjs`）与强杀崩溃模拟（`crash-sim.mjs`） |
+
+根目录其余入口脚本包括 `apix-mcp-bridge.mjs`（ACP 反向 MCP 桥）、`check-stale-dist.mjs`、`desktop-dev.mjs`、`prepare-desktop.mjs`、`schema-snapshot.mjs` 与 `verify-desktop.mjs`。
 
 Agent 系统评测入口：`npm run eval:agents -- --suite all`、`npm run test:evaluation`，先安装独立 OpenJudge 环境；真实模型须显式指定模型与单批费用上限。环境、协作场景、证据/归因和费用语义见 [OpenJudge 评测契约](../docs/专题/OpenJudge-Agent评测.md)。
 

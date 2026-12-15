@@ -2,7 +2,7 @@
 
 ## 运行方式
 
-在仓库目录执行 `npm ci` 与 `npm run gateway`。Gateway 绑定 `127.0.0.1:4173`，使用现有所有者令牌与 SQLite 数据目录。关闭浏览器后，调度继续在 Gateway 进程中运行。部署为长驻进程时，可由操作系统的进程管理器从仓库目录运行已构建的 `node server.mjs --gateway` 并管理重启。沿用 `PORT`、`APIX_DATA_DIR` 和本地环境配置。
+在仓库目录执行 `npm ci` 与 `npm run gateway`。Gateway 绑定 `127.0.0.1:4173`，使用现有 SQLite 数据目录（默认信任本机回环访问，设置 `APIX_OWNER_TOKEN_REQUIRED=1` 时校验所有者令牌）。关闭浏览器后，调度继续在 Gateway 进程中运行。部署为长驻进程时，可由操作系统的进程管理器从仓库目录运行已构建的 `node server.mjs --gateway` 并管理重启。沿用 `PORT`、`APIX_DATA_DIR` 和本地环境配置。
 
 `npm start` 和桌面后端也加载调度器。桌面管理的后端跟随 Electron 生命周期。需要独立运行时使用常驻 Gateway 和浏览器界面。每个数据目录运行一个 ApiX 实例。
 
@@ -41,7 +41,7 @@
 {"kind":"git.push","source":"team/repo","eventId":"stable-delivery-id","summary":"main 收到新提交"}
 ```
 
-邮件使用 `kind: "mail.received"`。桥接器应从上游取稳定的投递 ID，并使用所有者 Bearer 令牌访问本机 Gateway。事件收据与对应提醒在同一事务写入，重启后仍可按项目、事件类型、来源和 ID 去重。Git 托管平台及邮箱连接由本地桥接器提供，Gateway 不对外开放 webhook，也不保存邮箱凭据或采集邮件正文。
+邮件使用 `kind: "mail.received"`。桥接器应从上游取稳定的投递 ID；若开启了 `APIX_OWNER_TOKEN_REQUIRED=1`，须使用所有者 Bearer 令牌访问本机 Gateway。事件收据与对应提醒在同一事务写入，重启后仍可按项目、事件类型、来源和 ID 去重。Git 托管平台及邮箱连接由本地桥接器提供，Gateway 不对外开放 webhook，也不保存邮箱凭据或采集邮件正文。
 
 ## 验收
 

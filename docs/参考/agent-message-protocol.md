@@ -55,7 +55,7 @@ ApiX Control Plane 是消息的唯一记录者。Director 和员工通过项目 
 
 消息只能在当前项目的 mailbox 之间发送，关联任务和对话也必须属于该项目。员工只可领取自己的 mailbox，并读取自己收发的消息；只有原请求的收件人能回复。Director 可查看、拦截项目消息，也可释放项目资源锁。确定性策略会拦截员工请求直接启动 Agent、执行高风险文件操作，以及向 Director 发送包含敏感执行意图的请求。拦截原因写入消息和事件日志。
 
-新协调流程为每个托管 Run 发放短期凭据，员工使用 `Authorization: Bearer <APIX_AGENT_TOKEN>` 调用 `/api/agent/team`、`/api/agent/messages` 和 `/api/agent/messages/:id/ack|complete|nack`。项目、发送者和任务从凭据推导；确认消息时额外检查项目。数据库只存 token 哈希，Run 结束后凭据失效。旧管理 HTTP API 仍采用可信本机模式，不能把其中自报的 `agentId` 当作强身份验证；部署到多用户或非本机网络前还需要管理端认证。Director 的规则拦截也不是操作系统级隔离。
+新协调流程为每个托管 Run 发放短期凭据，员工使用 `Authorization: Bearer <APIX_AGENT_TOKEN>` 调用 `/api/agent/team`、`/api/agent/messages` 和 `/api/agent/messages/:id/ack|complete|nack`。项目、发送者和任务从凭据推导；确认消息时额外检查项目。数据库只存 token 哈希，Run 结束后凭据失效。管理 HTTP API 默认信任本机回环访问（入口仍校验 `Host` 与 `Origin`，设置 `APIX_OWNER_TOKEN_REQUIRED=1` 可开启所有者令牌校验），不能把其中自报的 `agentId` 当作强身份验证；部署到多用户或非本机网络前还需要完整管理端认证。Director 的规则拦截也不是操作系统级隔离。
 
 ## 上下文预算与交付物
 
