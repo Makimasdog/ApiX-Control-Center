@@ -1,6 +1,6 @@
 # Node/npm 单包项目接入
 
-首版使用 Windows 受管命令，支持 Node 22.19–22.x、npm 10.x、`package.json` 与匹配的 npm v3 `package-lock.json`。实际验证平台是 Windows / Node 22.19.0 / npm 10.9.2。pnpm、Yarn、workspaces、依赖覆盖、项目 `.npmrc`、外部数据库、原生扩展及安装生命周期脚本不在支持范围。检查入口限直接 `node <固定项目文件>`、`node --test` 或 `tsc`；复合 shell、内联 eval、动态 loader、引号命令等明确不支持。检查入口、测试文件与配置由宿主列入保护范围；共置测试时需将可修改范围细化到生产文件。根项目和锁定包的依赖规格限明确版本、`^`/`~` 版本范围，或项目 `vendor/*.tgz`；下载来源限 npm 公共 registry，必须单独批准。
+首版使用 Windows 受管命令，支持 Node 22.19–22.x / 24.22–24.x、npm 10.x / 11.x、`package.json` 与匹配的 npm v3 `package-lock.json`。初始实际验证平台为 Windows / Node 22.19.0 / npm 10.9.2，CI 矩阵同时覆盖 Node 22.19.0（npm 10.9.2）与 Node 24.x（npm 11.19.0）。pnpm、Yarn、workspaces、依赖覆盖、项目 `.npmrc`、外部数据库、原生扩展及安装生命周期脚本不在支持范围。检查入口限直接 `node <固定项目文件>`、`node --test` 或 `tsc`；复合 shell、内联 eval、动态 loader、引号命令等明确不支持。检查入口、测试文件与配置由宿主列入保护范围；共置测试时需将可修改范围细化到生产文件。根项目和锁定包的依赖规格限明确版本、`^`/`~` 版本范围，或项目 `vendor/*.tgz`；下载来源限 npm 公共 registry，必须单独批准。
 
 ## 用户流程
 

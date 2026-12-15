@@ -30,7 +30,7 @@ ApiX 提供浏览器工作台与 Windows Electron 桌面版。开发者可以从
 
 ## ApiX 是什么？
 
-ApiX 是你的管理者 Agent。你在主对话提出目标，ApiX 检查项目、拆分任务，并按需要从本机发现的 CLI 中选择子 Agent 执行。你可以查看进度、提出指导、审查代码并验收成果。[子 Agent 使用指南](docs/使用指南.md#子-agent-与任务)
+ApiX 是你的管理者 Agent。你在主对话提出目标，ApiX 检查项目、拆分任务，并按需要从本机发现的 CLI 或已登记的 ACP 代理中选择子 Agent 执行。你可以查看进度、提出指导、审查代码并验收成果。[子 Agent 使用指南](docs/使用指南.md#agent-委派额度与自动协作)
 
 ApiX 自己管理主循环、工具、Skills、上下文与验收，并直接调用模型 API。Pi、Codex、Claude Code 等子 Agent 使用各自的账户和进程。项目、对话、计划和运行记录保存在本机 SQLite。使用远程模型时，推理上下文会发送到所配置的供应商。[独立后端契约与验收](协作/归档/2026-10/独立ApiX推理后端架构与验收.md)
 
@@ -43,7 +43,7 @@ Windows 主 Agent 可直接搜索源文件、按行读取、基于 SHA 精确编
 - **把过程看清楚**：计划、会议建议、审批、消息、工作区与交付物都有记录。
 - **保留你的决定权**：自动协作须先授权，预算准入与代码验收继续生效。
 
-> 本页基于开发集成提交 `cde51d9`。使用输入框项目名、会话文件撤销、自动执行授权来源和 `.env` 供应商导入，需要包含该提交的源码或由其构建的程序。见[集成验收记录](协作/审查/2026-11/b1-branch-integration.md)、[功能索引](docs/INDEX.md)与[变更回顾](docs/变更回顾.md)。
+> 本页已同步至 `main` @ `ce3de6a`（`v0.4.0`），涵盖 Bot 身份/工作项/消息与自动化、ACP 代理与反向 MCP 委托、决策门（待你拍板）、默认全自动与免验证本机访问、AgentSkill 及三轮后端/HTTP 架构重构。历史记录见[功能索引](docs/INDEX.md)与[变更回顾](docs/变更回顾.md)。
 
 ---
 
@@ -101,7 +101,10 @@ Windows 主 Agent 可直接搜索源文件、按行读取、基于 SHA 精确编
 | Git 代码交接 | 独立 worktree、差异与指纹审查、冻结已验收交付、冲突阻止下游启动 |
 | 失败恢复 | 保留部分成果，检查运行与工作区后重新批准或更换员工 |
 | 模型配置 | 集中管理供应商，从 `.env` 导入受支持的密钥，按会话选择模型和思考强度，支持读取本机模型目录 |
-| 历史追踪 | 项目统一侧栏、可恢复归档/删除、完整输出引用、日志筛选与运行证据 |
+| 多 Bot 协作 | 独立 Bot 身份与主目录（`SOUL.md`/`MEMORY.md`）、工作项编排、跨 Bot 消息与自动化，以及员工提问由 Bot 按依据代答 |
+| 决策门与自动验证 | 协作页「待你拍板」统一收敛审批、提问、阻塞与连续 3 次失败；保存管理者模型后后台自动发起连接验证 |
+| 个人助手与技能 | 持久个人记忆、常驻 Gateway 主动提醒、Web/微信/Telegram/Discord 渠道，以及热加载 QuickJS 沙箱 AgentSkill |
+| 历史追踪 | 项目统一侧栏、总览「继续上次工作」最近对话直达、可恢复归档/删除、完整输出引用、日志筛选与运行证据 |
 
 ---
 
@@ -191,6 +194,7 @@ Anthropic 默认使用标准 `x-api-key`；如果 Claude 中转要求 Bearer Tok
 | Gemini CLI | `APIX_GEMINI_ENTRY` | stream-json |
 | OpenCode | `APIX_OPENCODE_ENTRY` | `run --format json` |
 | Kimi Code | `APIX_KIMI_ENTRY` | `--print --output-format=stream-json` |
+| ACP 代理 | 在“运行记录 → 运行时连接”登记 stdio ACP | JSON-RPC（`initialize` / `session/new` / `session/load`），支持会话导入续跑与受控反向 MCP 委托 |
 | 自定义 CLI | 在“任务与员工”登记 | 显式可执行文件、参数数组及输出格式 |
 
 未加入 PATH 时，可在项目根目录 `.env` 填写 JavaScript 入口或原生可执行文件的**绝对路径**；不接受目录、命令名、`.cmd`、`.bat`、`.ps1`。例如 `APIX_PI_ENTRY=C:/Users/你的用户名/AppData/Roaming/npm/node_modules/@earendil-works/pi-coding-agent/dist/cli.js`，实际路径应以 `npm root -g` 和已安装包的 `package.json` 中 `bin.pi` 为准，不照抄示例。Windows 全局 npm 命令会按包清单定位实际入口，Pi 兼容新包名与旧的 `@mariozechner/pi-coding-agent`。`APIX_MANAGER_PI_ENTRY` 已停用，管理者只读取模型 API 配置；显式配置无效时会报告不可用，不会静默切换到另一个 Pi。修改后重启服务。Pi 子进程会优先使用已安装 Git 的 Bash，不修改全局 PATH。
@@ -306,7 +310,7 @@ ApiX 通过 HTTP 直接调用 `openai-completions`、`openai-responses` 或 `ant
 
 在无严格预算/额度策略、执行员工未绑定账户等条件满足时，有效模型计划可按双方完全访问权限派发；协作目标自动安排还要求开启自动协作。无工具也能生成待审计划，并在批准后由协调器派发。已确认需求不能通过聊天扩大范围，须调整需求或新建会话。
 
-服务仅监听本机，管理 API 信任本机用户，**不能直接暴露到网络**。费用预算只限制本应用的新任务准入，未同步供应商账单、价表或外部用量，不能保证供应商硬封顶。旧直接派发 API 默认关闭，`APIX_LEGACY_API=1` 仅用于兼容历史流程。
+服务仅监听本机，**默认信任本机访问**（浏览器直接进入工作台，入口仍校验 `Host` 与 `Origin`；设置 `APIX_OWNER_TOKEN_REQUIRED=1` 可恢复本机令牌登录与接口 Bearer/Cookie 门禁），**不能直接暴露到网络**。费用预算只限制本应用的新任务准入，未同步供应商账单、价表或外部用量，不能保证供应商硬封顶。旧直接派发 API 默认关闭，`APIX_LEGACY_API=1` 仅用于兼容历史流程。
 
 协作目标工作台对话使用 POST SSE，传送 `start`、`delta`、`tool`、`complete` 或 `error`；以校验保存后的正式会话为准，该 SSE 的工具活动记录名称、阶段及错误标记。默认主循环通过持久化事件与轮询展示过程，工具结果另有完整保存和分页引用。会议及格式修复不开放项目工具，格式修复可能额外调用一次模型。回复上限为 10,000 字符，协作目标非法输出按其流程处理；主循环动作 JSON 最多纠正一次，仍无效则暂停；断流不代表模型停止，应先读取正式记录，避免重发。
 
@@ -318,9 +322,10 @@ ApiX 通过 HTTP 直接调用 `openai-completions`、`openai-responses` 或 `ant
 
 | 内容 | 位置 |
 | --- | --- |
-| 后端业务 | `src/`；根目录保留服务与装配入口 |
-| 页面、交互、样式 | `web/`、`web/styles/` |
+| 后端业务 | `src/`（含 `assistant`、`assistant-core`、`bots`、`models`、`execution`、`agents`、`coordination`、`messaging`、`projects`、`recovery`、`validation`、`evaluation`、`infrastructure`）；根目录保留入口与装配 |
+| 页面、交互、样式 | `web/`、`web/styles/`（13 个样式文件，唯一色值令牌在 `web/styles/tokens.css`） |
 | 自动测试、手工验证 | `test/`、`test/manual/` |
+| 辅助脚本 | `scripts/`（含 `evaluation/`、`verification/`、`diagnostics/`、`maintenance/`、`benchmark/`、`inspect/`、`sweep/`、`verify/`） |
 | 当前说明、历史补充 | [docs](docs/README.md)、[归档](docs/归档/历史补充/README.md) |
 | 开发审查、验收证据 | [协作](协作/README.md) |
 
