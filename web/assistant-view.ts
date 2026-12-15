@@ -102,7 +102,7 @@ function chatMessage(speaker:string,avatar:string,content:string,id?:number,time
 function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='model_retry')return html`<p class="assistant-system-note">模型临时故障 · ${e.body.delayMs} ms 后重试第 ${e.body.attempt} 次请求；尚未执行工具</p>`;
   if(e.kind==='delivery_accepted')return html`<p class="assistant-system-note">${e.body.source==='apix'?'ApiX 已按项目规则验收本次交付':'已确认本次交付'}</p>`;
-  if(e.kind==='delegation_blocked')return chatMessage('ApiX','✦',html`<strong>员工流程需要你的确认</strong><p>${e.body.content}</p><p>ApiX 已暂停自动监督，避免重复运行；处理后可继续。</p>`,e.id,inline?'':formatClock(e.created_at),inline);
+  if(e.kind==='delegation_blocked')return chatMessage('ApiX','✦',html`<strong>角色流程需要你的确认</strong><p>${e.body.content}</p><p>ApiX 已暂停自动监督，避免重复运行；处理后可继续。</p>`,e.id,inline?'':formatClock(e.created_at),inline);
   const content=e.body.content??e.body.error??e.body.question;
   // 系统与模型侧的空内容/纯标点占位(如孤立的".")不渲染成消息气泡;用户原话始终保留。
   if(typeof content==='string'&&e.role!=='user'&&!content.replace(/[\p{P}\p{S}\s]/gu,''))return '';
@@ -123,15 +123,15 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='delegation_result'&&e.body.kind==='subagent'){
     const task=(e.body.tasks as Array<Record<string,unknown>>|undefined)?.[0]??{};
     const completed=['completed','accepted'].includes(String(task.status));
-    return html`<details class="assistant-tool-detail"><summary>${completed?'✓':'!'} 子代理执行结果 · ${task.runtime}</summary><pre>${task.output||'暂无执行输出'}</pre><button type="button" class="text-action" data-child-goal="${e.body.id}">查看任务与交付</button></details>`;
+    return html`<details class="assistant-tool-detail"><summary>${completed?'✓':'!'} 角色执行结果 · ${task.runtime}</summary><pre>${task.output||'暂无执行输出'}</pre><button type="button" class="text-action" data-child-goal="${e.body.id}">查看任务与交付</button></details>`;
   }
   if(e.kind==='tool_result'||e.kind==='delegation_result'){
     const r=(e.body.result??{}) as Record<string,unknown>;
     if(e.body.ok!==false&&['edit_file','read_file','write_file'].includes(String(e.body.tool)))return fileCard(e.body.tool,r);
     if(e.body.ok===false&&['edit_file','write_file'].includes(String(e.body.tool)))return html`<article class="assistant-evidence-warning">文件编辑未提交 / 冲突：${e.body.error}</article>`;
     if(e.body.tool==='search_files'&&e.body.ok!==false)return html`<details class="assistant-tool-detail"><summary>代码搜索 · ${Array.isArray(r.matches)?r.matches.length+' 处':'见引用'} · ${r.scanComplete===false?'扫描不完整':'扫描状态见结果'}</summary>` + (r.scanComplete===false?'<p class="assistant-evidence-warning">部分扫描，不能据此断言全项目无匹配。</p>':'') + (Array.isArray(r.matches)?r.matches.map((m:Record<string,unknown>)=>html`<p>${m.path}:${m.line}:${m.column}</p><pre>${m.snippet}</pre>`).join(''):'') + (outputLink(r)) + html`</details>`;
-    if(e.body.tool==='get_diff'&&e.body.ok!==false)return html`<details class="assistant-tool-detail assistant-file-result"><summary>本会话实际差异 · 不包含原有改动</summary>` + (Array.isArray(r.files)?r.files.map((f:Record<string,unknown>)=>html`<h4>${f.path}</h4><p>${f.beforeSha256??'新建'} → ${f.afterSha256}</p>` + (f.workspaceChangedSinceEdit?'<p class="assistant-evidence-warning">文件在本次编辑后又有外部变化，未归为 Agent 修改。</p>':'') + html`<pre>${JSON.stringify(f.edits,null,2)}</pre>`).join(''):'') + (r.historyComplete===false?'<p>有更早变更，请继续读取下一页。</p>':'') + (outputLink(r)) + html`</details>`;
-    return failureNote(e.body.tool,e.body) + html`<details class="assistant-tool-detail"><summary>${toolResultSucceeded(e.body)?'✓':'!'} ${e.body.tool??'员工验收结果'} ${e.body.reused?'· 复用已完成结果，未再次执行':''} ${e.body.tool==='read_output'?(r.complete?'· 日志片段':'· 日志不完整 / 正在采集'):''}</summary><pre>${JSON.stringify(e.body.result??e.body,null,2)}</pre>` + (outputLink(e.body.result)) + html`</details>`;
+    if(e.body.tool==='get_diff'&&e.body.ok!==false)return html`<details class="assistant-tool-detail assistant-file-result"><summary>本会话实际差异 · 不包含原有改动</summary>` + (Array.isArray(r.files)?r.files.map((f:Record<string,unknown>)=>html`<h4>${f.path}</h4><p>${f.beforeSha256??'新建'} → ${f.afterSha256}</p>` + (f.workspaceChangedSinceEdit?'<p class="assistant-evidence-warning">文件在本次编辑后又有外部变化，未归为角色修改。</p>':'') + html`<pre>${JSON.stringify(f.edits,null,2)}</pre>`).join(''):'') + (r.historyComplete===false?'<p>有更早变更，请继续读取下一页。</p>':'') + (outputLink(r)) + html`</details>`;
+    return failureNote(e.body.tool,e.body) + html`<details class="assistant-tool-detail"><summary>${toolResultSucceeded(e.body)?'✓':'!'} ${e.body.tool??'角色验收结果'} ${e.body.reused?'· 复用已完成结果，未再次执行':''} ${e.body.tool==='read_output'?(r.complete?'· 日志片段':'· 日志不完整 / 正在采集'):''}</summary><pre>${JSON.stringify(e.body.result??e.body,null,2)}</pre>` + (outputLink(e.body.result)) + html`</details>`;
   }
   if(e.kind==='request_answer')return html`<p class="assistant-system-note">已收到你的${'approved'in e.body?(e.body.approved?'批准':'拒绝'):'选择'}，ApiX 将继续处理。</p>`;
   return html`<p class="assistant-system-note">${({context_budget:'已记录本次上下文占用与指令版本',compacted:'已整理上下文，原始记录仍可回看',stopped:'已请求停止',resumed:'已确认继续',memory_edited:'项目记忆已更新',review_snapshot:'已保存工作区核对快照',delivery_record:'已保存本轮结果',task_started:'任务已开始'} as Record<string,string>)[e.kind]??e.kind}</p>`;

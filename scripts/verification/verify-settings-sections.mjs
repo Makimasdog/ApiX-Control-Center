@@ -2,21 +2,23 @@ import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+import {startDeliveryFixture,verifyInitialProbe} from '../../test/delivery-fixture.mjs';
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
 const fixture=await startDeliveryFixture({startupMs:20000}),output=resolve('.tmp/verification/settings-sections');let browser;
 try{
+  await verifyInitialProbe(fixture);
   await mkdir(output,{recursive:true});
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await fixture.authorize(page);await page.goto(fixture.origin,{waitUntil:'load'});
+  await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="settings"]').first().click();
   // 分区结构：四个分区、默认供应商分区可见、设置页收起侧栏对话历史。
   const tabs=page.locator('.settings-tabs [role="tab"]');
   assert.equal(await tabs.count(),4,'设置页应有四个分区');
-  assert.deepEqual(await tabs.allInnerTexts(),['供应商管理','模型与 Agent 路由','执行与并发','预算与配额']);
+  assert.deepEqual(await tabs.allInnerTexts(),['供应商管理','模型与角色路由','执行与并发','预算与配额']);
   assert.equal(await page.locator('[data-settings-tab="providers"]').getAttribute('aria-selected'),'true');
   assert(await page.locator('[data-provider-add]').isVisible(),'供应商分区默认可见');
   assert.equal(await page.locator('#settings-panel-scheduling').isHidden(),true);
@@ -27,6 +29,7 @@ try{
   await policy.waitFor();
   assert.equal(await page.locator('[data-settings-tab="scheduling"]').getAttribute('aria-selected'),'true');
   await page.reload({waitUntil:'load'});
+  await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="settings"]').first().click();
   await page.locator('#settings-panel-scheduling [data-policy]').waitFor();
   assert.equal(await page.locator('#settings-panel-scheduling').isVisible(),true,'刷新后应恢复上次分区');

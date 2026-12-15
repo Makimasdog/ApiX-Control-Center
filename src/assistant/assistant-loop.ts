@@ -41,7 +41,8 @@ import {createAssistantDelivery} from './assistant-delivery.js';
 import {createTokenUsage} from './token-usage.js';
 import {optimizedCatalog} from './context-optimizer.js';
 import {legacyAssistantPrompt} from './prompt-descriptor.js';
-import {instruction} from './prompt-spec.js';
+import {launchesAgent,modeAllows,type WorkMode} from './work-mode.js';
+import {workInstruction} from './prompt-spec.js';
 import {dispatchToolCall,type ToolDispatchHost} from './tool-dispatch.js';
 import {createPromptProjection,type PromptStrategy} from './prompt-projection.js';
 import {createContextCompaction,CompactionNoGainError} from './context-compaction.js';
@@ -52,7 +53,7 @@ import {createMessageMedia} from '../assistant-core/channels/message-media.js';
 import {ensureModuleSchema} from '../infrastructure/schema.js';
 
 /** 助手会话数据结构 — 对应 assistant_sessions 表的一行 */
-export interface AssistantSession {id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;compacted_through:number;pending:string|null;child_session_id:string|null;needs_verification:number;verification:string|null;started_at:string;updated_at:string;task_id?:string|null;message_channel?:ExternalChannel|null;bot_id?:string|null}
+export interface AssistantSession {work_mode:WorkMode;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;compacted_through:number;pending:string|null;child_session_id:string|null;needs_verification:number;verification:string|null;started_at:string;updated_at:string;task_id?:string|null;message_channel?:ExternalChannel|null;bot_id?:string|null}
 /** 事件记录 — 对应 assistant_events 表的一行，记录会话中的所有交互 */
 interface Event {id:number;role:string;kind:string;body:string}
 /** 依赖注入接口 — 定义主循环所需的外部能力，便于测试替换和模块解耦 */
@@ -60,6 +61,8 @@ interface Dependencies extends Store,ToolDispatchHost {
   governance?:ReturnType<typeof createToolGovernance>;
   progress?:ReturnType<typeof createToolProgress>;
   knowledge?:ReturnType<typeof createKnowledgeBase>;
+  delegationUnavailable?(projectId:string):string|null;
+  temporaryUnavailable?(runtime?:unknown):string|null;
   defaultProject?():string;
   defaultBot?():string|null;
   assertBot?(id:string):string;
@@ -71,7 +74,7 @@ interface Dependencies extends Store,ToolDispatchHost {
   describe(session:AssistantSession):unknown;
   infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor):Promise<string>;
   fingerprint(projectId:string):string|Promise<string>;
-  child(id:string):{status:string;complete:boolean;details:unknown};
+  child(id:string):{status:string;complete:boolean;cancelled?:boolean;details:unknown};
   attentionSession?(projectId:string,excludeId:string|null):{childSessionId:string;reason:string;taskId:string|null;fingerprint?:string|null;title?:string;unlinked?:boolean;canResume?:boolean}|null;
   taskRepair?(projectId:string,taskId:string|null):string|null;
   stopChild(id:string):void;
@@ -146,15 +149,29 @@ export function createAssistantLoop(deps:Dependencies){
   const usage=createTokenUsage(deps);
   ensureModuleSchema(db, "assistant-assistant-loop-4");
   const saving=(id:string)=>row<{mode:string}>('SELECT mode FROM assistant_optimization WHERE session_id=?',id)?.mode==='saving';
-  // 默认模型目录只提供子代理委派，历史请求继续由完整工具表校验。
-  function modelTools(s:AssistantSession){return registry(s).catalog().filter(tool=>tool.name!=='configure_agents'&&tool.name!=='delegate');}
+  // 历史授权请求仍可通过原审批流程处理，模型目录和发现结果不发布配置工具。
+  function modelTools(s:AssistantSession){
+    const available=s.work_mode!=='solo'&&!s.child_session_id&&!deps.delegationUnavailable?.(s.project_id);
+    return registry(s).catalog().filter(({name})=>modeAllows(s.work_mode,name)&&name!=='configure_agents'&&
+      (name!=='delegate'||available)&&(name!=='delegate_subagent'||!s.child_session_id&&!deps.temporaryUnavailable?.()));
+  }
+  function assertToolMode(s:AssistantSession,tool:string,args:Record<string,unknown>){
+    const denied=!modeAllows(s.work_mode,tool)||s.work_mode==='solo'&&['run_command','verify'].includes(tool)&&launchesAgent(args);
+    const unavailable=denied?null:tool==='delegate'?deps.delegationUnavailable?.(s.project_id):
+      tool==='delegate_subagent'?deps.temporaryUnavailable?.(args.runtime):null;
+    if(denied||unavailable)throw new ToolError('TOOL_FORBIDDEN',unavailable||
+      (s.work_mode==='manager'?'管理模式只允许读取、分析和监督已授权团队。请在协作设置授权员工并配置验收命令，或切换到混合模式。':'独立模式禁止委派和外部工具，请亲自执行或切换到混合模式。'),'request_owner',{workMode:s.work_mode},403);
+  }
   function catalog(s:AssistantSession){return optimizedCatalog(modelTools(s),saving(s.id),rows<{name:string}>('SELECT name FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>t.name));}
   const outputs=createContextOutputs(deps),projection=createPromptProjection(deps,outputs),compaction=createContextCompaction(deps);let cachedRegistry=createToolRegistry(),registryKey='';
   const stable=(id:string)=>projection.settings(id).promptStrategy==='stable-prefix-v1';
   function stableCatalog(s:AssistantSession){return optimizedCatalog(modelTools(s).filter(t=>builtinTools.some(b=>b.name===t.name)).sort((a,b)=>a.name.localeCompare(b.name,'en')),saving(s.id),[]);}
-  function discoveredCatalog(s:AssistantSession){const names=new Set(rows<{name:string}>('SELECT name FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>t.name));return registry(s).catalog().filter(t=>names.has(t.name));}
+  function discoveredCatalog(s:AssistantSession){const names=new Set(rows<{name:string}>('SELECT name FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>t.name));return modelTools(s).filter(t=>names.has(t.name));}
   function registry(s:AssistantSession){const found=new Map(rows<{name:string;version:string}>('SELECT name,version FROM assistant_tool_discoveries WHERE session_id=?',s.id).map(t=>[t.name,t.version]));const extra=[...(deps.skillTools?.(s.project_id)??[]),...(deps.toolDefinitions?.(s.project_id)??[]).filter(t=>found.get(t.name)===t.version)],available=commandCapabilities().managedCommands.available;const key=JSON.stringify([extra,available]);if(key!==registryKey){cachedRegistry=createToolRegistry(extra,available);registryKey=key;}return cachedRegistry;}
   historyColumns(deps,'assistant');
+  if(!rows<{name:string}>('PRAGMA table_info(assistant_sessions)').some(c=>c.name==='work_mode')){
+    db.exec("ALTER TABLE assistant_sessions ADD COLUMN work_mode TEXT NOT NULL DEFAULT 'hybrid' CHECK(work_mode IN ('solo','manager','hybrid'))");
+  }
   if(!rows<{name:string}>('PRAGMA table_info(assistant_sessions)').some(column=>column.name==='message_channel'))db.exec('ALTER TABLE assistant_sessions ADD COLUMN message_channel TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS assistant_channel_request_id ON assistant_message_requests(request_id)');
   // === 恢复中断会话：服务重启后将所有 running 状态的会话标记为 attention ===
@@ -227,7 +244,7 @@ export function createAssistantLoop(deps:Dependencies){
     const wasBusy=busy.has(id);let s=get(id),verification=await verificationState(s),review=await deliveries.state(s,verification);const fresh=get(id),changed=fresh.version!==s.version||wasBusy!==busy.has(id);
     if(changed&&!attempt)continue;
     if(changed){s=fresh;verification={verificationStatus:s.needs_verification?'not_run':'not_required',contract:contract(s),checks:[]};review={...review,task:deliveries.current(id),latestDelivery:null,baselineReady:false};}
-    return {...s,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    return {...s,workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
@@ -239,8 +256,8 @@ export function createAssistantLoop(deps:Dependencies){
     try{
       const child=deps.child(s.child_session_id);if(child.status!=='attention')return null;
       const details=(child.details??{}) as {id?:string;tasks?:{id?:string;status?:string;failure?:string|null}[];autonomy?:{reason?:string|null};autonomyRecoveryFingerprint?:string|null};
-      const task=details.tasks?.find(item=>['failed','blocked','unknown','needs_revision','rejected'].includes(String(item.status)));
-      return {childSessionId:details.id??s.child_session_id,reason:String(details.autonomy?.reason??task?.failure??'员工流程需要处理').slice(0,1200),taskId:task?.id??null,fingerprint:details.autonomyRecoveryFingerprint??null};
+      const task=details.tasks?.find(item=>item.id&&details.autonomy?.reason?.includes(item.id))??details.tasks?.find(item=>['failed','blocked','unknown','needs_revision','rejected','awaiting_approval','cancelled'].includes(String(item.status)));
+      return {childSessionId:details.id??s.child_session_id,reason:String(details.autonomy?.reason??(task?.failure||(task?.status==='awaiting_approval'?'员工操作等待批准，请在协作进度中审阅':'员工流程需要处理，请在协作进度中检查任务和验收状态'))).slice(0,1200),taskId:task?.id??null,fingerprint:details.autonomyRecoveryFingerprint??null};
     }catch{return {childSessionId:s.child_session_id,reason:'员工流程状态暂时无法读取，请打开协作进度检查',taskId:null};}
   }
   function projectAttention(s:Pick<AssistantSession,'project_id'|'child_session_id'>){
@@ -367,7 +384,7 @@ export function createAssistantLoop(deps:Dependencies){
     db.prepare('UPDATE assistant_sessions SET pending=NULL WHERE id=?').run(id);update(id,'attention');}catch(error){recordSafety(id,error,'time_budget');}finally{controllers.get(id)?.abort();}
   },remaining);}
   const execute = createToolExecution<AssistantSession>({
-    store: deps, governance, progress, knowledge, get, registry, timeBudget,
+    store: deps, governance, progress, knowledge, get, registry, timeBudget, assertToolMode,
     signal: id => controllers.get(id)?.signal, event, update, dispatch: executeInner,
   });
   /**
@@ -390,7 +407,10 @@ export function createAssistantLoop(deps:Dependencies){
       const other=rows<{id:string;status:string;uncertain:number}>("SELECT s.id,s.status,(COALESCE((SELECT MAX(id) FROM assistant_events WHERE session_id=s.id AND kind IN ('restart_interrupted','process_unknown')),0)>COALESCE((SELECT MAX(id) FROM assistant_events WHERE session_id=s.id AND kind='resumed'),0)) AS uncertain FROM assistant_sessions s WHERE s.project_id=? AND s.id<>?",s.project_id,id).find(s=>busy.has(s.id)||['running','waiting_agents'].includes(s.status)||s.uncertain);
       if(other)throw new Error(`本项目会话 ${other.id} 尚在执行或有未确认的进程；请先检查，避免多个主循环同时修改项目。只读对话仍可使用。`);
     }
-    if((tool==='configure_verification'||tool==='configure_agents'||tool!=='remember'&&!readonly&&(policy.mode!=='full_access'||knowledge?.hasReference(id)))&&!approved){
+    // full_access 不授予持续配置权限。只有完全匹配既有明确授权的只读查询可以复用。
+    const persistentSetup=tool==='configure_agents'||tool==='configure_verification';
+    const requiresApproval=persistentSetup||tool!=='remember'&&!readonly&&(policy.mode!=='full_access'||knowledge?.hasReference(id));
+    if(requiresApproval&&approved!==true){
       if(tool==='configure_agents'&&policy.mode==='full_access'&&!knowledge?.hasReference(id)){
         const existing=deps.reuseAgentSetup?.(s.project_id,args);
         if(existing){event(id,'tool','tool_result',{tool,ok:true,result:existing,reused:true});return true;}
@@ -443,9 +463,11 @@ export function createAssistantLoop(deps:Dependencies){
       if(get(id).status!=='running')return false;
       if(tool!=='configure_agents'&&deps.policy(s.project_id).version!==policy.version)throw new Error('执行期间项目权限已变化，请检查后恢复');
       if(result&&typeof result==='object'&&'unknown' in result&&result.unknown)throw new Error('子进程停止情况未知，请检查进程后恢复，不能自动重试');
-      if(result&&typeof result==='object'&&'childSessionId' in result){const childId=String(result.childSessionId);const digest=createHash('sha256').update(JSON.stringify(deps.child(childId).details)).digest('hex');db.prepare("UPDATE assistant_sessions SET status='waiting_agents',child_session_id=?,version=version+1 WHERE id=?").run(childId,id);db.prepare('INSERT INTO assistant_supervision VALUES (?,?,?,0) ON CONFLICT(session_id) DO UPDATE SET digest=excluded.digest,last_wake_at=excluded.last_wake_at,wakes=0').run(id,digest,Date.now());return false;}
+      if((tool==='delegate'||tool==='delegate_subagent')&&result&&typeof result==='object'&&'childSessionId' in result){const childId=String(result.childSessionId);const digest=createHash('sha256').update(JSON.stringify(deps.child(childId).details)).digest('hex');db.prepare("UPDATE assistant_sessions SET status='waiting_agents',child_session_id=?,version=version+1 WHERE id=?").run(childId,id);db.prepare('INSERT INTO assistant_supervision VALUES (?,?,?,0) ON CONFLICT(session_id) DO UPDATE SET digest=excluded.digest,last_wake_at=excluded.last_wake_at,wakes=0').run(id,digest,Date.now());return false;}
       return true;
-    }catch(error){if((error as {code?:string})?.code==='COMMAND_LIFECYCLE_UNKNOWN')throw error;const fault=classifyFault(error,{kind:'tool',sideEffects:!readonly||tool.startsWith('mcp_')});event(id,'tool','tool_result',{tool,ok:false,error:safeError(error),operationId:receipt?.id,fault});if(fault.strategy==='review'&&receipt){recordSafety(id,error,receipt.id);return false;}if(receipt&&error instanceof PreflightError)effects.rejectPreflight(receipt.id);if(fault.strategy==='stop'){update(id,'attention');return false;}if(tool.startsWith('mcp_')){event(id,'system','process_unknown',{error:'MCP 外部副作用需检查，不自动重放'});throw error;}if(safeError(error).includes('停止情况未知')||deps.policy(s.project_id).version!==policy.version)throw error;return get(id).status==='running';}finally{clearInterval(guard);}
+    }catch(error){if((error as {code?:string})?.code==='COMMAND_LIFECYCLE_UNKNOWN')throw error;const fault=classifyFault(error,{kind:'tool',sideEffects:!readonly||tool.startsWith('mcp_')});event(id,'tool','tool_result',{tool,ok:false,error:safeError(error),operationId:receipt?.id,fault});if(fault.strategy==='review'&&receipt){recordSafety(id,error,receipt.id);return false;}if(receipt&&error instanceof PreflightError)effects.rejectPreflight(receipt.id);if(get(id).status!=='running')return false;
+      if(tool==='delegate'&&error instanceof PreflightError){event(id,'assistant','answer',{content:safeError(error)});update(id,'attention');return false;}
+      if(fault.strategy==='stop'){update(id,'attention');return false;}if(tool.startsWith('mcp_')){event(id,'system','process_unknown',{error:'MCP 外部副作用需检查，不自动重放'});throw error;}if(safeError(error).includes('停止情况未知')||deps.policy(s.project_id).version!==policy.version)throw error;return get(id).status==='running';}finally{clearInterval(guard);}
   }
   async function assemble(s:AssistantSession,fold=true,record=false){
     const window = contextWindow(deps.contextTokens?.(s.id) ?? 32768);
@@ -455,7 +477,8 @@ export function createAssistantLoop(deps:Dependencies){
       const latest=row<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",s.id);
       const verification=await verificationState(s),description=await deps.describe(s);
       const recalled=memory.context(s.project_id,latest?String(JSON.parse(latest.body).content):'',s.id,'assistant',undefined,record),memories=recalled.recalled;
-      const value={toolAccess:governance.get(s.project_id),toolLimits:progress.settings(s.project_id),currentTask:deliveries.current(s.id),taskFeedback:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='delivery_changes_requested' ORDER BY id DESC LIMIT 5",s.id).map(e=>JSON.parse(e.body)).filter(e=>e.taskId===deliveries.current(s.id)?.id),capabilities:commandCapabilities(),initialRequest:initial?.body===latest?.body?{sameAsLatest:true}:initial?JSON.parse(initial.body):null,latestUserRequest:latest?JSON.parse(latest.body):null,summary:s.summary,history:stable(s.id)?[]:outputs.history(s.id,trimHistory(history),fold,saving(s.id)),deferredTools:catalog(s).deferred,context:description,botContext:deps.botContext?.(s)??null,recalledMemories:memories,memoryIndex:recalled.index,outputIndex:outputs.index(s.id),policy:deps.policy(s.project_id),needsVerification:!!s.needs_verification,hasVerification:verification.verificationStatus==='verified',verificationState:{...verification,checks:verification.checks.map(c=>c?{...hostResultSummary(c),checkId:c.checkId,checkContractVersion:c.checkContractVersion,projectFingerprint:c.projectFingerprint,...(c.npmValidation?{npmValidation:{status:c.npmValidation.status,source:c.npmValidation.source,runtime:c.npmValidation.runtime,preparation:c.npmValidation.preparation,commands:c.npmValidation.commands,artifacts:c.npmValidation.artifacts.map((a:any)=>({path:a.path,hash:a.hash,items:a.items,bytes:a.bytes,fresh:a.fresh}))}}:{})}:null)},contextBudget:{windowTokens:window,inputTargetTokens:target,estimator:'utf8_bytes_divided_by_3'}};
+      const instruction=workInstruction(s.work_mode);
+      const value={workMode:s.work_mode,delegationUnavailable:s.work_mode==='solo'?'独立模式禁止委派':deps.delegationUnavailable?.(s.project_id)??null,toolAccess:governance.get(s.project_id),toolLimits:progress.settings(s.project_id),currentTask:deliveries.current(s.id),taskFeedback:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='delivery_changes_requested' ORDER BY id DESC LIMIT 5",s.id).map(e=>JSON.parse(e.body)).filter(e=>e.taskId===deliveries.current(s.id)?.id),capabilities:s.work_mode==='manager'?{managedCommands:{available:false,reason:'管理模式禁止自行执行命令'}}:commandCapabilities(),initialRequest:initial?.body===latest?.body?{sameAsLatest:true}:initial?JSON.parse(initial.body):null,latestUserRequest:latest?JSON.parse(latest.body):null,summary:s.summary,history:stable(s.id)?[]:outputs.history(s.id,trimHistory(history),fold,saving(s.id)),deferredTools:catalog(s).deferred,context:description,botContext:deps.botContext?.(s)??null,recalledMemories:memories,memoryIndex:recalled.index,outputIndex:outputs.index(s.id),policy:deps.policy(s.project_id),needsVerification:!!s.needs_verification,hasVerification:verification.verificationStatus==='verified',verificationState:{...verification,checks:verification.checks.map(c=>c?{...hostResultSummary(c),checkId:c.checkId,checkContractVersion:c.checkContractVersion,projectFingerprint:c.projectFingerprint,...(c.npmValidation?{npmValidation:{status:c.npmValidation.status,source:c.npmValidation.source,runtime:c.npmValidation.runtime,preparation:c.npmValidation.preparation,commands:c.npmValidation.commands,artifacts:c.npmValidation.artifacts.map((a:any)=>({path:a.path,hash:a.hash,items:a.items,bytes:a.bytes,fresh:a.fresh}))}}:{})}:null)},contextBudget:{windowTokens:window,inputTargetTokens:target,estimator:'utf8_bytes_divided_by_3'}};
     if(saving(s.id))Object.assign(value,{contextReadPolicy:'history 中已有的 content/text 可直接用于核查，不因事件变旧而重读。contentAlreadyInHistory/duplicateOfEventId 指向本次 history 中已保留正文的事件；仅当所需范围缺失、nextCursor/nextOffset 尚未读完或需要新文件版本时补读，不能把部分页当成完整文件。'});
     const overhead=estimateTokens(instruction)+estimateTokens(catalog(s).tools);
     const projectionInput=stable(s.id)?{session:s,instruction,catalog:stableCatalog(s),discoveries:discoveredCatalog(s),mode:saving(s.id)?'saving':'standard',routeRevision:deps.promptRouteRevision?.(s.id)??null,value,history}:null;
@@ -573,7 +596,7 @@ export function createAssistantLoop(deps:Dependencies){
         const currentContext=preparedContext.value;s=get(id);if(s.status!=='running')break;
         const revision=s.version;db.prepare('UPDATE assistant_sessions SET steps=steps+1 WHERE id=?').run(id);
         // 第 2 阶段：拼接系统指令 + 工具目录 + 上下文，发送给 LLM
-        const {prompt,descriptor}=preparedContext.rendered??legacyAssistantPrompt(instruction,catalog(s).tools,currentContext);
+        const {prompt,descriptor}=preparedContext.rendered??legacyAssistantPrompt(workInstruction(s.work_mode),catalog(s).tools,currentContext);
         let decision:Record<string,unknown>;let malformed='';
         try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor);decision=parseAction(malformed);}catch(error){if(!(error instanceof SyntaxError))throw error;
           // 格式修复：LLM 首次返回非 JSON 时，发送一次纠正提示要求严格 JSON 格式
@@ -616,6 +639,21 @@ export function createAssistantLoop(deps:Dependencies){
           if(s.child_session_id&&(decision.outcome==='completed'||['running','queued'].includes(deps.child(s.child_session_id).status))){
             if(decision.outcome==='blocked')event(id,'system','supervision_waiting',{content:'员工仍在执行、排队或自动恢复，ApiX 将继续监督；当前没有把流程标记为失败。'});
             update(id,'waiting_agents');break;
+          }
+          if(s.work_mode==='manager'&&!s.child_session_id&&decision.outcome==='blocked'&&currentContext.delegationUnavailable){
+            content+='\n'+currentContext.delegationUnavailable;
+          }
+          if(!s.child_session_id&&decision.outcome==='completed'){
+            const last=row<{kind:string;body:string}>(`SELECT kind,body FROM assistant_events WHERE session_id=? AND
+              (kind IN ('message','delegation_result','resumed') OR kind='tool_result' AND json_extract(body,'$.tool') IN ('delegate','delegate_subagent')
+              OR kind='request_answer' AND json_extract(body,'$.approved')=0 AND json_extract(body,'$.tool') IN ('delegate','delegate_subagent')) ORDER BY id DESC LIMIT 1`,id);
+            if(last){
+              const body=JSON.parse(last.body);
+              if(last.kind==='request_answer'||last.kind==='tool_result'&&!body.ok||last.kind==='delegation_result'&&(body.status==='cancelled'||body.kind==='subagent'&&!['completed','accepted'].includes(body.tasks[0]?.status))){
+                content='委派未完成，请检查授权和运行结果后重试。'+String(body.error??body.tasks?.[0]?.status??'');
+                decision.outcome='blocked';
+              }
+            }
           }
           if(decision.outcome==='completed'&&!s.needs_verification){
             const observed=await deliveries.observe(s);if(controllers.get(id)!.signal.aborted)break;if(get(id).version!==s.version)continue;
@@ -661,6 +699,7 @@ export function createAssistantLoop(deps:Dependencies){
    */
   async function reply(id:string,input:Record<string,unknown>){const s=get(id);if(busy.has(id)||s.status!=='waiting_user'||input.version!==s.version||!s.pending)throw new Error('请求已变化，请刷新后重试');const p=object(JSON.parse(s.pending));if(input.requestId!==p.id)throw new Error('请求不属于当前对话');
     if(p.kind==='approval'){
+      if(input.approved===true)assertToolMode(s,String(p.tool),object(p.args));
       if(input.approved===true&&p.tool==='configure_verification'&&(!deps.projectRoot||(await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),object(p.args)])).version!==object(p.verificationDraft).version))throw new Error('验收契约文件已变化，请拒绝旧请求并重新检查');
       if(input.approved===true&&p.toolVersion!==undefined&&registry(s).get(String(p.tool))?.version!==p.toolVersion)throw new Error('工具或 MCP 配置已变化，请拒绝旧请求并重新发现');
       if(typeof input.approved!=='boolean')throw new Error('请选择批准或拒绝');
@@ -696,22 +735,33 @@ export function createAssistantLoop(deps:Dependencies){
    * @param childId - 可选的子会话 ID，只检查特定子任务
    * 设计意图：委派后主循环进入 waiting_agents 状态，通过 tick 轮询子任务完成情况
    */
-  async function tick(childId?:string){for(const s of childId?rows<AssistantSession>("SELECT * FROM assistant_sessions WHERE status='waiting_agents' AND child_session_id=?",childId):rows<AssistantSession>("SELECT * FROM assistant_sessions WHERE status='waiting_agents'")){
-    if(busy.has(s.id)||!s.child_session_id)continue;try{
-      const child=deps.child(s.child_session_id),digest=createHash('sha256').update(JSON.stringify(child.details)).digest('hex');
-      if(child.complete){event(s.id,'tool','delegation_result',child.details);db.prepare("UPDATE assistant_sessions SET child_session_id=NULL,status='running',started_at=?,version=version+1 WHERE id=?").run(now(),s.id);kick(s.id);continue;}
-      const previous=row<{digest:string;last_wake_at:number;wakes:number}>('SELECT * FROM assistant_supervision WHERE session_id=?',s.id);
-      if(!previous){db.prepare('INSERT INTO assistant_supervision VALUES (?,?,?,0)').run(s.id,digest,Date.now());continue;}
-      const blocked=['attention','cancelled','rejected','clarifying','ready','plan_review'].includes(child.status);
-      if((digest!==previous.digest||blocked&&previous.wakes===0)&&previous.wakes<6&&s.steps<24&&(blocked||Date.now()-previous.last_wake_at>=(deps.supervisionDebounceMs??30000))){
-        db.prepare('UPDATE assistant_supervision SET digest=?,last_wake_at=?,wakes=wakes+1 WHERE session_id=?').run(digest,Date.now(),s.id);
-        event(s.id,'system','supervision_event',{content:'员工状态或验收证据发生变化，ApiX 正在核对并决定下一步。',child:child.details});db.prepare("UPDATE assistant_sessions SET status='running',started_at=?,version=version+1 WHERE id=?").run(now(),s.id);kick(s.id);
-      }else if(blocked&&(previous.wakes>=6||s.steps>=24||digest===previous.digest)){event(s.id,'system','delegation_blocked',{content:'员工流程需要处理，自动监督已暂停。请打开协作进度核对失败原因、自动修复记录及验收状态；处理后使用“检查后继续”。',child:child.details});update(s.id,'attention');}
-    }catch(error){event(s.id,'system','error',{error:safeError(error)});update(s.id,'attention');}
-  }}
+  async function tick(childId?:string){
+    const watching="SELECT * FROM assistant_sessions WHERE archived_at IS NULL AND deleted_at IS NULL AND child_session_id IS NOT NULL AND status IN ('waiting_agents','stopped')";
+    for(const s of childId?rows<AssistantSession>(watching+' AND child_session_id=?',childId):rows<AssistantSession>(watching)){
+      if(busy.has(s.id)||!s.child_session_id)continue;try{
+        const child=deps.child(s.child_session_id),digest=createHash('sha256').update(JSON.stringify(child.details)).digest('hex');
+        if(child.cancelled||s.status==='stopped'){
+          // Stop is asynchronous. Keep the link while a worker or verification process is still unresolved.
+          if(!child.cancelled&&(!child.complete||child.status==='cancelled'))continue;
+          event(s.id,'tool','delegation_result',child.details);
+          if(s.status!=='stopped')event(s.id,'system','delegation_blocked',{content:'委派已取消，未通过验收。请检查协作记录后重新安排。'});
+          db.prepare('UPDATE assistant_sessions SET child_session_id=NULL,status=?,version=version+1,updated_at=? WHERE id=?').run(s.status==='stopped'?'stopped':'attention',now(),s.id);
+          continue;
+        }
+        if(child.complete&&child.status!=='cancelled'){event(s.id,'tool','delegation_result',child.details);db.prepare("UPDATE assistant_sessions SET child_session_id=NULL,status='running',started_at=?,version=version+1 WHERE id=?").run(now(),s.id);kick(s.id);continue;}
+        const previous=row<{digest:string;last_wake_at:number;wakes:number}>('SELECT * FROM assistant_supervision WHERE session_id=?',s.id);
+        if(!previous){db.prepare('INSERT INTO assistant_supervision VALUES (?,?,?,0)').run(s.id,digest,Date.now());continue;}
+        const blocked=['attention','cancelled','rejected','clarifying','ready','plan_review'].includes(child.status);
+        if((digest!==previous.digest||blocked&&previous.wakes===0)&&previous.wakes<6&&s.steps<24&&(blocked||Date.now()-previous.last_wake_at>=(deps.supervisionDebounceMs??30000))){
+          db.prepare('UPDATE assistant_supervision SET digest=?,last_wake_at=?,wakes=wakes+1 WHERE session_id=?').run(digest,Date.now(),s.id);
+          event(s.id,'system','supervision_event',{content:'员工状态或验收证据发生变化，ApiX 正在核对并决定下一步。',child:child.details});db.prepare("UPDATE assistant_sessions SET status='running',started_at=?,version=version+1 WHERE id=?").run(now(),s.id);kick(s.id);
+        }else if(blocked&&(previous.wakes>=6||s.steps>=24||digest===previous.digest)){event(s.id,'system','delegation_blocked',{content:'员工流程需要处理，自动监督已暂停。请打开协作进度核对失败原因、自动修复记录及验收状态；处理后使用“检查后继续”。',child:child.details});update(s.id,'attention');}
+      }catch(error){event(s.id,'system','error',{error:safeError(error)});update(s.id,'attention');}
+    }
+  }
   async function editMemory(id:string,input:Record<string,unknown>){const s=get(id);const old=notes(s.project_id).find(n=>n.title===input.title);if(input.delete===true){if(!old)throw new Error('记忆不存在');memory.remove(s.project_id,old.id,Number(input.version));}else memory.save(s.project_id,{...input,id:old?.id});event(id,'user','memory_edited',{title:input.title,deleted:input.delete===true});return (await details(id));}
   async function projectDiagnosis(id:string){const s=get(id);if(!deps.projectRoot)throw new Error('项目路径不可用');return (await projectJob(s.project_id,'diagnoseNodeProject',[deps.projectRoot(s.project_id)]));}
-  async function approveNpm(id:string,input:Record<string,unknown>){const s=get(id);if(input.version!==s.version||input.approved!==true)throw new Error('请刷新并明确批准 npm 准备与检查');admitReview(s);if(deps.policy(s.project_id).mode==='read_only')throw new Error('项目只读');if(!deps.projectRoot)throw new Error('项目路径不可用');const c=(await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),{npm:{network:input.network},writablePaths:input.writablePaths}]));assertSession(s);admitReview(get(id));if(deps.policy(s.project_id).mode==='read_only')throw new Error('项目只读');if(input.contractVersion!==c.version)throw new Error('诊断或配置已变化，请重新查看批准内容');db.exec('SAVEPOINT npm_approval');try{event(id,'user','verification_contract',c);db.prepare('UPDATE assistant_sessions SET verification=NULL,version=version+1 WHERE project_id=?').run(s.project_id);db.exec('RELEASE npm_approval');}catch(e){db.exec('ROLLBACK TO npm_approval');db.exec('RELEASE npm_approval');throw e;}return (await details(id));}
+  async function approveNpm(id:string,input:Record<string,unknown>){const s=get(id);if(s.work_mode==='manager')throw new Error('管理模式不能配置执行命令');if(input.version!==s.version||input.approved!==true)throw new Error('请刷新并明确批准 npm 准备与检查');admitReview(s);if(deps.policy(s.project_id).mode==='read_only')throw new Error('项目只读');if(!deps.projectRoot)throw new Error('项目路径不可用');const c=(await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),{npm:{network:input.network},writablePaths:input.writablePaths}]));assertSession(s);admitReview(get(id));if(deps.policy(s.project_id).mode==='read_only')throw new Error('项目只读');if(input.contractVersion!==c.version)throw new Error('诊断或配置已变化，请重新查看批准内容');db.exec('SAVEPOINT npm_approval');try{event(id,'user','verification_contract',c);db.prepare('UPDATE assistant_sessions SET verification=NULL,version=version+1 WHERE project_id=?').run(s.project_id);db.exec('RELEASE npm_approval');}catch(e){db.exec('ROLLBACK TO npm_approval');db.exec('RELEASE npm_approval');throw e;}return (await details(id));}
   async function npmProposal(id:string,input:Record<string,unknown>){const s=get(id);if(!deps.projectRoot)throw new Error('项目路径不可用');return (await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),{npm:{network:input.network},writablePaths:input.writablePaths}]));}
   async function startTask(id:string,input:Record<string,unknown>){const s=get(id);if(s.message_channel)throw new Error('请在 Web 对话中启动项目任务');if(input.version!==s.version)throw new Error('会话版本已变化');admitReview(s);db.exec('SAVEPOINT assistant_task_start');try{deliveries.start(s,text(input.description,4000));const saved=db.prepare("UPDATE assistant_sessions SET status='idle',needs_verification=0,verification=NULL,steps=0,version=version+1 WHERE id=? AND version=?").run(id,s.version);if(saved.changes!==1)throw new Error('任务状态写入未确认');db.exec('RELEASE assistant_task_start');}catch(e){db.exec('ROLLBACK TO assistant_task_start');db.exec('RELEASE assistant_task_start');throw e;}const baselineTask=deliveries.current(id);try{await deliveries.ensureBaseline(get(id));}catch(e){event(id,'system','task_baseline_limited',{taskId:baselineTask?.id,reason:safeError(e)});}return (await details(id));}
   const notifications=new Set<string>();
@@ -730,6 +780,21 @@ export function createAssistantLoop(deps:Dependencies){
       event(id,'system','optimization_changed',{mode:input.mode,...(input.promptStrategy!==undefined?{promptStrategy:input.promptStrategy}:{})});db.exec('RELEASE optimization_settings');
     }catch(e){db.exec('ROLLBACK TO optimization_settings;RELEASE optimization_settings');throw e;}
     return await details(id);
+  }
+  // 不写对话事件，确保首条消息仍能建立任务和交付基线。
+  async function setWorkMode(id:string,input:Record<string,unknown>){
+    const s=get(id),mode=input.workMode;
+    if(s.message_channel)throw new Error('仅主对话支持切换工作模式');
+    if(input.version!==s.version)throw new Error('会话版本已变化，请刷新后重试');
+    if(mode!=='solo'&&mode!=='manager'&&mode!=='hybrid')throw new Error('工作模式无效');
+    if(busy.has(id)||s.pending||s.child_session_id||['running','waiting_user','waiting_agents'].includes(s.status)||effects.pending(id)||unsavedSafety.has(id)){
+      throw new Error('执行、审批、委派或安全核对尚未结束，无法切换工作模式');
+    }
+    if(mode!==s.work_mode){
+      const saved=db.prepare('UPDATE assistant_sessions SET work_mode=?,version=version+1,updated_at=? WHERE id=? AND version=?').run(mode,now(),id,s.version);
+      if(saved.changes!==1)throw new Error('会话版本已变化，请刷新后重试');
+    }
+    return details(id);
   }
   /** 切换会话所属 Bot：只允许空闲会话，避免人格/记忆在推理中途变化。 */
   async function setBot(id:string,input:Record<string,unknown>){
@@ -763,5 +828,5 @@ export function createAssistantLoop(deps:Dependencies){
     kick(session.id);
     return {woken:true,sessionId:session.id};
   }
-  return {setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
+  return {setWorkMode,setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
 }

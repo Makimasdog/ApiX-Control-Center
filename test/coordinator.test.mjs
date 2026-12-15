@@ -337,6 +337,7 @@ test('Main assistant dispatches discovered subagents with only its own scoped au
 test('project Agent sessions run without employee registration and keep their own turn history',async()=>harness(async h=>{
   const {request}=h;
   const projectId=(await request('/api/projects',{name:'Agent sessions',path:h.project})).id;
+  await request('/api/permissions',{projectId,subject:'runtime:codex',mode:'ask_approval',version:0});
   const otherPath=join(h.dir,'other-project');await mkdir(otherPath);
   const otherId=(await request('/api/projects',{name:'Other project',path:otherPath})).id;
   const connections=await request('/api/snapshot');

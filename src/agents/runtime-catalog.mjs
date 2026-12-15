@@ -11,7 +11,7 @@ export async function discoverRuntimeCatalog() {
   let executableRefresh;
   function refreshExecutables(){
     if(executableRefresh)return executableRefresh;
-    executableRefresh=projectIo('executablesOnPath',[['pi','codex','claude','gemini','opencode','kimi','git'],process.env.PATH??process.env.Path??'',process.env.LOCALAPPDATA]).then(entries=>{
+    executableRefresh=projectIo('executablesOnPath',[['pi','codex','claude','gemini','opencode','kimi','omp','amp','agy','bun','git'],process.env.PATH??process.env.Path??'',process.env.LOCALAPPDATA]).then(entries=>{
       for(const [name,path] of entries)executableCache.set(name,{path,until:Date.now()+10000});
     }).catch(error=>{for(const cached of executableCache.values())cached.until=Date.now()+10000;throw error;}).finally(()=>{executableRefresh=null;});
     return executableRefresh;

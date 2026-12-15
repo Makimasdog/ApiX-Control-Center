@@ -29,10 +29,98 @@ function contrast(a,b) {
   const values=[luminance(a),luminance(b)].sort((x,y)=>y-x);
   return (values[0]+.05)/(values[1]+.05);
 }
+async function verifyWorkspace(page) {
+  await fixture.authorize(page);
+  await page.setViewportSize({width:1280,height:800});
+  const empty = async route => {
+    const response = await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),projects:[]}});
+  };
+  await page.route('**/api/snapshot',empty);
+  await page.goto(fixture.origin);
+  await page.locator('#sidebar-projects').getByText('暂无项目').waitFor();
+  await page.screenshot({path:join(output,'empty.png')});
+  await page.locator('[data-create-project]').click();
+  await page.locator('#editor-dialog[open] [name=path]').waitFor();
+  assert(await page.locator('#editor-dialog [name=createDirectory]').isVisible());
+  await page.unroute('**/api/snapshot',empty);
+  const editor = page.locator('#editor-dialog');
+  await editor.locator('[name=name]').fill('临时项目');
+  await editor.locator('[name=path]').fill(join(fixture.dir,'workspace-onboarding'));
+  await editor.locator('[name=createDirectory]').check();
+  await editor.locator('#dialog-submit').click();
+  await editor.waitFor({state:'hidden'});
+  await page.locator('#assistant-compose-project-name').filter({hasText:'临时项目'}).waitFor();
+  await page.locator('#sidebar-add-project').click();
+  await editor.waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator(`#sidebar-projects [data-select-project="${fixture.projectId}"]`).click();
+  await page.waitForFunction(id=>localStorage.getItem('apix.selectedProject')===id,fixture.projectId);
+  await page.reload();
+  const input = page.locator('#assistant-input');
+  const start = page.locator('[data-starter]');
+  await start.first().waitFor();
+  assert.equal(await start.count(),3);
+  assert.equal(await page.locator('#assistant-compose-project-name').innerText(),'ApiX 界面验收项目');
+  await page.screenshot({path:join(output,'workspace.png')});
+  const heading = await page.locator('.assistant-welcome h1').boundingBox();
+  const form = await page.locator('#assistant-form').boundingBox();
+  assert(Math.abs(heading.x-form.x)<=1, '空态与输入框左边缘应对齐');
+  assert.match(await page.locator('#assistant-mode-hint').innerText(),/修改文件.*运行命令.*费用/);
+  for (const [mode,warning] of [['read_only',/只读.*费用/],['ask_approval',/逐次确认.*费用/],['full_access',/修改文件.*运行命令.*费用/]]) {
+    await page.selectOption('#assistant-execution-mode',mode);
+    assert.match(await page.locator('#assistant-mode-hint').innerText(),warning);
+  }
+  await page.locator('#sidebar-history > summary').click();
+  await page.locator('#sidebar-quick-search').click();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'assistant-history-search');
+  const posts = [];
+  const track = request => { if(request.method()==='POST' && request.url().includes('/api/assistant/')) posts.push(request.url()); };
+  page.on('request',track);
+  for (const [index,expected] of [/项目结构/,/工作区的改动/,/验收标准/].entries()) {
+    await input.fill('');
+    await start.nth(index).click();
+    const draft = await input.inputValue();
+    assert.match(draft,expected);
+    assert(await input.evaluate(el=>el===document.activeElement));
+    await input.fill('手写内容\n'+draft);
+    await start.nth((index+1)%3).click();
+    assert.equal(await input.inputValue(),'手写内容\n'+draft);
+  }
+  assert.deepEqual(posts,[]);
+  page.off('request',track);
+  await input.fill('');
+  await page.locator('#agent-center-open').click();
+  await page.locator('#agent-center [data-tab="2"]').waitFor();
+  await page.screenshot({path:join(output,'center.png'),animations:'disabled'});
+  await page.keyboard.press('Escape');
+  for (const width of [1280,764,390,320]) {
+    await page.setViewportSize({width,height:width===320?568:800});
+    assert(await page.locator('.assistant-main').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.locator('#assistant-mode-hint').scrollIntoViewIfNeeded();
+    assert(await page.locator('#assistant-mode-hint').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight+1));
+    const tools = page.locator('#assistant-tools summary');
+    await tools.press('Enter');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'assistant-items');
+    assert(await page.locator('.tool-options').evaluate(el=>el.getBoundingClientRect().left>=0 && el.getBoundingClientRect().right<=innerWidth));
+    await page.keyboard.press('Escape');
+    assert(await tools.evaluate(el=>el===document.activeElement && !el.parentElement.open));
+    if(width>=768) continue;
+    const menu = page.locator('#assistant-menu');
+    await menu.click();
+    await page.locator('#sidebar-more-popover summary').click();
+    await page.keyboard.press('Escape');
+    assert.equal(await menu.getAttribute('aria-expanded'),'true');
+    await page.keyboard.press('Escape');
+    assert(await menu.evaluate(el=>el===document.activeElement && el.getAttribute('aria-expanded')==='false'));
+  }
+}
 try {
   browser = await chromium.launch({headless:true});
   const page = await browser.newPage();
   page.on('pageerror', error => report.errors.push(error.message));
+  await verifyWorkspace(page);
   const routes = ['assistant','overview','settings','coordinator','missions','memory','projects','knowledge','resources'];
   for (const theme of ['light','dark']) {
     await page.emulateMedia({colorScheme:theme,reducedMotion:'reduce'});
@@ -216,6 +304,7 @@ try {
       await page.locator('#assistant-details').click();
       assert(!await page.locator('#assistant-inspector').isVisible(), '工作详情应可收起');
       if (width === 1440) {
+        if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
         await page.locator('#assistant-items').click();
         const itemsDialog = page.locator('#bot-items-dialog[open]');
         await itemsDialog.waitFor();

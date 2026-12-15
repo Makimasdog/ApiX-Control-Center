@@ -84,12 +84,12 @@ try {
   await page.locator('#bot-create input[name=name]').fill('验收 Bot');
   await page.locator('#bot-create input[name=purpose]').fill('浏览器交互验收');
   await page.locator('#bot-create button[type=submit]').click();
-  await page.getByText('Bot 已创建').waitFor();
+  await page.getByText('智能体已创建',{exact:true}).waitFor();
   const newBotOption = page.locator('#bot-list [data-bot-id]', {hasText: '验收 Bot'});
   await newBotOption.waitFor();
   await newBotOption.click();
   await page.locator('#bot-status').getByText(/新对话将使用 验收 Bot/).waitFor();
-  assert.equal(await page.locator('#assistant-bot .action-label').innerText(), 'Bot · 验收 Bot');
+  assert.equal(await page.locator('#assistant-bot .action-label').innerText(), '智能体 · 验收 Bot');
 
   await page.evaluate(() => {
     window.__sawClosing = false;
@@ -126,21 +126,23 @@ try {
     }
     return route.continue();
   });
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await page.locator('#assistant-items').click();
   const itemsDialog = page.locator('#bot-items-dialog[open]');
   await itemsDialog.waitFor();
   await itemsDialog.locator('.apix-skeleton-list').waitFor();
-  await itemsDialog.getByText('这个 Bot 还没有工作项').waitFor();
+  await itemsDialog.getByText('这个智能体还没有工作项').waitFor();
   await page.keyboard.press('Escape');
   await itemsDialog.waitFor({state: 'detached'});
 
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await page.locator('#assistant-items').click();
   await itemsDialog.waitFor();
   await itemsDialog.getByRole('alert').getByText('读取工作项失败').waitFor();
   await itemsDialog.getByText('验收模拟读取失败').first().waitFor();
   await page.unroute(itemRoute);
   await itemsDialog.getByRole('button', {name: '重新读取'}).click();
-  await itemsDialog.getByText('这个 Bot 还没有工作项').waitFor();
+  await itemsDialog.getByText('这个智能体还没有工作项').waitFor();
   await page.keyboard.press('Escape');
   await itemsDialog.waitFor({state: 'detached'});
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'assistant-items');
@@ -245,6 +247,7 @@ try {
   assert(header.menuVisible, '窄屏应显示导航菜单按钮');
   assert(header.actions.every(action => action.width >= 44), '窄屏标题栏按钮至少 44px');
 
+  if (!await page.locator('#assistant-tools').evaluate(el => el.open)) await page.locator('#assistant-tools summary').click();
   await page.locator('#assistant-items').click();
   const narrowDialog = page.locator('#bot-items-dialog[open]');
   await narrowDialog.waitFor();

@@ -1,9 +1,19 @@
 import { saveAgentProvider, bindAgentProvider, removeAgentProvider, adoptAgentProvider, importEnvProviders, inspectEmployeeRuntime, saveAcpProvider, deleteAcpProvider, saveMcpServer, discoverMcpTools, scanRuntimes, saveProjectProfile, saveWorkflowPack, changePermission, saveManagerSettings, testManagerConnection, registerRuntimeAdapter, saveExecutionSettings, changeRuntimePause, schedulingAccount, resumeSchedulingAccount, saveEmployeeCapability, saveSchedulingPolicy, settleSchedulingCost, saveWorkflow, saveAutonomySettings } from '../../control-plane.mjs';
 import { readLocalModels } from '../../dist/src/models/local-models.js';
 import { post, configLimit } from './route-definition.mjs';
+import { readExternalUsage } from '../../dist/src/agents/external-usage.js';
+import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 
 export const runtimeRoutes = [
   // ===== 运行时、供应商与配置（配置类限额 64KB）=====
+  // 仅允许所有者主动查询本机汇总。日志位置由服务端固定，客户端不可指定。
+  post(/^\/api\/external-agents\/usage$/, ({ body }) => {
+    if (![1, 7, 30].includes(body?.days) || typeof body.refresh !== 'boolean' ||
+        Object.keys(body).some(key => key !== 'days' && key !== 'refresh')) {
+      throw new ToolError('INVALID_ARGUMENTS', '请选择今日、近 7 日或近 30 日，并指定是否刷新。', 'correct_input');
+    }
+    return readExternalUsage(body.days, body.refresh);
+  }, [1024, true], {strictOwner:true}),
   // 运行时扫描与适配器注册
   post(/^\/api\/runtimes\/scan$/,()=>scanRuntimes()),
   post(/^\/api\/adapters$/,({body})=>registerRuntimeAdapter(body)),

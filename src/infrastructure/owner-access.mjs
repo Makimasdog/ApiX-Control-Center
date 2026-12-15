@@ -69,7 +69,7 @@ export function createOwnerAccess(port, directory=process.env.APIX_DATA_DIR??joi
   const cookieName='apix_owner_'+port;
   /** 使用 timingSafeEqual 进行常数时间比较，防止时序攻击泄漏令牌信息 */
   const equals=value=>typeof value==='string'&&Buffer.byteLength(value)===Buffer.byteLength(token)&&timingSafeEqual(Buffer.from(value),Buffer.from(token));
-  const authorized=!required?()=>true:request=>{
+  const verified=request=>{
     // 安全策略：显式传入 Bearer 头就必须走 Bearer 验证，绝不降级到 Cookie
     if(request.headers.authorization)return request.headers.authorization.startsWith('Bearer ')&&equals(request.headers.authorization.slice(7));
     // 无 Authorization 头时，从 Cookie 中提取令牌并验证
@@ -78,7 +78,7 @@ export function createOwnerAccess(port, directory=process.env.APIX_DATA_DIR??joi
   };
   /** 生成 Set-Cookie 头：HttpOnly 防 XSS、SameSite=Strict 防 CSRF、Path=/ 全站有效 */
   const cookie=()=>`${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/`;
-  return {authorized,cookie,equals,required};
+  return {authorized:required?verified:()=>true,verified,cookie,equals,required};
 }
 
 /**

@@ -56,8 +56,9 @@ test('rules add/edit/delete append versioned blocks without replacing previous c
 test('system instruction prefers scoped delegation and preserves the expected UTF-8 bytes',()=>{
  assert.match(instruction,/优先用 delegate_subagent/);
  assert.doesNotMatch(instruction,/configure_agents/);
- assert.equal(Buffer.byteLength(instruction),5969);
- assert.equal(requestHash(instruction),'d42ccfc917aabca9f4e003f86ebd1992d3e823118737261f24e534cb099ee801');
+ assert.match(instruction,/复杂任务.*使用 delegate/);
+ assert.equal(Buffer.byteLength(instruction),6434);
+ assert.equal(requestHash(instruction),'d6d3c2d30fdae62d0c19d75c50a1004097b50006f9d3cf9e10df6e924aa09009');
 });
 
 test('unapproved external instruction bodies stay out of legacy and persisted stable prompts',()=>fixture(h=>{

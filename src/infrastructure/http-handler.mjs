@@ -48,7 +48,7 @@ export function createHttpHandler({ root, port, ownerAccess, apiRoutes, agent, p
         return;
       }
       if (await handleProjectTools(context, projectTools)) return;
-      await dispatchRoute(context, response, apiRoutes);
+      await dispatchRoute(context, response, apiRoutes, ownerAccess);
     // 【统一错误出口】接口处理中任何抛错都在这里收口:数据库/运行时缺陷是 500;ToolError 用自带状态码;其余业务错误 400。
     } catch (error) {
       if(!(error instanceof ToolError)&&(error instanceof TypeError||error instanceof ReferenceError||/^(?:ERR_SQLITE|SQLITE_)/.test(error.code??''))){
@@ -62,13 +62,16 @@ export function createHttpHandler({ root, port, ownerAccess, apiRoutes, agent, p
   };
 }
 
-async function dispatchRoute({ request, pathname, query, send }, response, apiRoutes) {
+async function dispatchRoute({ request, pathname, query, send }, response, apiRoutes, ownerAccess) {
   let knownPath = false;
   for (const route of apiRoutes) {
     const match = route.pattern.exec(pathname);
     if (!match) continue;
     knownPath = true;
     if (route.method !== request.method) continue;
+    if (route.strictOwner && !ownerAccess.verified(request)) {
+      return send(401, {error:'需要本机所有者身份',code:'OWNER_REQUIRED',retryable:false});
+    }
     if (route.method === 'POST' && request.headers['content-type']?.split(';')[0] !== 'application/json') {
       return send(405, { error: 'Unsupported request' });
     }

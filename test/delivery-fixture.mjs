@@ -3,6 +3,13 @@ import {assistantPromptContext} from './assistant-prompt-fixture.mjs';
 import {fetch} from './local-fetch.mjs';
 import assert from 'node:assert/strict';import http from 'node:http';import {spawn} from 'node:child_process';import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {join,resolve,sep} from 'node:path';import {tmpdir} from 'node:os';
 import {listenFixtureHttp,serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';import {fixtureDecision,selectTasks} from '../scripts/evaluation/coding-evaluation-tasks.mjs';
+// 把首次启动的本地连接探测与后续不得调用模型的页面操作分开计数。
+export async function verifyInitialProbe(app){
+  await app.request(`/api/readiness?projectId=${app.projectId}`);
+  for(let i=0;i<100&&!app.calls.length;i++)await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(app.calls,[{phase:'connection_test'}]);
+  app.calls.length=0;
+}
 export async function startDeliveryFixture({setup,decide,channelReply,summarize,usage,plan,botAnswer,requestMs=10000,runtimeEntries={},serverArgs=[],serverEnv={},nodeArgs=[],legacy=false,name="P11 交付审阅演示",idleMs=25000,startupMs=9000}={}){
  const dir=await mkdtemp(join(tmpdir(),'apix-delivery-fixture-')),project=join(dir,'project'),calls=[],states=new Map();let child,failure;await mkdir(join(project,'src'),{recursive:true});const task=selectTasks('logic')[0];if(setup)await setup(project);else for(const [path,content] of Object.entries({...task.files,'check.cjs':task.runtimeCheck}))await writeFile(join(project,path),content);
  const model=http.createServer(async(req,res)=>{try{let raw='';for await(const c of req)raw+=c;assert.equal(req.headers.authorization,undefined);const body=JSON.parse(raw),prompt=body.messages.at(-1).content;if(prompt.startsWith('APIX_PLAN_JSON')&&plan){calls.push({phase:'planning'});res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(await plan())}}]}));return;}if(prompt.startsWith('APIX_DIRECTOR_JSON')){calls.push({model:body.model,phase:'legacy_director'});res.end(JSON.stringify({usage,choices:[{finish_reason:'stop',message:{content:JSON.stringify({reply:'本地遗留规划夹具',goal:'只读说明',steps:[],memoryCandidates:[]})}}]}));return;}if(prompt.startsWith('APIX_CONNECTION_TEST')){const nonce=(prompt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)??[])[0];calls.push({phase:'connection_test'});res.setHeader('Content-Type','application/json');res.end(JSON.stringify({usage,choices:[{finish_reason:'stop',message:{content:JSON.stringify({nonce})}}]}));return;}

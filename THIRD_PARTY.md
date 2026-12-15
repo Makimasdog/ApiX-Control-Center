@@ -1,5 +1,7 @@
 # Third-party components
 
+The workspace terminal uses [node-pty](https://github.com/microsoft/node-pty) 1.1.0, [xterm.js](https://github.com/xtermjs/xterm.js) 6.0.0 with addon-fit 0.11.0, and [ws](https://github.com/websockets/ws) 8.21.0. The MIT licenses and bundled notices remain in the installed packages. Orca informed the PTY and resize design. No Orca source or assets are included.
+
 ApiX Control Center is an independent repository. It does not vendor the Pi or Codex source code.
 
 - [Pi](https://github.com/earendil-works/pi) is an optional external runtime used through its JSONL RPC interface. Pi is distributed under the MIT License, Copyright (c) 2025 Mario Zechner. Its license and notices remain with the Pi installation.

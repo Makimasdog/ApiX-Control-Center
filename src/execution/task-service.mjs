@@ -22,7 +22,7 @@ export function createTaskService({ db, row, rows, now }, {
    * HTTP 路由只传请求体，不会从这个位置拿到第二个参数。
    */
   const sessionTurnApproval = 'start-agent-session-turn';
-  function createTask(input, withinTransaction, approvalAction = 'start-agent-in-project') {
+  function createTask(input, withinTransaction, {approvalAction = 'start-agent-in-project', acpContinuation = false} = {}) {
     const project = row("SELECT id,path FROM projects WHERE id=?", input.projectId);
     const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
     // ACP 员工不依赖本机旧 CLI；其它运行时仍要求本机命令可用。
@@ -36,15 +36,15 @@ export function createTaskService({ db, row, rows, now }, {
     if (input.resumesTaskId && (!resumed || !["failed", "cancelled", "unknown", "needs_revision"].includes(resumed.status))) throw new Error("只能从当前对话中已中断或失败的普通任务继续");
     const id = randomUUID(); const approvalId = randomUUID();
     const conversationId = conversation?.id ?? randomUUID();
-    // 默认全自动：权限判定为 allow 时任务直接排队，审批行同时落成 approved。
-    // 用户显式选了逐次确认（ask）或只读（deny）时，保留原有的人工审批路径。
-    const autoRun = !withinTransaction && approvalAction !== sessionTurnApproval && permissions.decision(project.id, employee.id) === 'allow';
+    // 首次导入 ACP 历史必须人工确认。仅服务端核对过绑定的续轮可随事务自动批准。
+    const autoRun = (!withinTransaction || acpContinuation) && permissions.decision(project.id, employee.id) === 'allow';
     const status = autoRun ? 'queued' : 'awaiting_approval';
     {
       // 任务行、审批行与（可选）同事务的后续写入一起提交；任何一步失败都整体回滚。
       const commit = () => {
         db.prepare("INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?,?)").run(approvalId, id, approvalAction, autoRun ? "approved" : "pending", now(), autoRun ? now() : null, project.path, createHash("sha256").update(prompt).digest("hex"));
         withinTransaction?.(id);
+        if (autoRun && (approvalAction === sessionTurnApproval || acpContinuation)) permissions.grant(id, project.id, employee.id, 'policy');
       };
       db.exec("BEGIN");
       try {

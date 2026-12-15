@@ -71,7 +71,7 @@ test('ApiX planning supports parallel ownership, evidence and explicit integrati
 test('guidance acknowledgement is distinguished from delivery and reported processing',()=>{
   assert.equal(instructionState('queued'),'待接收');
   assert.equal(instructionState('delivered'),'已送达，待确认');
-  assert.equal(instructionState('processing'),'员工已确认接收');
-  assert.equal(instructionState('completed'),'员工已报告处理');
+  assert.equal(instructionState('processing'),'角色已确认接收');
+  assert.equal(instructionState('completed'),'角色已报告处理');
   assert.equal(instructionState('expired'),'已超时');
 });

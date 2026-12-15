@@ -1,0 +1,98 @@
+import {mountTerminals} from './workspace-terminal.js';
+import {html} from './html.js';
+
+type Tab = {kind:'chat'|'file'|'terminal'; id:string; title:string};
+const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
+
+export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
+  const list = root.querySelector<HTMLElement>('#workspace-tabs')!;
+  const back = root.querySelector<HTMLButtonElement>('#workspace-back')!;
+  const tabs = new Map<string,Tab>();
+  let recent:string[] = [];
+  let project = '';
+  let active = '';
+  const terminals = mountTerminals(root,()=>project,id=>open({kind:'terminal',id,title:'终端 '+id}));
+  function selectTab(tab:Tab) {
+    if(tab.kind==='terminal') open(tab);
+    else select(tab);
+  }
+  function revealActive() {
+    const current = list.querySelector<HTMLElement>('[aria-selected=true]');
+    current?.parentElement?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+  new ResizeObserver(revealActive).observe(list);
+
+  function render() {
+    back.disabled = recent.length < 2;
+    const focused = list.contains(document.activeElement);
+    list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
+      <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
+        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind}"/></svg><span>${tab.kind==='file'?tab.title.split('/').pop():tab.title}</span>
+      </button>` + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
+    const current = list.querySelector<HTMLElement>('[aria-selected=true]');
+    if(focused) current?.focus({preventScroll:true});
+    revealActive();
+  }
+  function open(tab:Tab) {
+    active = key(tab);
+    tabs.set(active,tab);
+    recent = [...recent.filter(id=>id!==active),active];
+    root.classList.toggle('reading-file',tab.kind==='file');
+    terminals.show(tab.kind==='terminal'?tab.id:'');
+    render();
+  }
+  function remove(id:string) {
+    tabs.delete(id);
+    recent = recent.filter(item=>item!==id);
+  }
+  function close(id:string) {
+    const tab = tabs.get(id);
+    if(!tab?.id) return;
+    if(tab.kind==='terminal') terminals.close(tab.id);
+    remove(id);
+    if(id===active) selectTab(tabs.get(recent.at(-1)??'') ?? {kind:'chat',id:'',title:'主对话'});
+    else render();
+  }
+  back.onclick = () => {
+    const previous = tabs.get(recent.at(-2)??'');
+    if(previous) selectTab(previous);
+  };
+  list.onclick = event => {
+    const button = (event.target as Element).closest('button');
+    if(!button) return;
+    if(button.dataset.dismiss) close(button.dataset.dismiss);
+    const tab = tabs.get(button.dataset.tab??'');
+    if(tab && key(tab)!==active) selectTab(tab);
+  };
+  list.onkeydown = event => {
+    const items = [...tabs.values()];
+    const index = items.findIndex(tab=>key(tab)===active);
+    const targets:Record<string,number> = {Home:0,End:items.length-1,ArrowLeft:index-1,ArrowRight:index+1};
+    if(event.key==='Delete') close(active);
+    else if(Object.hasOwn(targets,event.key)) selectTab(items[(targets[event.key]!+items.length)%items.length]!);
+    else return;
+    event.preventDefault();
+    list.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
+  };
+  return {
+    chat(projectId:string,id:string,title?:string) {
+      if(project!==projectId) {
+        terminals.clear();
+        tabs.clear(); recent=[]; project=projectId;
+      }
+      if(id) remove('chat:');
+      open({kind:'chat',id,title:title||tabs.get('chat:'+id)?.title||'主对话'});
+    },
+    update(id:string,title:string) {
+      const tab = tabs.get('chat:'+id);
+      if(tab && tab.title!==title) { tab.title=title; render(); }
+    },
+    file(path:string) { open({kind:'file',id:path,title:path}); },
+    closeFile() { if(tabs.get(active)?.kind==='file') close(active); },
+    forget(id:string) { remove('chat:'+id); render(); },
+    returnToChat() {
+      const id = recent.filter(item=>item.startsWith('chat:')).at(-1);
+      select(tabs.get(id??'')??{kind:'chat',id:'',title:'主对话'});
+    },
+  };
+}

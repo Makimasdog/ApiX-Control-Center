@@ -1,17 +1,23 @@
 import {spawn} from 'node:child_process';
+import {stopRuntimeTree} from './native-runtime.js';
+import {runtimeError} from './runtime-contract.js';
 import {randomUUID} from 'node:crypto';
 import type {RunHandle,RuntimeInput,RuntimeTransportEvent} from './runtime-contract.js';
 
 /** 保持旧 CLI 的参数、UTF-8 解码、末行解析及 Pi abort 行为；只迁出通信与进程操作。 */
 export function openCliRuntime(input:RuntimeInput):RunHandle {
-  const child=spawn(input.command.executable,[...input.command.prefix,...input.args],{cwd:input.cwd,env:input.env,windowsHide:true,stdio:['pipe','pipe','pipe']});
+  const amp=input.command.protocol==='amp';
+  if(amp && (!input.fullAccess || input.readOnly))throw runtimeError('RUNTIME_INCOMPATIBLE','Amp 非交互模式不支持逐次审批或只读，仅可用于已授权全自动的任务',409);
+  const child=spawn(input.command.executable,[...input.command.prefix,...input.args],{cwd:input.cwd,env:input.env,detached:amp && process.platform!=='win32',windowsHide:true,stdio:['pipe','pipe','pipe']});
   const queue:RuntimeTransportEvent[]=[];let wake:(()=>void)|undefined,ended=false,buffer='',closing:Promise<{evidence:'root_exited'|'unknown'}>|undefined;
   const emit=(event:RuntimeTransportEvent)=>{queue.push(event);wake?.();wake=undefined;};
   const isActive=()=>!ended;
   const closeInput=()=>{if(child.stdin.writable)child.stdin.end();};
   const kill=()=>{if(isActive())child.kill();};
+  let stopping:ReturnType<typeof stopRuntimeTree>|undefined;
   const interrupt=()=>{
     if(!isActive())return;
+    if(amp){stopping??=stopRuntimeTree(child);return;}
     if(input.runtime==='pi'&&child.stdin.writable)child.stdin.write(JSON.stringify({id:randomUUID(),type:'abort'})+'\n');else kill();
     setTimeout(kill,3000).unref();
   };
@@ -30,10 +36,14 @@ export function openCliRuntime(input:RuntimeInput):RunHandle {
   child.on('close',(code,signal)=>{
     if(ended)return;
     if(buffer.trim()){try{emit({kind:'native',item:JSON.parse(buffer)});}catch{emit({kind:'trailing',text:buffer.slice(0,3000)});}}
-    ended=true;emit({kind:'closed',code,signal});
+    if(stopping){
+      void stopping.then(evidence=>{ended=true;emit({kind:'closed',code,signal,evidence,outcome:'cancelled'});});
+    }else{ended=true;emit({kind:'closed',code,signal});}
   });
   async function* events(){for(;;){while(queue.length)yield queue.shift()!;if(ended)return;await new Promise<void>(resolve=>wake=resolve);}}
-  function close(){return closing??=new Promise(resolve=>{
+  function close(){
+    if(amp && !ended){interrupt();return stopping!.then(evidence=>({evidence}));}
+    return closing??=new Promise(resolve=>{
     if(ended){resolve({evidence:'root_exited'});return;}
     const timer=setTimeout(()=>resolve({evidence:'unknown'}),5000);timer.unref();
     child.once('close',()=>{clearTimeout(timer);resolve({evidence:'root_exited'});});interrupt();

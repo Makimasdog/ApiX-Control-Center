@@ -14,6 +14,7 @@ interface ExecutionHost<S extends Session> {
   progress: ReturnType<typeof createToolProgress>;
   knowledge?: Pick<ReturnType<typeof createKnowledgeBase>, 'assertSession'>;
   get(id: string): S;
+  assertToolMode?(session:S,tool:string,args:Args):void;
   registry(session: S): ReturnType<typeof createToolRegistry>;
   timeBudget(id: string): ReturnType<typeof setTimeout>;
   signal(id: string): AbortSignal | undefined;
@@ -55,6 +56,7 @@ export function createToolExecution<S extends Session>(host: ExecutionHost<S>) {
       if (permit.delay) await delay(permit.delay, undefined, { signal: host.signal(id) });
       if (get(id).status !== 'running') return false;
       host.knowledge?.assertSession(id, project);
+      host.assertToolMode?.(session,tool,args);
       const registry = host.registry(session);
       const definition = registry.get(tool);
       if (!definition) throw new ToolError('TOOL_NOT_FOUND', '工具未注册');
@@ -83,6 +85,11 @@ export function createToolExecution<S extends Session>(host: ExecutionHost<S>) {
       event(id, 'tool', 'tool_result', { tool, ok: false, error: error.message, fault: info });
       progress.observe(id, signature, info, error.code, ['TOOL_PATH_BLOCKED', 'TOOL_LOOP_STOPPED', 'TOOL_BUDGET_EXCEEDED'].includes(error.code));
       governance.audit(project, 'apix', tool, args, 'rejected', error.code);
+      if (error.code==='TOOL_FORBIDDEN' && (error.details as {workMode?:string})?.workMode) {
+        event(id,'assistant','answer',{content:error.message});
+        host.update(id,'attention');
+        return false;
+      }
       if (!['TOOL_LOOP_STOPPED', 'TOOL_BUDGET_EXCEEDED', 'KNOWLEDGE_SCOPE_CHANGED'].includes(error.code)) return true;
       const kind = error.code === 'KNOWLEDGE_SCOPE_CHANGED' ? 'knowledge_scope_changed' : 'tool_loop_stopped';
       event(id, 'system', kind, { content: error.message, reason: error.code });

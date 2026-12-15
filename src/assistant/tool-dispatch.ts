@@ -69,6 +69,7 @@ interface ToolDispatchContext {
 export async function dispatchToolCall(ctx:ToolDispatchContext):Promise<unknown>{
   const {id,session:s,tool,args,controller,definition,deps}=ctx;
   if(tool==='diagnose_project'){if(!deps.projectRoot)throw new Error('项目路径不可用');return (await ctx.projectJob(s.project_id,'diagnoseNodeProject',[deps.projectRoot(s.project_id)]));}
+  if(tool==='configure_agents'&&(s.work_mode!=='hybrid'||ctx.approved!==true))throw new PreflightError('需要用户明确批准项目持续授权');
   if(tool==='configure_verification'){
     if(!ctx.approved||!deps.projectRoot)throw new Error('需要用户批准及项目路径');
     const c=(await ctx.projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),args]));ctx.assertSession(s);if(controller.signal.aborted||deps.policy(s.project_id).version!==ctx.policy.version)throw new Error('扫描期间执行授权已变化');ctx.event(id,'system','verification_contract',c);ctx.db.prepare('UPDATE assistant_sessions SET verification=NULL WHERE project_id=?').run(s.project_id);return c;
@@ -102,7 +103,7 @@ export async function dispatchToolCall(ctx:ToolDispatchContext):Promise<unknown>
   if(tool==='read_context')return ctx.outputs.read(id,args);
   if(tool==='search_tools'){
     // 标准模式的空查询保留外部发现语义；明确查询或节省模式才合并内置工具。
-    const discovered=await deps.discoverTools?.(s.project_id,controller.signal)??{tools:[],errors:[]};const terms=String(args.query??'').toLowerCase().trim().split(/\s+/).filter(Boolean);const candidates=[...(ctx.saving(id)||terms.length?ctx.catalog().filter(t=>!t.name.startsWith('mcp_')):[]),...discovered.tools];const selected=candidates.map(t=>({tool:t,score:terms.reduce((n,word)=>n+(t.name.toLowerCase().includes(word)?4:0)+(t.description.toLowerCase().includes(word)?1:0),0)})).filter(t=>!terms.length||t.score>0).sort((a,b)=>b.score-a.score).slice(0,Number(args.limit??5)).map(t=>t.tool);
+    const discovered=(s.work_mode==='hybrid'?await deps.discoverTools?.(s.project_id,controller.signal):undefined)??{tools:[],errors:[]};const terms=String(args.query??'').toLowerCase().trim().split(/\s+/).filter(Boolean);const candidates=[...(ctx.saving(id)||terms.length?ctx.catalog().filter(t=>!t.name.startsWith('mcp_')):[]),...discovered.tools];const selected=candidates.map(t=>({tool:t,score:terms.reduce((n,word)=>n+(t.name.toLowerCase().includes(word)?4:0)+(t.description.toLowerCase().includes(word)?1:0),0)})).filter(t=>!terms.length||t.score>0).sort((a,b)=>b.score-a.score).slice(0,Number(args.limit??5)).map(t=>t.tool);
     for(const t of selected)ctx.db.prepare('INSERT INTO assistant_tool_discoveries VALUES (?,?,?) ON CONFLICT(session_id,name) DO UPDATE SET version=excluded.version').run(id,t.name,t.version??'');return {tools:selected,errors:discovered.errors};
   }
   if(tool.startsWith('skill_')){
