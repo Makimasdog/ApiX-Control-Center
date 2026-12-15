@@ -1,6 +1,6 @@
 # ApiX 控制中心 Code Wiki
 
-> 面向维护者的代码结构手册。基线：`main` @ `623a984`（2026-10-30，版本 0.3.2）。
+> 面向维护者的代码结构手册。基线：`main` @ `ce3de6a`（2026-12-15，版本 0.4.0）。
 > 本 Wiki 只描述当前工作树的实际结构，不把历史计划或未实现设计写成现状。
 
 ## 项目是什么
@@ -14,11 +14,12 @@ ApiX Control Center 是一个本地优先（local-first）、单用户的多 Age
 
 它同时承担三类能力：
 
-1. **通用助手主循环**（`src/assistant/`）：模型决策 + 宿主工具执行 + 上下文压缩 + 交付验收。
-2. **多 Agent 协作编排**（`src/coordination/`）：需求澄清 → 计划确认 → DAG 派发 → 监督 → 验收。
-3. **本机 Agent 托管**（`src/agents/`、`src/execution/`）：发现 Pi/Codex/Claude 等 CLI，注册员工，托管运行并恢复。
+1. **通用助手主循环**（`src/assistant/`）：模型决策 + 宿主工具执行 + 上下文压缩/稳定投影 + 交付验收。
+2. **多 Agent 协作编排**（`src/coordination/`）：需求澄清 → 计划确认 → DAG 派发 → 监督/决策门 → 验收。
+3. **本机 Agent 托管**（`src/agents/`、`src/execution/`）：发现 Pi/Codex/Claude 等 CLI 或配置 App Server / Agent SDK / ACP 代理，注册员工，托管运行并恢复。
+4. **个人助手与多 Bot 体系**（`src/assistant-core/`、`src/bots/`）：独立 Bot 身份与隔离记忆、工作项与 worker 编排、跨 Bot 消息/自动化、常驻 Gateway 与多渠道消息、热加载 QuickJS 沙箱 AgentSkill。
 
-Token 请求当前保证同一次调用在重试时复用已冻结的请求；跨轮稳定前缀、持久化稳定帧/generation 和供应商显式缓存控制仍是后续设计，不能把规划项当作已实现能力。
+Token 请求在单次重试时复用冻结正文，R3 P0–P4 稳定投影帧（`stable-prefix-v1` 需显式启用，默认 `legacy`）与本地压缩抑制均已实施；供应商显式缓存控制与真实收费收益实验尚未执行。
 
 ## 文档地图
 
