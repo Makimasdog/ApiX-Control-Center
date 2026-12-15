@@ -78,6 +78,30 @@ test('balanced candidates compare declared per-task costs without inventing unkn
   s.reserve('later','p','a',spec);assert.equal(s.view('p').committedMinor,100);
   assert.throws(()=>s.reserve('extra','p','b',taskProfile({estimateMinor:1})),/超过预算/);
 }));
+test('同等条件下按新鲜账户额度的余量选人，过期数据不参与比较',()=>fixture(s=>{
+  s.saveAccount({...account('left'),remainingPercent:80,reservePercent:70});
+  s.saveAccount({...account('right'),remainingPercent:60,reservePercent:10});
+  s.saveProfile('a',profile('left'));
+  s.saveProfile('b',profile('right'));
+  const pick=()=>s.candidates('p',taskProfile(),'a')[0].employeeId;
+  assert.equal(pick(),'b');
+  s.saveAccount({...account('right'),version:1,observedAt:'2020-01-01T00:00:00Z'});
+  assert.equal(pick(),'a');
+}));
+
+test('自动计划优先分散同层任务，保留明确指派、能力约束和后续步骤偏好',()=>fixture(s=>{
+  const step={employeeId:'a',prompt:'实现模块',dependsOn:[]};
+  const plan=[step,step,{...step,dependsOn:[0,1]}];
+  assert.deepEqual(s.assign('p',plan,true).map(t=>t.employeeId),['a','b','a']);
+  assert.deepEqual(s.assign('p',plan,false).map(t=>t.employeeId),['a','a','a']);
+  assert.deepEqual(s.assign('p',plan,true,new Set(['a'])).map(t=>t.employeeId),['a','a','a']);
+  const pinned={...step,scheduling:taskProfile({fixedEmployeeId:'a'})};
+  assert.equal(s.assign('p',[step,pinned],true)[1].employeeId,'a');
+  s.saveAccount(account());s.saveProfile('a',profile());
+  const tagged={...step,scheduling:taskProfile({tags:['typescript']})};
+  assert.equal(s.assign('p',[step,tagged],true)[1].employeeId,'a');
+}));
+
 test('review steps prefer another eligible employee and explicitly label self-review or unknown independence',()=>fixture(s=>{
   const build={prompt:'build',employeeId:'a',dependsOn:[]};const review={prompt:'review',employeeId:'a',dependsOn:[0],scheduling:taskProfile({kind:'review'})};
   const independent=s.assign('p',[build,review],true);assert.equal(independent[1].employeeId,'b');assert.equal(independent[1].decision.reviewMode,'independent');

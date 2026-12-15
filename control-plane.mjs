@@ -203,9 +203,17 @@ function runBackendAvailable(runtime,employeeId){
   if(employeeId&&!isSubagent(employeeId)&&runtimeController.settings(employeeId).backend==='acp')return !!acpProviders.get(employeeId);
   return runtimes().some(r=>r.id===runtime && r.available && r.managed);
 }
+// Built-in ACP and Amp cannot guarantee the temporary worker's read-only contract.
+function temporaryRuntime(item){
+  return item.available&&item.managed&&!['acp','amp'].includes(commandFor(item.id)?.protocol);
+}
+function temporaryUnavailable(runtime){
+  if(runtimes().some(item=>(!runtime||item.id===runtime)&&temporaryRuntime(item)))return null;
+  return '没有匹配的只读 CLI 子代理。内置 ACP（OMP、Antigravity）和 Amp 请通过协作设置显式授权员工并配置验收命令后使用团队委派。';
+}
 function scopedEmployee(id) {
   if (!isSubagent(id)) return undefined;
-  const runtime = runtimes().find(item=>item.managed && item.available && id===`subagent:${item.id}`);
+  const runtime = runtimes().find(item=>temporaryRuntime(item) && id===`subagent:${item.id}`);
   return runtime && {id,name:runtime.name,runtime:runtime.id,enabled:1,role:'子代理'};
 }
 const runtimeSettings = id => isSubagent(id) ? {backend:'cli',version:0} : runtimeController.settings(id);
@@ -1527,7 +1535,18 @@ const checklist=checks=>checks.map(({id,args,timeoutMs})=>JSON.stringify([id,arg
 function childReports(planId){
   return rows("SELECT m.id,m.from_agent,m.task_id,substr(m.payload,1,3000) AS payload FROM agent_messages m JOIN tasks t ON t.id=m.task_id WHERE t.plan_id=? AND m.to_agent='apix-director' AND m.type='event' ORDER BY m.rowid DESC LIMIT 10",planId);
 }
-const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
+function delegationUnavailable(projectId){
+  const workflow=coordinator.workflowSettings(projectId),policy=autonomy.settings(projectId);
+  const reasons=[];
+  if(!workflow.enabled||!workflow.employeeIds.length)reasons.push('尚未明确授权自动协作员工');
+  else if(!availableAgentConnections().some(e=>workflow.employeeIds.includes(e.id)&&permissions.decision(projectId,e.id)==='allow'))reasons.push('已授权员工不可用或执行权限已撤销');
+  if(!policy.enabled||!policy.checks.length)reasons.push('缺少已批准的项目验收命令');
+  if(permissions.get(projectId).mode!=='full_access')reasons.push('管理者缺少项目完全访问授权');
+  const access=toolGovernance.get(projectId);
+  if(access.role!=='coordinator'||access.deny.includes('delegate')||access.allow.length&&!access.allow.includes('delegate'))reasons.push('工具策略禁止团队委派');
+  return reasons.length?reasons.join('、')+'。请在协作设置检查项目权限、授权可用员工和验收命令后重试，或切换到混合模式自行处理。':null;
+}
+const assistant=createAssistantLoop({...store,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
   defaultBot:()=>botRegistry.defaultBotId(),
   assertBot:id=>{const saved=botRegistry.get(id);if(saved.status!=='active')throw new Error('Bot 已归档，不能创建或切换对话');return saved.id;},
   botInfo:id=>{const saved=id?botRegistry.get(id):botRegistry.ensureDefault();return {id:saved.id,name:saved.name,purpose:saved.purpose,template:saved.template,status:saved.status};},
@@ -1542,7 +1561,7 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
   policyProvenance:projectId=>policyProvenance(projectId,'apix'),
   reuseAgentSetup:(projectId,args)=>{
     const delivery=autonomy.settings(projectId),workflow=coordinator.workflowSettings(projectId);
-    if(!delivery.enabled||!workflow.enabled||checklist(delivery.checks)!==checklist(args.checks))return null;
+    if(!delivery.enabled||!workflow.enabled||!delivery.checks.length||!workflow.employeeIds.length||checklist(delivery.checks)!==checklist(args.checks))return null;
     const selected=workflow.employeeIds.map(id=>row('SELECT id,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',id));
     if(selected.length!==args.runtimes.length||new Set(args.runtimes).size!==selected.length||
       selected.some(e=>!e||!args.runtimes.includes(e.runtime)||permissions.decision(projectId,e.id)!=='allow')||
@@ -1562,7 +1581,7 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
     return checklist(delivery.checks)===checklist(contract.checks)?`${workflow.version}:${delivery.version}:${contract.version}`:null;
   },
   promptRouteRevision:id=>conversationModels.get('assistant',id).version,
-  describe:async s=>{const project=assistantProject(s.project_id);return {environment:{platform:process.platform,node:process.execPath,commandsUseImplicitShell:false},project:{id:project.id,name:project.name,path:project.path},projectProfile:safeProfile(row('SELECT summary,goals,constraints,decisions FROM project_profiles WHERE project_id=?',s.project_id)),instructions:await projectIo('projectInstructions',[project.path,{...projectMemory.settings(s.project_id),paths:rows("SELECT body FROM assistant_events WHERE session_id=? AND kind='tool_result' ORDER BY id DESC LIMIT 10",s.id).map(e=>JSON.parse(e.body).result?.path).filter(p=>typeof p==='string'&&existsSync(resolve(project.path,p)))}]),skills:(await projectIo('skillsFor',[project.path])).slice(0,20).map(({id,name,description,when})=>({id,name,description,when})),subagents:runtimes().filter(item=>item.available&&item.managed).map(({id,name})=>({runtime:id,name})),employees:rows('SELECT id,name,runtime,role FROM employees WHERE enabled=1 AND deleted_at IS NULL').map(e=>({...e,capabilityProfile:scheduling.profile(e.id)})),autonomy:autonomy.settings(s.project_id),workflow:coordinator.workflowSettings(s.project_id),child:s.child_session_id?{id:s.child_session_id,status:coordinator.sessionDetails(s.child_session_id).derivedStatus}:null};},
+  describe:async s=>{const project=assistantProject(s.project_id);return {environment:{platform:process.platform,node:process.execPath,commandsUseImplicitShell:false},project:{id:project.id,name:project.name,path:project.path},projectProfile:safeProfile(row('SELECT summary,goals,constraints,decisions FROM project_profiles WHERE project_id=?',s.project_id)),instructions:await projectIo('projectInstructions',[project.path,{...projectMemory.settings(s.project_id),paths:rows("SELECT body FROM assistant_events WHERE session_id=? AND kind='tool_result' ORDER BY id DESC LIMIT 10",s.id).map(e=>JSON.parse(e.body).result?.path).filter(p=>typeof p==='string'&&existsSync(resolve(project.path,p)))}]),skills:(await projectIo('skillsFor',[project.path])).slice(0,20).map(({id,name,description,when})=>({id,name,description,when})),temporaryWorkerNote:s.work_mode==='hybrid'?'内置 OMP、Antigravity 和 Amp 不支持只读临时代理，需显式授权团队员工执行。':undefined,subagents:s.work_mode!=='hybrid'?[]:runtimes().filter(temporaryRuntime).map(({id,name})=>({runtime:id,name})),employees:s.work_mode==='solo'?[]:rows('SELECT id,name,runtime,role FROM employees WHERE enabled=1 AND deleted_at IS NULL').map(e=>({...e,capabilityProfile:scheduling.profile(e.id)})),autonomy:s.work_mode==='solo'?undefined:autonomy.settings(s.project_id),workflow:s.work_mode==='solo'?undefined:coordinator.workflowSettings(s.project_id),child:s.child_session_id?{id:s.child_session_id,status:coordinator.sessionDetails(s.child_session_id).derivedStatus}:null};},
   infer:createAssistantInference({settings:sessionId=>conversationModels.get('assistant',sessionId).settings,account:projectId=>scheduling.policy(projectId).managerAccountId,reserve:(id,projectId)=>scheduling.reserveManager(id,projectId),settle:(id,cost)=>scheduling.settle(id,cost),pause:(accountId,id)=>scheduling.pauseAccountId(accountId,id),quotaFailure,recordFailure:record=>db.prepare("INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,'system','inference_accounting_failure',?,?)").run(record.sessionId,JSON.stringify(record),now()),infer:inferManager}),
   commandState:(s,phase)=>{if(phase==='resume'){assistantCommands.recover(s);return assistantCoding.recover(s);}else{assistantCommands.assertClear(s,phase==='message');assistantCoding.assertClear(s,phase==='message');}},
   fingerprint:projectId=>projectIo('projectFingerprint',[assistantProject(projectId).path]),
@@ -1585,8 +1604,8 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
     if(tool==='read_memory')return projectMemory.read(s.project_id,String(args.title??''),args.id?String(args.id):undefined,undefined,s.id);
     if(tool==='delegate_subagent'){
       const policy=permissions.get(s.project_id);
-      const candidates=new Set(runtimes().filter(runtime=>runtime.available&&runtime.managed&&(!args.runtime||runtime.id===args.runtime)).map(runtime=>`subagent:${runtime.id}`));
-      if(!candidates.size)throw new PreflightError('没有匹配的可托管 CLI 子代理，请检查本机安装后重新扫描');
+      const candidates=new Set(runtimes().filter(runtime=>temporaryRuntime(runtime)&&(!args.runtime||runtime.id===args.runtime)).map(runtime=>`subagent:${runtime.id}`));
+      if(!candidates.size)throw new PreflightError(temporaryUnavailable(args.runtime));
       const started=row("SELECT id FROM assistant_events WHERE session_id=? AND kind='tool_started' ORDER BY id DESC LIMIT 1",s.id);
       const scope={sessionId:s.id,toolEventId:started.id,policyVersion:policy.version,approved:userApproved===true};
       let dispatch;
@@ -1595,7 +1614,7 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
       const child=await dispatch;
       return {childSessionId:child.id,tasks:child.tasks.map(task=>({id:task.id,runtime:task.runtime,status:task.status})),failures:child.failures};
     }
-    if(tool==='inspect_agents')return {employees:rows('SELECT id,name,runtime,role FROM employees WHERE enabled=1 AND deleted_at IS NULL').map(e=>({...e,capabilityProfile:scheduling.profile(e.id)})),runtimes:runtimes(),execution:executionControl.get(s.project_id),child:s.child_session_id?coordinator.sessionDetails(s.child_session_id):null};
+    if(tool==='inspect_agents')return {employees:rows('SELECT id,name,runtime,role FROM employees WHERE enabled=1 AND deleted_at IS NULL').map(e=>({...e,capabilityProfile:scheduling.profile(e.id)})),runtimes:runtimes().filter(temporaryRuntime),runtimeNote:'OMP、Antigravity 和 Amp 仅通过显式授权员工执行，不能作为只读临时子代理。',execution:executionControl.get(s.project_id),child:s.child_session_id?coordinator.sessionDetails(s.child_session_id):null};
     if(tool==='inspect_quota'){const employee=row('SELECT id,name,runtime FROM employees WHERE id=? AND deleted_at IS NULL',String(args.employeeId));if(!employee)throw new Error('员工不存在');const view=scheduling.view(s.project_id),accountId=scheduling.profile(employee.id).accountId;return {employee,observedAt:now(),runtime:await inspectEmployeeRuntime(employee.id),account:accountId?view.accounts.find(a=>a.id===accountId)??null:null,execution:executionControl.get(s.project_id),note:'运行时额度与手工账户快照分别展示，未知不等于零；查询不会恢复暂停或启动任务'};}
     if(tool==='send_agent_message'){
       if(!s.child_session_id)throw new Error('当前会话没有委派任务');const child=coordinator.sessionDetails(s.child_session_id);
@@ -1603,7 +1622,7 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
       const task=child.tasks.find(t=>t.id===args.taskId);if(task.status!=='running')throw new Error('员工没有正在运行的任务');return sendMessage({projectId:s.project_id,taskId:task.id,from:'apix-director',to:task.employee_id,type:'event',idempotencyKey:'loop-guidance:'+randomUUID(),payload:{kind:'guidance',source:'apix',content:String(args.content??'').slice(0,2000)}});
     }
     if(tool==='configure_agents'){
-      if(userApproved!==true)throw new Error('需要用户明确批准项目持续授权');
+      if(s.work_mode!=='hybrid'||userApproved!==true)throw new PreflightError('需要用户明确批准项目持续授权');
       if(!Array.isArray(args.runtimes)||!args.runtimes.length||args.runtimes.length>6||new Set(args.runtimes).size!==args.runtimes.length)throw new Error('请选择 1–6 个不同的本机运行时');
       if(!Array.isArray(args.checks)||!args.checks.length)throw new Error('必须指定实际验收脚本');
       const policyVersion=permissions.get(s.project_id).version;
@@ -1627,17 +1646,29 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
       }catch(error){db.exec('ROLLBACK TO assistant_config');db.exec('RELEASE assistant_config');throw error;}
     }
     if(tool==='delegate'){
-      if(s.child_session_id)throw new Error('已有委派，先检查或完成当前子流程');
-      const policy=autonomy.settings(s.project_id),workflow=coordinator.workflowSettings(s.project_id);
-      if(!policy.enabled||!policy.checks.length||!workflow.enabled)throw new Error('委派需要先在协作设置明确授权员工并配置实际验收命令；不自动提升权限或虚构检查。');
-      if(permissions.get(s.project_id).mode!=='full_access')throw new Error('委派闭环需要管理者的项目授权');
-      const requirements=args.requirements;if(!requirements||typeof requirements!=='object')throw new Error('委派需要明确范围、约束、交付物、验收标准');
-      let child=coordinator.createSession({projectId:s.project_id,goal:args.goal});
-      const inherited=conversationModels.get('assistant',s.id).settings;
-      db.prepare('UPDATE conversation_models SET settings=? WHERE kind=? AND session_id=?').run(JSON.stringify(inherited),'coordination',child.id);
-      db.prepare('UPDATE assistant_sessions SET child_session_id=? WHERE id=?').run(child.id,s.id);
-      try{for(const field of ['scope','constraints','deliverable','acceptance'])child=coordinator.answerSession(child.id,{revision:child.revision,field,value:requirements[field]});child=await coordinator.confirmSession(child.id,{revision:child.revision,workflowVersion:workflow.version},()=>!signal.aborted&&row('SELECT status FROM assistant_sessions WHERE id=?',s.id)?.status==='running');return {childSessionId:child.id,architecture:child.autonomy?.architecture,tasks:child.tasks};}
-      catch(error){return {childSessionId:child.id,error:error.message};}
+      if(s.child_session_id)throw new PreflightError('已有委派，先检查或完成当前子流程');
+      const reason=delegationUnavailable(s.project_id);
+      if(reason)throw new PreflightError(reason);
+      const workflow=coordinator.workflowSettings(s.project_id),access=toolGovernance.get(s.project_id);
+      const child=coordinator.createSession({projectId:s.project_id,goal:args.goal,interactionMode:'structured'});
+      try{
+        const inherited=conversationModels.get('assistant',s.id).settings;
+        db.prepare('UPDATE conversation_models SET settings=? WHERE kind=? AND session_id=?').run(JSON.stringify(inherited),'coordination',child.id);
+        const linked=db.prepare("UPDATE assistant_sessions SET child_session_id=? WHERE id=? AND status='running' AND child_session_id IS NULL AND work_mode IN ('hybrid','manager')").run(child.id,s.id);
+        if(!linked.changes)throw new Error('主会话已变化，未派发任务');
+        let ready=child;
+        for(const field of ['scope','constraints','deliverable','acceptance'])ready=coordinator.answerSession(child.id,{revision:ready.revision,field,value:args.requirements[field]});
+        const active=()=>!signal.aborted&&toolGovernance.get(s.project_id).version===access.version&&
+          !!row("SELECT id FROM assistant_sessions WHERE id=? AND status='running' AND child_session_id=? AND work_mode=?",s.id,child.id,s.work_mode);
+        const planned=await coordinator.confirmSession(child.id,{revision:ready.revision,workflowVersion:workflow.version},active);
+        return {childSessionId:child.id,architecture:planned.autonomy?.architecture,tasks:planned.tasks,dependencies:planned.dependencies};
+      }catch(error){
+        // A committed plan must stay linked even if launching one of its workers failed.
+        if(row('SELECT plan_id FROM coordination_sessions WHERE id=?',child.id)?.plan_id)throw error;
+        db.prepare('UPDATE assistant_sessions SET child_session_id=NULL WHERE id=? AND child_session_id=?').run(s.id,child.id);
+        db.prepare('UPDATE coordination_sessions SET deleted_at=?,updated_at=? WHERE id=? AND plan_id IS NULL').run(now(),now(),child.id);
+        throw new PreflightError('委派规划失败，未派发任务。请核对需求、员工授权和验收配置后重试。'+error.message);
+      }
     }
     throw new Error('工具不存在');
   },
@@ -1651,20 +1682,38 @@ const assistant=createAssistantLoop({...store,knowledge:knowledgeBase,governance
     return {childSessionId:child.id,reason,taskId:task?.id??null,fingerprint:child.autonomyRecoveryFingerprint??null,title:child.title,unlinked:true,canResume:child.autonomy?.state==='attention'};
   },
   child:id=>{const child=coordinator.sessionDetails(id);
+    const cancelled=child.status==='cancelled'&&!child.busy&&
+      !child.tasks.some(t=>['running','starting','stopping','unknown','queued','awaiting_approval'].includes(t.status))&&
+      !row("SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.plan_id=? AND r.status IN ('starting','running','stopping','unknown') LIMIT 1",child.plan_id)&&
+      !child.autonomy?.checks.some(c=>['running','unknown','interrupted'].includes(c.status));
     const scoped=child.tasks.length===1&&isSubagent(child.tasks[0].employee_id);
     if(scoped){
       const task=child.tasks[0];
       const run=row('SELECT id,status,exit_code,status_source FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1',task.id);
       const complete=['completed','accepted','failed','blocked','cancelled','rejected','needs_revision'].includes(task.status);
       const output=String(redact(task.result??'',false));
-      return {status:child.derivedStatus,complete,details:{id:child.id,kind:'subagent',status:child.derivedStatus,tasks:[{
+      return {status:child.derivedStatus,cancelled,complete,details:{id:child.id,kind:'subagent',status:child.derivedStatus,tasks:[{
         id:task.id,runtime:task.runtime,status:task.status,workspacePath:task.workspace_path,baseCommit:task.input_commit,deliveryCommit:task.delivery_commit,
         run,artifactId:run?row("SELECT id FROM artifacts WHERE run_id=? AND kind='agent-response' ORDER BY rowid DESC LIMIT 1",run.id)?.id:null,
         output:output.slice(-6000),outputTruncated:output.length>6000,
       }],reports:childReports(child.plan_id)}};
     }
-    const state=child.autonomy?.state;const status=['running','ready'].includes(state)?'running':state==='attention'?'attention':state==='completed'?'completed':child.derivedStatus;return {status,complete:status==='completed'&&child.tasks.length>0&&child.tasks.every(t=>t.status==='accepted'),details:{id:child.id,status,tasks:child.tasks.map(t=>({id:t.id,status:t.status,employee_id:t.employee_id,delivery_commit:t.delivery_commit,failure:['failed','blocked','unknown','needs_revision'].includes(t.status)?String(redact(t.result??'',false)).slice(-2000):null,recovery:t.recovery})),reports:childReports(child.plan_id),autonomy:child.autonomy?{state:child.autonomy.state,reason:child.autonomy.reason,contractDigest:child.autonomy.architecture?.digest,checks:child.autonomy.checks.map(c=>({id:c.id,status:c.status,fingerprint:c.fingerprint})),repairs:child.autonomy.repairs.map(r=>({id:r.id,status:r.status,attempt:r.attempt}))}:null,autonomyRecoveryFingerprint:child.autonomyRecoveryFingerprint??null}};},
-  stopChild:id=>{const child=coordinator.sessionDetails(id);if(child.busy&&!child.tasks.length||child.derivedStatus==='completed')return;coordinator.stopSession(id,{revision:child.revision});}
+    const state=child.autonomy?.state;
+    const complete=child.status!=='cancelled'&&state==='completed'&&child.tasks.length>0&&child.tasks.every(t=>t.status==='accepted');
+    const status=child.status==='cancelled'?'cancelled':complete?'completed':
+      child.status==='plan_review'||state==='attention'||!child.tasks.length||!state||
+      child.tasks.some(t=>['unknown','awaiting_approval'].includes(t.status))?'attention':
+      child.derivedStatus==='queued'?'queued':'running';
+    const bindings=new Map(child.autonomy?.tasks.map(t=>[t.task_id,t.module_id]));
+    const tasks=child.tasks.map(t=>({id:t.id,moduleId:bindings.get(t.id),status:t.status,employee_id:t.employee_id,runtime:t.runtime,delivery_commit:t.delivery_commit,
+      failure:['failed','blocked','unknown','needs_revision','rejected','cancelled'].includes(t.status)?String(redact(t.result??'',false)).slice(-2000):null,recovery:t.recovery}));
+    return {status,complete,cancelled,details:{id:child.id,status,tasks,dependencies:child.dependencies,progress:child.progress,reports:childReports(child.plan_id),
+      autonomy:child.autonomy?{state,reason:child.autonomy.reason,contractDigest:child.autonomy.architecture?.digest,
+        checks:child.autonomy.checks.map(c=>({id:c.id,taskId:c.task_id,status:c.status,fingerprint:c.fingerprint,checkIds:c.body.tests?.map(t=>t.id)})),
+        repairs:child.autonomy.repairs.map(r=>({id:r.id,taskId:r.task_id,status:r.status,attempt:r.attempt}))}:null,
+      autonomyRecoveryFingerprint:child.autonomyRecoveryFingerprint??null}};
+  },
+  stopChild:id=>{const child=coordinator.sessionDetails(id);if(!child.tasks.length||child.status==='cancelled'||child.derivedStatus==='completed')return;coordinator.stopSession(id,{revision:child.revision});}
 });
 // 工作项评论/回答、Bot 消息与自动化通过唤醒队列进入 Bot 主循环；忙时保留队列等下一次触发。
 // 唤醒内容在这里按 reason 读取完整正文，避免把长提示词塞进 4000 字符的唤醒载荷。
@@ -1722,6 +1771,7 @@ export const assistantStop=assistant.stop;
 export const assistantResume=assistant.resume;
 export const assistantEditMemory=assistant.editMemory;
 export const assistantContext=assistant.contextInfo;
+export const assistantSetWorkMode=assistant.setWorkMode;
 export const assistantSwitchBot=assistant.setBot;
 // ── Bot 身份层 ──
 // 列表带上模板与默认 Bot，前端无需再请求一次；创建/改名/归档都走同一注册表。
@@ -1761,9 +1811,9 @@ export const assistantOptimization=assistant.setOptimization;
 export const assistantCompact=assistant.compact;
 export const assistantEvents=assistant.eventPage;
 // 会话级撤销：只统计本会话文件工具产生的改动；执行中或副作用未核对时拒绝，交给用户先检查。
-function undoSession(id){const s=row('SELECT id,project_id,status FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',String(id));if(!s)throw new Error('对话不存在或已归档/删除，请先恢复');return s;}
+function undoSession(id){const s=row('SELECT id,project_id,status,work_mode,child_session_id FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',String(id));if(!s)throw new Error('对话不存在或已归档/删除，请先恢复');return s;}
 export const assistantChanges=id=>assistantCoding.preview(undoSession(id));
-export const assistantUndoChanges=(id,input)=>{const s=undoSession(id);if(assistant.isBusy(s.id)||['running','waiting_agents','waiting_user','planning'].includes(s.status))throw new Error('本轮仍在执行，停止后才能撤销');assistantCoding.assertClear(s);return assistantCoding.undo(s,input??{});};
+export const assistantUndoChanges=(id,input)=>{const s=undoSession(id);if(s.work_mode==='manager'||s.child_session_id)throw new Error('管理模式或委派期间不能自行撤销文件改动');if(assistant.isBusy(s.id)||['running','waiting_agents','waiting_user','planning'].includes(s.status))throw new Error('本轮仍在执行，停止后才能撤销');assistantCoding.assertClear(s);return assistantCoding.undo(s,input??{});};
 export const assistantOutput=assistant.readOutput;
 export const assistantProjectDiagnosis=assistant.projectDiagnosis;
 export const assistantNpmProposal=assistant.npmProposal;

@@ -232,15 +232,41 @@ $('#desktop-details').setAttribute('aria-expanded','false');$('#desktop-project-
 $('#desktop-details').addEventListener('click',()=>toggleInspector(layout.classList.contains('inspector-closed')));
 $('.coord-header').insertAdjacentHTML('beforeend','<button id="desktop-capabilities" class="desktop-capabilities" title="查看工具权限和自动协作设置"></button>');
 $('#desktop-capabilities').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click());
-function renderWorkflow(){
-  if(!workflow)return;
+let setupTarget:'workflow'|'autonomy'|null=null;
+document.addEventListener('apix:team-setup',((event:CustomEvent<'workflow'|'autonomy'>)=>{
+  setupTarget=event.detail;
+  document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click();
+  document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:'execution'}));
+}) as EventListener);
+function focusSetup(){
+  if(!setupTarget)return;
+  const form=document.querySelector<HTMLFormElement>(setupTarget==='workflow'?'#desktop-automation':'[data-autonomy-policy]');
+  if(!form)return;
+  setupTarget=null;
+  form.closest('details')!.open=true;
+  const field=form.querySelector<HTMLElement>('textarea, input[name=employee], button:not(:disabled)');
+  field?.focus();
+  field?.scrollIntoView({block:'center'});
+}
+function renderWorkflow(next:Workflow){
   const section=$('#desktop-workflow');
   if(section.dataset.renderedProject===projectId&&(section.contains(document.activeElement)||section.closest('[data-settings-panel][data-unsaved="true"]')))return;
+  workflow=next;
+  const signature=JSON.stringify([projectId,workflow]);
+  if(section.dataset.workflow===signature)return;
+  section.dataset.workflow=signature;
   section.dataset.renderedProject=projectId;
   $('#desktop-capabilities').textContent=`${workflow.manager.mode==='full_access'?'工具已开启':workflow.manager.mode==='read_only'?'只读工具':'工具待授权'} · ${workflow.enabled?'自动协作':'计划待审'}`;
-  $('#desktop-workflow').innerHTML=html`<h3>项目执行方式</h3><p>普通任务和测试直接在“与 ApiX 对话”中运行，无需先配置Agent或开启多 Agent 协作。自动执行允许当前项目文件修改、命令和测试；现有预算继续生效。更改方式会使旧执行授权失效。</p><form id="project-execution" data-settings-managed><label>执行方式<select name="mode">` + (modeOptions(workflow.manager.mode)) + html`</select></label><button class="outline-button">保存执行方式</button></form><details><summary>多 Agent 自动协作（高级，可选）</summary><h3>${workflow.enabled?'自动协作已开启':'按计划审查'}</h3><p>${workflow.enabled?'明确任务会自动规划和派发；自主交付开启时按授权实测、自审及返工，其他目标完成后等待你验收。':'明确工作请求会生成待审计划；开启自动协作后按授权派发。'}</p><form id="desktop-automation">` + (workflow.enabled?'':html`<p>授权 ApiX 使用文件读写和命令工具，并与所选Agent在当前项目执行，可能产生模型费用。默认只处理目标相关内容，遵守预算与项目规则，成果须审查。</p>` + (workflow.employees.map(e=>html`<label><input type="checkbox" name="employee" value="${e.id}" checked>${e.name} · ${e.runtime}</label>`).join('')||'<button type="button" data-page-target="missions" class="text-action">先配置可用 Agent</button>')) + html`<button class="outline-button" ${!workflow.enabled&&!workflow.employees.length?'disabled':''}>${workflow.enabled?'暂停自动安排':'授权并开启自动协作'}</button></form></details>`;
+  $('#desktop-workflow').innerHTML=html`<h3>项目执行方式</h3><p>普通任务和测试直接在“与 ApiX 对话”中运行，无需先配置Agent或开启多 Agent 协作。自动执行允许当前项目文件修改、命令和测试；现有预算继续生效。更改方式会使旧执行授权失效。</p><form id="project-execution" data-settings-managed><label>执行方式<select name="mode">` + (modeOptions(workflow.manager.mode)) + html`</select></label><button class="outline-button">保存执行方式</button></form><details><summary>多 Agent 自动协作（高级，可选）</summary><h3>${workflow.enabled?'自动协作已开启':'按计划审查'}</h3><p>${workflow.enabled?'明确任务会自动规划和派发；自主交付开启时按授权实测、自审及返工，其他目标完成后等待你验收。':'明确工作请求会生成待审计划；开启自动协作后按授权派发。'}</p><form id="desktop-automation">` + (workflow.enabled?'':html`<p>确认后，ApiX 和勾选的员工将获得本项目完全访问权限，可读写文件、运行命令并产生模型费用。暂停自动协作不会撤销执行权限。</p>` + (workflow.employees.map(e=>html`<label><input type="checkbox" name="employee" value="${e.id}">${e.name} · ${e.runtime}</label>`).join('')||'<button type="button" data-connect-worker class="text-action">先配置可用 Agent</button>')) + html`<button class="outline-button" ${!workflow.enabled&&!workflow.employees.length?'disabled':''}>${workflow.enabled?'暂停自动安排':'授权并开启自动协作'}</button></form></details>`;
 }
-$('#desktop-workflow').addEventListener('submit',event=>{event.preventDefault();const form=event.target as HTMLFormElement;trackSettingsSave(form,action(async()=>{if(form.id==='project-execution'){await api('/api/permissions',{projectId,subject:'apix',mode:new FormData(form).get('mode'),version:workflow!.manager.version});document.dispatchEvent(new CustomEvent('apix:settings-saved',{detail:{section:'execution',form}}));return;}const selected=new FormData(form).getAll('employee');await api(`/api/projects/${projectId}/workflow`,{version:workflow!.version,enabled:!workflow!.enabled,approved:!workflow!.enabled,managerVersion:workflow!.manager.version,employees:workflow!.employees.filter(e=>selected.includes(e.id)).map(e=>({id:e.id,version:e.version}))});document.dispatchEvent(new CustomEvent('apix:settings-saved',{detail:{section:'execution',form}}));}));});
+$('#desktop-workflow').addEventListener('click',event=>{
+  if(!(event.target as HTMLElement).closest('[data-connect-worker]'))return;
+  $('#external-agents-open').click();
+  $('[aria-controls="external-connections"]').click();
+});
+$('#desktop-workflow').addEventListener('submit',event=>{event.preventDefault();const form=event.target as HTMLFormElement;trackSettingsSave(form,action(async()=>{if(form.id==='project-execution'){await api('/api/permissions',{projectId,subject:'apix',mode:new FormData(form).get('mode'),version:workflow!.manager.version});document.dispatchEvent(new CustomEvent('apix:settings-saved',{detail:{section:'execution',form}}));return;}const selected=new FormData(form).getAll('employee');
+  if(!workflow!.enabled&&!selected.length)throw new Error('请选择至少一位要授权的员工');
+  await api(`/api/projects/${projectId}/workflow`,{version:workflow!.version,enabled:!workflow!.enabled,approved:!workflow!.enabled,managerVersion:workflow!.manager.version,employees:workflow!.employees.filter(e=>selected.includes(e.id)).map(e=>({id:e.id,version:e.version}))});document.dispatchEvent(new CustomEvent('apix:settings-saved',{detail:{section:'execution',form}}));}));});
 meetingSection.addEventListener('submit',event=>{event.preventDefault();void action(async()=>{const form=event.target as HTMLFormElement;const v=new FormData(form);const participants=[...form.querySelectorAll<HTMLInputElement>('[data-participant]:checked')].map(e=>({employeeId:e.value,estimateMinor:v.get('cap:'+e.value)===''?null:Number(v.get('cap:'+e.value))}));await api(`/api/coordination/sessions/${sessionId}/planning-meetings`,{revision:current!.revision,planVersion:current!.planVersion,approved:v.has('approved'),participants,previousId:v.get('previousId')||undefined});});});
 meetingSection.addEventListener('click',event=>{const el=(event.target as Element).closest<HTMLElement>('[data-apply-meeting]');if(el)void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/planning-meetings/apply`,{revision:current!.revision,planVersion:current!.planVersion,meetingId:el.dataset.applyMeeting});planKey='';});});
 const updateModel=conversationModelPicker(root.querySelector<HTMLElement>('#coord-conversation-model')!);
@@ -349,8 +375,11 @@ async function reload() {
     const [list,policy,automatic,autonomous,budget]=await Promise.all([api<Pick<Session,'id'|'title'|'derivedStatus'>[]>(`/api/coordination/sessions?projectId=${encodeURIComponent(projectId)}&summary=1`),api<ExecutionPolicy>(`/api/projects/${encodeURIComponent(projectId)}/execution`),api<Workflow>(`/api/projects/${encodeURIComponent(projectId)}/workflow`),api<AutonomyPolicy>(`/api/projects/${encodeURIComponent(projectId)}/autonomy`),api<Parameters<ReturnType<typeof schedulingView>['render']>[1]>(`/api/projects/${encodeURIComponent(projectId)}/scheduling`)]);
     if(version!==reloadVersion || selectedProject!==projectId) return;
     if(!list.some(s=>s.id===sessionId)) {const remembered=localStorage.getItem('apix.chat.'+projectId);selectSession(list.find(s=>s.id===remembered)?.id ?? list[0]?.id ?? '');version=reloadVersion;}
-    workflow=automatic;renderWorkflow();
-    autonomyPolicy=autonomous;if(!sessionId){autonomyUI.render(projectId,autonomous,null);schedulingUI.render(projectId,budget,snapshot.employees);}
+    renderWorkflow(automatic);
+    autonomyPolicy=autonomous;
+    autonomyUI.render(projectId,autonomous,current?.id===sessionId?{...current,autonomy:current.autonomy??null}:null);
+    focusSetup();
+    if(!sessionId)schedulingUI.render(projectId,budget,snapshot.employees);
     $('#coord-sessions').innerHTML=list.map(s=>html`<button class="coord-session ${s.id===sessionId?'selected':''}" aria-pressed="${s.id===sessionId}" data-session="${s.id}"><strong>${s.title}</strong><span>${statuses[s.derivedStatus] ?? s.derivedStatus}</span></button>`).join('')||'<p class="coord-muted">当前项目暂无协作流程。</p>';
     executionPolicy=policy;renderExecutionPolicy();
     const selected=list.find(s=>s.id===sessionId);
@@ -360,7 +389,14 @@ async function reload() {
 document.addEventListener('apix:snapshot', ((event: CustomEvent<{data:Snapshot;projectId:string}>)=>{
   snapshot=event.detail.data;
   const changed=projectId!==event.detail.projectId;
-  if(changed) {selectSession('');projectId=event.detail.projectId;setupUpdated=0;}
+  if(changed) {
+    selectSession('');projectId=event.detail.projectId;setupUpdated=0;
+    // 切项目后不能用旧项目的员工清单或验收命令提交授权。
+    const section=$('#desktop-workflow');
+    section.replaceChildren();delete section.dataset.workflow;delete section.dataset.renderedProject;
+    autonomySection.replaceChildren();
+    workflow=null;autonomyPolicy=null;
+  }
   void refreshReadiness();
   updateStreamingControls();
   const select=$<HTMLSelectElement>('#coord-project'); select.innerHTML=snapshot.projects.map(p=>html`<option value="${p.id}">${p.name}</option>`).join('');select.value=projectId;

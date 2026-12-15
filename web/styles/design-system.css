@@ -929,6 +929,7 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .application-settings .coord-settings form, #project-execution { display: grid; gap: var(--s-3); margin-top: var(--s-4); }
 .application-settings label { display: grid; gap: var(--s-1); }
 .application-settings label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: var(--s-2); }
+#application-settings #coord-autonomy [data-autonomy-policy] > button { display: inline-flex; margin-top: var(--s-3); }
 .application-settings #desktop-workflow > details { margin-top: var(--s-5); padding-top: var(--s-4); border-top: 1px solid var(--border); }
 
 /* ---------- 14.5 四栏工作区、侧栏模式切换、富文本与右侧文件树/预览 ---------- */
@@ -1469,7 +1470,20 @@ body:has(#page-assistant.active-page) { --sidebar-bg: color-mix(in srgb, var(--s
   #workspace-tabs .workspace-tab { width: 100%; scroll-snap-align: start; }
 }
 #page-assistant #assistant-form:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
-#page-assistant .assistant-main:has(.assistant-welcome) .assistant-team { display: none; }
+#page-assistant .assistant-main:has(.assistant-welcome) .assistant-team:not(.has-plan) { display: none; }
+#assistant-form .assistant-work-mode { flex-wrap: wrap; gap: 4px 8px; font-size: var(--fs-caption); }
+.assistant-work-mode label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--text-secondary); }
+#assistant-work-mode { width: auto; min-height: 28px; padding-block: 2px; font-size: inherit; border-radius: var(--r-pill); }
+#assistant-work-mode:focus-visible, #team-setup button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#assistant-form #work-mode-hint { font-size: inherit; color: var(--text-secondary); min-width: 8em; }
+#team-setup { width: min(360px, 92vw); margin: auto; padding: var(--s-4); background: var(--surface); color: var(--text-primary); border: 1px solid var(--border-control); border-radius: var(--r-card); line-height: 1.6; font-size: var(--fs-form); }
+#team-setup::backdrop { background: rgb(0 0 0 / 25%); }
+#team-setup button { width: 100%; margin-top: 8px; }
+.assistant-team-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; overflow-wrap: anywhere; font-size: var(--fs-caption); }
+.assistant-team-note progress { width: 5rem; accent-color: var(--accent); }
+@media (max-width: 600px) {
+  #assistant-work-mode, .assistant-work-mode button, .assistant-team-note button { min-height: 44px; }
+}
 #assistant-inspector { margin: 0; border-radius: 0; border-width: 0 0 0 1px; }
 #page-assistant .assistant-header-actions { min-width: 0; }
 #page-assistant .assistant-header-actions > button, #page-assistant #assistant-tools summary, #page-assistant #assistant-new { min-width: 0; }
@@ -1539,7 +1553,16 @@ body:has(#page-assistant.active-page) { --sidebar-bg: color-mix(in srgb, var(--s
 .assistant-welcome p { font-size: 13px; margin: 6px 0 14px; }
 #assistant-form { padding: 10px 12px 7px; gap: 4px 8px; box-shadow: none; grid-template-columns: auto minmax(0,1fr); }
 #assistant-input { grid-column: 1/-1; min-height: 41px; font-size: 14px; line-height: 1.5; }
-#assistant-form .assistant-compose-toolbar { border: none; padding: 0; }
+#assistant-form .assistant-compose-toolbar { grid-column: 1/-1; border: none; padding: 0; }
+#assistant-form .assistant-compose-actions { justify-content: flex-end; }
+@media (max-width: 767px) {
+  #page-assistant #assistant-form .assistant-work-mode { grid-row: 2; grid-column: 1/-1; justify-content: space-between; }
+  #assistant-form #work-mode-hint { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #page-assistant #assistant-form .assistant-compose-actions { justify-self: stretch; margin-left: 0; }
+}
+@media (max-width: 420px) {
+  #assistant-form #work-mode-hint { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+}
 #assistant-form .assistant-media-controls { gap: 8px; }
 #assistant-form .send-button { border-radius: 50%; }
 .workspace-context { display: flex; gap: 10px; align-items: center; color: var(--text-muted); font-size: 12px; margin-top: 5px; }

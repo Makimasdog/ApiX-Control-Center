@@ -2863,6 +2863,13 @@
           "notnull": true,
           "default": "1",
           "pk": 0
+        },
+        {
+          "name": "work_mode",
+          "type": "text",
+          "notnull": true,
+          "default": "'hybrid'",
+          "pk": 0
         }
       ],
       "migrations": []
