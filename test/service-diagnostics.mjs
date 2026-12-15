@@ -1,5 +1,22 @@
 import {fetch} from './local-fetch.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
+import {randomInt} from 'node:crypto';
+
+export async function listenFixtureHttp(server){
+ for(let attempt=0;attempt<10;attempt++){
+  // Windows can assign a port that Fetch and Chromium refuse to use.
+  const port=randomInt(49152,65536);
+  try{
+   await new Promise((done,reject)=>{
+    const failed=error=>{server.off('listening',ready);reject(error);};
+    const ready=()=>{server.off('error',failed);done();};
+    server.once('error',failed).once('listening',ready).listen(port,'127.0.0.1');
+   });
+   return port;
+  }catch(error){if(error.code!=='EADDRINUSE'&&error.code!=='EACCES')throw error;}
+ }
+ throw new Error('无法为 HTTP 验收夹具分配本机端口');
+}
 
 export function serviceDiagnostics(child,env=process.env){
  const secrets=Object.entries(env).filter(([k,v])=>/KEY|TOKEN|SECRET|PASSWORD/i.test(k)&&v&&v.length>=6).map(([,v])=>v);
