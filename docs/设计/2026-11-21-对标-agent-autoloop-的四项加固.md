@@ -66,12 +66,12 @@
   #33  10-27 14:25  coordination.snapshot  revision 7
   ```
   每行带 `apix_ledger.sequence`，用 `events()` 同款 SQL（按 `aggregate_id` 或 `project_id` 过滤），再按 sequence 与 `coordination_turns` 归并。
-- npm 脚本：`"why": "node scripts/inspect/why.mjs"`。
+- 拟定别名：原设计拟增 `"why": "node scripts/inspect/why.mjs"`（现行 `package.json` 未注册该别名，实际直接执行 `node scripts/inspect/why.mjs`）。
 
 **验收**：
 
 - `test/why-trace.test.mjs`：内存库造一条「计划→派活→指导→完成」链，断言输出顺序、sequence 单调、字段齐全。
-- 真实库手工跑一次 `npm run why -- --task <真实 id>`，与 GUI 时间线人工比对一致。
+- 真实库手工跑一次 `node scripts/inspect/why.mjs --task <真实 id>`，与 GUI 时间线人工比对一致。
 
 **成本**：0.5～1 天。**收益**：最低成本的可观测性能力，且完全不碰主路径。
 
@@ -93,12 +93,12 @@
 
 **Step 2（2 天）只读重建校验器**
 - `scripts/verify/rebuild-projection.mjs`：读 `apix_ledger` 全量重放，产出 `{session, plan, tasks}` 投影，与真实表逐字段 diff，输出差异率。只读、可反复跑。
-- npm 脚本 `"verify:ledger": "node scripts/verify/rebuild-projection.mjs"`，进 CI。
+- 拟定别名：原设计拟增 `"verify:ledger": "node scripts/verify/rebuild-projection.mjs"`（现行 `package.json` 未注册该别名，实际直接执行 `node scripts/verify/rebuild-projection.mjs` 进 CI）。
 - 允许白名单（时间戳、派生字段、`revision` 自增），目标：**差异率降到 0 并稳定在每次提交**。
 
 **Step 3（不做，留作备选）** 读路径切投影。只有 Step 2 稳定运行数周后再考虑；**不建议**为了架构纯洁性重写主路径——现有双写 + 快照已能支撑产品，重写是净风险。
 
-**验收**：`npm run verify:ledger` 在真实库上 diff=0；`test/ledger-atomicity.test.mjs` 全绿。
+**验收**：`node scripts/verify/rebuild-projection.mjs` 在真实库上 diff=0；`test/ledger-atomicity.test.mjs` 全绿。
 
 **成本**：2.5～3 天。**收益**：这才是「事件溯源」的真正含义，也是能讲清楚「为什么不是把日志当审计」的那一段。
 
@@ -119,7 +119,7 @@
    - 已确认写入的 `apix_ledger.sequence` 无空洞
    - `assistant_effects` 里 `state='started'` 的残留项可被 recovery 识别
    - 跑完输出「N 次强杀，丢失 0 条已确认记录」
-3. CI：`nightly.yml` 已有的定时任务里加 `npm run bench && npm run crash:sim`（Windows 与 Linux 各一，注意 `SIGKILL` 在 Windows 上要用 `taskkill /F`）。
+3. CI：实际已落地为 `.github/workflows/kernel-resilience.yml`（直接调用 `node scripts/benchmark/run.mjs` 与 `node scripts/verify/crash-sim.mjs`；Windows 与 Linux 各一，注意 `SIGKILL` 在 Windows 上要用 `taskkill /F`）。
 
 **验收**：表格里有数字、能复现；崩溃模拟连续 3 次 CI 通过。
 
@@ -130,7 +130,7 @@
 ## 明确不跟的部分
 
 - **无界面**：它把「计划审查 / 验收问责 / 成本准入」全推给卡片和人，我们这三件事是产品核心，不砍。
-- **Kernel/Host 目录切分**：参照实现 1948 行的单体（我们 `control-plane.mjs` 恰好也是 1948 行）拆成 `kernel/` `host/` `worker/` `protocol/` 是纯架构工程，收益在叙事不在当下，除非 P2 Step 3 决定切换读路径。
+- **Kernel/Host 目录切分**：原 `control-plane.mjs` 在 2026-11-21 时尚为 1948 行单体，后续已于 2026-12-13（`ce3de6a`）将数据库迁移、HTTP 路由、任务/项目/信箱/Director 等 7 个领域模块拆分至 `src/`（`control-plane.mjs` 现保留 2098 行装配与导出）。
 - **插件四向抽象**：我们有 MCP + `runtime-adapters` + `agent-providers`，方向已定，不需要改成 `source/agent/channel/delivery` 四接口。
 
 ## 建议顺序
@@ -146,10 +146,10 @@
 
 ## 进度
 
-- 2026-11-21 P0 完成：迁移 13（agent_messages 链路字段）+ mailbox 投递前熔断 + 全部调用点沿父续链（指导/复查/自治检查点），熔断转 `worker_attention`。验收 test/message-chain-budget.test.mjs 3/3；受影响套件 messaging/coordinator 81 用例、autonomy/apix-agent/five-fixes 39 用例全绿。
-- 2026-11-21 P1 完成：`scripts/inspect/why.mjs`（`npm run why -- --session|--task|--run [--json]`），只读打开 apix.sqlite 输出带账本序号的单条时间线。验收 test/why-trace.test.mjs 3/3。
-- P2 已在分支实现。覆盖六个协调写入口的故障注入，新增 `npm run verify:ledger -- --db <路径> [--strict] [--json]`。隔离协作库的约定字段零差异，历史缺证据和注入差异分别得到 yellow、red。详见 [P2 自审](../../协作/审查/2026-11/2026-11-21-账本事务与投影自审.md)。
-- P3 已在分支实现：`npm run bench`（真实服务冷启动 / 空闲 RSS / 真实调度器派活 p50·p99 / ledger durable tps / 10 万事件后启动）与 `npm run crash:sim`（默认 200 轮强杀真实服务，按确认集合逐条核对 ID/载荷，started 副作用用真实恢复查询识别）。新增 `.github/workflows/kernel-resilience.yml`（Windows + Linux，nightly + 相关路径 PR 触发）。
+- 2026-11-21 P0 完成：迁移 15（合并到 `main` 时由 13 顺延为 15，`agent_messages` 链路字段）+ mailbox 投递前熔断 + 全部调用点沿父续链（指导/复查/自治检查点），熔断转 `worker_attention`。验收 `test/message-chain-budget.test.mjs` 3/3；受影响套件 messaging/coordinator 81 用例、autonomy/apix-agent/five-fixes 39 用例全绿。
+- 2026-11-21 P1 完成：`scripts/inspect/why.mjs`（原方案拟定的 `why` 别名未注册到 `package.json`，实际通过 `node scripts/inspect/why.mjs --session|--task|--run [--json]` 运行），只读打开 `apix.sqlite` 输出带账本序号的单条时间线。验收 `test/why-trace.test.mjs` 3/3。
+- P2 已在分支实现。覆盖六个协调写入口的故障注入，新增只读校验器 `scripts/verify/rebuild-projection.mjs`（原方案拟定的 `verify:ledger` 别名未注册到 `package.json`，实际通过 `node scripts/verify/rebuild-projection.mjs --db <路径> [--strict] [--json]` 运行）。隔离协作库的约定字段零差异，历史缺证据和注入差异分别得到 yellow、red。详见 [P2 自审](../../协作/审查/2026-11/2026-11-21-账本事务与投影自审.md)。
+- P3 已在分支实现：`node scripts/benchmark/run.mjs`（原方案拟定的 `bench` 别名未注册到 `package.json`，测真实服务冷启动 / 空闲 RSS / 真实调度器派活 p50·p99 / ledger durable tps / 10 万事件后启动）与 `node scripts/verify/crash-sim.mjs`（原方案拟定的 `crash:sim` 别名未注册到 `package.json`，默认 200 轮强杀真实服务，按确认集合逐条核对 ID/载荷，started 副作用用真实恢复查询识别）。新增 `.github/workflows/kernel-resilience.yml`（Windows + Linux，nightly + 相关路径 PR 触发）。
   - 首轮实测（Node 22，commit 1543b46，隔离合成数据）：冷启动中位 2208ms、空闲 RSS 121.3 MiB、派活 p50 1.77 / p99 5.12ms（n=2000）、ledger 698 tps、10 万事件后启动 2231ms。见 [基准报告](../../协作/验收数据/benchmark/2026-11-21.md)。
   - 200 轮强杀：已确认 1132 会话 + 4000 账本 + 203 副作用，丢失 0、重复 0；452 条在途未确认事务逐条核验无撕裂；integrity_check=ok。见 [崩溃报告](../../协作/验收数据/crash-sim/2026-11-21.md)。
   - 口径披露：服务无 /ready 路由，readiness 取 GET / 首次 200；派活为进程内模块口径（mock launch，不含 HTTP 与真实 Agent 启动）；强杀为进程级（非断电）。
