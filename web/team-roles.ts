@@ -12,7 +12,7 @@ export function mountTeamRoles({state,api,refresh}:Actions){
   const dialog=document.createElement('dialog');
   dialog.id='team-roles';
   dialog.setAttribute('aria-labelledby','team-title');
-  dialog.innerHTML=`<header><strong id="team-title">团队管理</strong><button data-close>关闭</button></header>
+  dialog.innerHTML=`<header><strong id="team-title">团队</strong><button data-close>关闭</button></header>
     <div data-body></div><p role="alert"></p>`;
   document.body.append(dialog);
   const body=dialog.querySelector<HTMLElement>('[data-body]')!;
@@ -29,12 +29,12 @@ export function mountTeamRoles({state,api,refresh}:Actions){
       if(request!==revision)return;
       roles=result;
       const {project}=state();
-      body.innerHTML=`<p>角色在所有项目中共用。同一个 Agent 可以承担多个角色。新角色默认逐次审批。创建或启用角色不会开启自动协作，也不会更改项目权限。</p>
-        <div class="external-row"><button data-create>创建角色</button><button data-connect>管理本机 Agent</button></div>`+
+      body.innerHTML=`<p>角色在所有项目中共用。同一个外部 Agent 可以承担多个角色。新角色默认逐次审批。创建或启用角色不会开启自动协作，也不会更改项目权限。</p>
+        <div class="external-row"><button data-create>创建角色</button><button data-connect>前往接入</button></div>`+
         (roles.map(r=>html`<article class="external-row"><div><strong>${r.name}</strong> · ${r.enabled?'已启用':'已停用'}
           <small>${r.runtime} · ${r.role}</small><small>${r.tags.join(' · ')}</small></div>
           <button data-edit="${r.id}" aria-label="编辑 ${r.name}">编辑</button>`+
-          (project?html`<button data-policy="${r.id}" aria-label="${r.name} 的项目权限">项目权限</button>`:'')+'</article>').join('')||'<p>还没有角色。先接入一个本机 Agent，再为它创建角色。</p>')+
+          (project?html`<button data-policy="${r.id}" aria-label="${r.name} 的项目权限">项目权限</button>`:'')+'</article>').join('')||'<p>还没有角色。先接入一个本机 CLI，再为它创建角色。</p>')+
         (project?html`<footer><strong>当前项目 · ${project.name}</strong><p>在项目中选择参与协作的角色。停用角色会阻止新派工，已有授权仍保留。</p>
           <div class="external-row"><button data-settings="workflow">项目权限与自动协作</button><button data-settings="autonomy">自主交付与验收</button><button data-settings="scheduling">调度与能力档案</button></div></footer>`:'<p>选择项目后可设置权限、自动协作和调度。</p>');
       focus(selected?`[data-edit="${CSS.escape(selected)}"]`:'[data-create]');
@@ -79,9 +79,9 @@ export function mountTeamRoles({state,api,refresh}:Actions){
     body.innerHTML=html`<form class="stacked-form"><strong>${r?'编辑角色':'创建角色'}</strong>
       <label>角色名称<input name="name" required maxlength="100" value="${r?.name??''}" placeholder="例如，代码审查员"></label>
       <label>职责<input name="role" required maxlength="100" value="${r?.role??''}" placeholder="例如，检查回归风险并报告证据"></label>
-      <label>底层 Agent<select name="runtime" required ${r?'disabled':''}>`+
-      (r?html`<option value="${r.runtime}">${r.runtime}</option>`:'<option value="">选择已安装的 Agent</option>'+installed.map(a=>html`<option value="${a.id}">${a.name}</option>`).join(''))+
-      '</select></label>'+(r?'<small>更换 Agent 请创建新角色，已有权限和历史保留在当前身份。</small>':installed.length?'':'<button type="button" data-connect>先接入本机 Agent</button>')+
+      <label>外部 Agent<select name="runtime" required ${r?'disabled':''}>`+
+      (r?html`<option value="${r.runtime}">${r.runtime}</option>`:'<option value="">选择已安装的外部 Agent</option>'+installed.map(a=>html`<option value="${a.id}">${a.name}</option>`).join(''))+
+      '</select></label>'+(r?'<small>更换外部 Agent 请创建新角色，已有权限和历史保留在当前身份。</small>':installed.length?'':'<button type="button" data-connect>先接入本机 CLI</button>')+
       html`<label>角色提示词（可选）<textarea name="rolePrompt" rows="4" maxlength="4000" placeholder="仅派给此角色时附加，不能授予权限">${r?.rolePrompt??''}</textarea></label>
       <label>能力标签（逗号分隔）<input name="tags" value="${r?.tags.join('，')??''}" placeholder="TypeScript，测试，代码审查"></label>
       <label>部门（可选）<input name="department" maxlength="100" value="${r?.department??''}"></label>

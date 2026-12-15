@@ -31,7 +31,7 @@ async function projectInbox({id}:Project){
     read<Gateway>(gatewayPath(id)),
   ]);
   const decisions:Row[]=[],messages:Row[]=[];
-  // 员工提问和授权已包含在运行的 pending_interactions 中。
+  // 角色提问和授权已包含在运行的 pending_interactions 中。
   if(assistant.status==='fulfilled')for(const a of assistant.value){
     if(a.interactionId)continue;
     decisions.push({project:id,title:a.title,summary:actions[a.action]??a.action,
@@ -102,7 +102,7 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   const dialog=document.createElement('dialog');
   dialog.id='agent-center';
   dialog.setAttribute('aria-labelledby','center-title');
-  dialog.innerHTML=`<header><strong id="center-title">跨项目 Agent 中心</strong><button class="text-action" data-refresh>刷新</button><button class="text-action" data-close>关闭</button></header>
+  dialog.innerHTML=`<header><strong id="center-title">跨项目 任务中心</strong><button class="text-action" data-refresh>刷新</button><button class="text-action" data-close>关闭</button></header>
     <nav aria-label="中心视图"></nav><small role="status"></small><section aria-label="中心列表"></section><div class="toast" role="alert"></div>`;
   document.body.append(dialog);
   const nav=dialog.querySelector('nav')!,list=dialog.querySelector('section')!,status=dialog.querySelector('small')!;
@@ -110,7 +110,7 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   let inboxes=new Map<string,Awaited<ReturnType<typeof projectInbox>>>();
   function render(){
     if(!snapshot){
-      label.textContent='Agent 中心 · 状态未知';
+      label.textContent='任务中心 · 状态未知';
       delete trigger.dataset.pending;
       list.replaceChildren();nav.replaceChildren();signature='';rows=[];
       status.textContent='快照不可用，正在重试';return;
@@ -120,7 +120,7 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     const total=pending+unread;
     if(incomplete)delete trigger.dataset.pending;
     else trigger.dataset.pending=String(total);
-    label.textContent=total?`Agent 中心 · 待处理 ${total}${incomplete?' +':''}`:incomplete?'Agent 中心 · 部分数据':'Agent 中心';
+    label.textContent=total?`任务中心 · 待处理 ${total}${incomplete?' +':''}`:incomplete?'任务中心 · 部分数据':'任务中心';
     if(!dialog.open)return;
     const tabs=[running?`运行状态 · 执行中 ${running}`:'运行状态',pending?`审批与待办 ${pending}`:'审批与待办',unread?`消息 · 未读 ${unread}`:'消息'].map((label,i)=>html`<button class="${tab===i?'primary-button':'outline-button'}" aria-pressed="${tab===i}" data-tab="${i}" data-count="${[running,pending,unread][i]}">${label}</button>`).join('');
     if(nav.innerHTML!==tabs){

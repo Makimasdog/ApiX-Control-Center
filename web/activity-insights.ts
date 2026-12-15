@@ -37,7 +37,7 @@ export function mountActivity(state:()=>State,labels:Record<string,string>,open:
   const dialog=document.createElement('dialog');
   dialog.id='activity-insights';
   dialog.setAttribute('aria-labelledby','activity-title');
-  dialog.innerHTML=html`<header><strong id="activity-title">活动与用量</strong><button id="activity-external" aria-haspopup="dialog">本机 Agent 用量与接入</button><button id="activity-close">关闭</button></header>
+  dialog.innerHTML=html`<header><strong id="activity-title">活动与用量</strong><button id="activity-external" aria-haspopup="dialog">接入 · 本机 CLI 与用量</button><button id="activity-close">关闭</button></header>
     <div class="activity-filters"><label>项目<select></select></label><label>从<input type="date"></label><label>至（含当天）<input type="date"></label><button id="activity-refresh">刷新</button></div>
     <div role="status"></div>
     <details><summary>自定义单价估算（可选）</summary>

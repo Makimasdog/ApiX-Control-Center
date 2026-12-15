@@ -1,10 +1,10 @@
 /**
- * bot-items.ts - Bot 工作项面板
+ * bot-items.ts - 智能体工作项面板
  *
  * 所属层级：Web 界面
  * 核心功能：
- *   1. 按状态分组展示一个 Bot 的工作项
- *   2. 从工作项直接开 worker、评论、回答提问和推进状态
+ *   1. 按状态分组展示一个智能体的工作项
+ *   2. 从工作项直接派给角色、评论、回答提问和推进状态
  * 交互约束：只用按钮和表单，键盘可达；操作结果用文本状态说明，不依赖颜色。
  */
 import {html} from './html.js';
@@ -52,7 +52,7 @@ export function mountBotItems(
   dialog.className = 'assistant-dialog bot-items-dialog';
   dialog.setAttribute('aria-labelledby', 'bot-items-title');
   dialog.innerHTML = html`
-    <form method="dialog" class="bot-items-head"><h2 id="bot-items-title">Bot 工作项</h2><button type="button" class="text-action" data-close>关闭</button></form>
+    <form method="dialog" class="bot-items-head"><h2 id="bot-items-title">智能体工作项</h2><button type="button" class="text-action" data-close>关闭</button></form>
     <p id="bot-items-bot" class="bot-items-bot"></p>
     <nav id="bot-items-tabs" class="bot-items-tabs" aria-label="按状态筛选工作项"></nav>
     <p id="bot-items-status" class="bot-items-status" role="status" aria-live="polite"></p>
@@ -113,7 +113,7 @@ export function mountBotItems(
     const run = item.links.find(link => link.kind === 'run');
     const comments = item.comments.slice(-3).reverse();
     const startButton = item.status !== 'done' && item.status !== 'canceled'
-      ? html`<button type="button" class="outline-button" data-action="start" data-id="${item.id}">开 worker</button>`
+      ? html`<button type="button" class="outline-button" data-action="start" data-id="${item.id}">派给角色</button>`
       : '';
     const commentList = comments.length
       ? html`<ul class="bot-item-comments">` + comments.map(comment => html`<li><strong>${comment.author}</strong>：${comment.body}</li>`).join('') + html`</ul>`
@@ -122,7 +122,7 @@ export function mountBotItems(
         <header class="bot-item-head"><h3>${item.title}</h3><span class="bot-item-status" data-status="${item.status}">${statusLabels[item.status] ?? item.status}</span></header>`
       + (item.description ? html`<p>${item.description}</p>` : '')
       + (item.done_means ? html`<p class="bot-item-done"><strong>完成标准：</strong>${item.done_means}</p>` : '')
-      + html`<p class="bot-item-links">${worker ? `worker ${worker.ref}` : '未开 worker'}${task ? ` · 任务 ${task.ref}` : ''}${run ? ` · 运行 ${run.ref}` : ''}</p>`
+      + html`<p class="bot-item-links">${worker ? `执行角色 ${worker.ref}` : '尚未派工'}${task ? ` · 任务 ${task.ref}` : ''}${run ? ` · 运行 ${run.ref}` : ''}</p>`
       + askBlock(item)
       + html`<div class="bot-item-actions">` + startButton + statusActions(item) + html`</div>`
       + commentList
@@ -132,19 +132,19 @@ export function mountBotItems(
 
   function render() {
     if (!botId) {
-      $('#bot-items-list').innerHTML = emptyState('先选择一个 Bot','打开 Bot 面板选择或新建 Bot 后再查看工作项。');
+      $('#bot-items-list').innerHTML = emptyState('先选择一个智能体','打开智能体面板选择或新建智能体后再查看工作项。');
       $('#bot-items-bot').textContent = '';
       renderTabs();
       return;
     }
-    $('#bot-items-bot').textContent = `当前 Bot：${botName(botId)}`;
+    $('#bot-items-bot').textContent = `当前智能体：${botName(botId)}`;
     renderTabs();
     const visible = filter === 'all' ? items : items.filter(item => item.status === filter);
     const list = $('#bot-items-list');
     list.setAttribute('aria-busy', String(loading));
     if (loading) { list.innerHTML = skeletonList(3, '正在读取工作项'); return; }
     if (loadError) { list.innerHTML = errorState('读取工作项失败', loadError, retryButton('重新读取')); return; }
-    if (!items.length) { list.innerHTML = emptyState('这个 Bot 还没有工作项','用下方表单创建第一项，或先向 Bot 描述目标。'); return; }
+    if (!items.length) { list.innerHTML = emptyState('这个智能体还没有工作项','用下方表单创建第一项，或先向智能体描述目标。'); return; }
     if (!visible.length) { list.innerHTML = emptyState(`「${statusLabels[filter] ?? filter}」下没有工作项`,'切换到其他状态，或新建工作项。'); return; }
     list.innerHTML = visible.map(itemCard).join('');
   }
@@ -253,11 +253,11 @@ export function mountBotItems(
     const id = button.dataset.id ?? '';
     if (button.dataset.action === 'start') {
       const projectId = getProjectId();
-      if (!projectId) { $('#bot-items-status').textContent = '请先选择项目，再开 worker。'; return; }
+      if (!projectId) { $('#bot-items-status').textContent = '请先选择项目，再派给角色。'; return; }
       button.disabled = true;
-      $('#bot-items-status').textContent = '正在启动 worker…';
+      $('#bot-items-status').textContent = '正在派工…';
       void api(`/api/bots/${encodeURIComponent(botId)}/workers`, {itemId: id, projectId})
-        .then(() => { toast('worker 已进入任务队列'); return load('worker 已进入任务队列。'); })
+        .then(() => { toast('角色任务已排队'); return load('角色任务已排队。'); })
         .catch(error => { $('#bot-items-status').textContent = '启动失败：' + (error instanceof Error ? error.message : String(error)); })
         .finally(() => { button.disabled = false; });
       return;

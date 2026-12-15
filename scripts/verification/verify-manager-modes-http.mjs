@@ -45,6 +45,8 @@ try {
     const saved=page.waitForResponse(r=>r.url().endsWith('/work-mode')&&r.request().method()==='POST');
     await mode.selectOption(choice);
     await input.fill(`只说明工作模式 ${choice}`);
+    // 已有对话会先保存模式，保存期间表单禁用发送。新对话首次发送才创建会话。
+    await page.locator('#assistant-form .send-button:enabled').waitFor();
     await input.press('Enter');
     const response=await saved;
     assert.equal(response.status(),200);

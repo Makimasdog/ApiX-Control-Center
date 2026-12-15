@@ -14,13 +14,13 @@ type Created = {conversationId:string; status:string};
 
 export function sessionAccess(data:Snapshot,projectId:string,agentId:string){
   const agent = data.agentConnections.find(a=>a.id===agentId);
-  if(!agent?.available) return {enabled:false,label:agentId?'Agent 不可用':'请选择 Agent'};
+  if(!agent?.available) return {enabled:false,label:agentId?'外部 Agent 不可用':'请选择 外部 Agent'};
   const modes = data.sessionPolicies?.filter(p=>p.project_id===projectId && (p.subject==='apix' || p.subject===agentId)).map(p=>p.mode);
   if(!modes) return {enabled:false,label:'等待权限信息'};
   if(modes.includes('read_only')) return {enabled:false,label:'只读，无法提交'};
   const unconfiguredRole=agentId.startsWith('role-') && !data.sessionPolicies.some(p=>p.project_id===projectId && p.subject===agentId);
   if(unconfiguredRole || modes.includes('ask_approval')) return agent.requiresFullAccess
-    ? {enabled:false,label:'Amp 不支持逐次确认，请切换 Agent'}
+    ? {enabled:false,label:'Amp 不支持逐次确认，请切换 外部 Agent'}
     : {enabled:true,label:'提交后需审批启动'};
   return {enabled:true,label:'提交后自动批准并排队'};
 }
@@ -53,7 +53,7 @@ export function mountSessionTools(tools:Tools){
     const {project} = tools.state();
     if(!project) return tools.toast('请先选择项目');
     dialog.classList.toggle('split',split);
-    dialog.innerHTML = html`<div class="dialog-top"><h2 id="session-tools-title">${split?'双栏会话':'Agent 模板'} · ${project.name}</h2><button class="outline-button">关闭</button></div><div class="tool-body"></div><div class="toast" role="status"></div>`;
+    dialog.innerHTML = html`<div class="dialog-top"><h2 id="session-tools-title">${split?'双栏会话':'直聊模板'} · ${project.name}</h2><button class="outline-button">关闭</button></div><div class="tool-body"></div><div class="toast" role="status"></div>`;
     dialog.querySelector('button')!.onclick = ()=>dialog.close();
     const body = dialog.querySelector<HTMLElement>('.tool-body')!;
     const render = split ? mountPanes(body,project,tools) : mountTemplates(body,project,tools);
@@ -178,7 +178,7 @@ function mountTemplates(body:HTMLElement,project:Project,tools:Tools){
     return ()=>{};
   }
   body.innerHTML = `<label>项目模板<select></select></label><label>模板名称<input maxlength="80" required></label>
-    <label>启动 Agent<select></select></label><label>任务内容<textarea rows="7" maxlength="20000" required></textarea></label>
+    <label>启动外部 Agent<select></select></label><label>任务内容<textarea rows="7" maxlength="20000" required></textarea></label>
     <span role="status"></span>
     <small>仅保存在此浏览器，请勿保存密钥。启动使用当前内容，不会覆盖模板。</small>
     <footer><button class="text-action">删除模板</button><button class="outline-button">保存模板</button><button class="primary-button">启动新会话</button></footer>`;
@@ -190,7 +190,7 @@ function mountTemplates(body:HTMLElement,project:Project,tools:Tools){
   let options = '', busy = false;
   function render(){
     const candidates = tools.state().data.agentConnections.filter(a=>a.available && a.id.startsWith('runtime:') && a.backend!=='acp');
-    const choices = '<option value="">选择可用 Agent</option>'+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
+    const choices = '<option value="">选择可用外部 Agent</option>'+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
     if(options!==choices){
       const selected = agents.value;
       agents.innerHTML = options = choices;
@@ -208,7 +208,7 @@ function mountTemplates(body:HTMLElement,project:Project,tools:Tools){
     prompt.value = list.value && item ? item.prompt : '';
     agents.value = list.value && item ? item.agentId : '';
     render();
-    if(list.value && !agents.value) tools.toast('原 Agent 不可用，请重新选择');
+    if(list.value && !agents.value) tools.toast('原外部 Agent 不可用，请重新选择');
   }
   function show(index:string){
     list.innerHTML = '<option value="">新建模板</option>'+templates.map((t,i)=>html`<option value="${i}">${t.name}</option>`).join('');

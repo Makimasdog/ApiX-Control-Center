@@ -4,6 +4,13 @@ import {fetch} from './local-fetch.mjs';
 import {randomInt} from 'node:crypto';
 import assert from 'node:assert/strict';import http from 'node:http';import {spawn} from 'node:child_process';import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {join,resolve,sep} from 'node:path';import {tmpdir} from 'node:os';
 import {serviceDiagnostics,waitServiceReady,stopService} from './service-diagnostics.mjs';import {fixtureDecision,selectTasks} from '../scripts/evaluation/coding-evaluation-tasks.mjs';
+// 把首次启动的本地连接探测与后续不得调用模型的页面操作分开计数。
+export async function verifyInitialProbe(app){
+  await app.request(`/api/readiness?projectId=${app.projectId}`);
+  for(let i=0;i<100&&!app.calls.length;i++)await new Promise(resolve=>setTimeout(resolve,50));
+  assert.deepEqual(app.calls,[{phase:'connection_test'}]);
+  app.calls.length=0;
+}
 async function listenFixtureHttp(server){
  for(let attempt=0;attempt<10;attempt++){
   // Windows can assign a port that Fetch and Chromium refuse to use.

@@ -14,6 +14,7 @@ let browser;
 try {
   const catalog = await fixture.request('/api/bots');
   const currentBot = catalog.bots.find(bot => bot.id === catalog.defaultBotId);
+  assert.equal(currentBot.name, 'ApiX');
   const otherBot = await fixture.request('/api/bots', {name: '面板验收 Bot', template: 'notes'});
 
   // 预置一条发给当前 Bot 的消息，用于界面回复。
@@ -34,7 +35,7 @@ try {
   await open.click();
   const dialog = page.locator('#bot-ops-dialog[open]');
   await dialog.waitFor();
-  assert.equal(await page.locator('#bot-ops-bot').innerText(), `当前 Bot：${currentBot.name}`);
+  assert.equal(await page.locator('#bot-ops-bot').innerText(), `当前智能体：ApiX 助手`);
 
   // 收件箱显示其他 Bot 的提问，回复后出现回复内容且表单消失。
   const incomingCard = dialog.locator('.bot-ops-message', {hasText: '面板需要回复的消息'});

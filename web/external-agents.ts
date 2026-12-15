@@ -33,15 +33,15 @@ export function mountExternalAgents(actions:Actions){
   const dialog=document.createElement('dialog');
   dialog.id='external-agents';
   dialog.setAttribute('aria-labelledby','external-title');
-  dialog.innerHTML=html`<header><strong id="external-title">本机 Agent</strong><button data-close>关闭</button></header>
-    <nav aria-label="本机 Agent 视图"><button aria-pressed="true" aria-controls="external-usage">用量与额度</button><button aria-pressed="false" aria-controls="external-connections">接入管理</button></nav>
+  dialog.innerHTML=html`<header><strong id="external-title">接入</strong><button data-close>关闭</button></header>
+    <nav aria-label="接入视图"><button aria-pressed="true" aria-controls="external-usage">用量与额度</button><button aria-pressed="false" aria-controls="external-connections">接入管理</button></nav>
     <section id="external-usage">
       <p>点击读取后才会查看本机用量日志。各来源的记录可能与项目统计重叠，缓存已包含在总量内。缺失值显示为未知。</p>
       <div class="external-row"><label>统计范围 <select><option value="1">今日</option><option value="7">近 7 日</option><option value="30">近 30 日</option></select></label><button data-read>读取本机用量</button></div>
       <p role="status"></p><div data-report></div>
     </section>
     <section id="external-connections" hidden>
-      <p>选择 Agent 只会预填会话。发送和执行仍需遵守原有权限与审批规则。</p>
+      <p>选择外部 Agent 只会预填会话。发送和执行仍需遵守原有权限与审批规则。</p>
       <details><summary>安装指引</summary><p>从客户端官网安装 CLI，在终端完成登录，确认命令可用后重新扫描。如果刚更新了 PATH，请重启 ApiX。其他客户端可通过「接入自定义 CLI」配置。</p></details>
       <div class="external-row"><button data-scan>重新扫描</button><button data-adapter>接入自定义 CLI</button></div>
       <p role="status"></p><div data-list></div>
@@ -89,7 +89,7 @@ export function mountExternalAgents(actions:Actions){
     if(!lines.length)lines.push('暂无有效额度');
     trigger.querySelector('span')!.textContent=lines.slice(0,2).join('\n')+(lines.length>2?` +${lines.length-2}`:'');
     trigger.title=[`本地快照 ${time(report.asOf)}`,...lines].join('\n');
-    trigger.setAttribute('aria-label',`本机 Agent 用量与接入，${trigger.title}`);
+    trigger.setAttribute('aria-label',`接入，本机 CLI、连接、用量与直聊，${trigger.title}`);
     if(Number.isFinite(next))expiry=window.setTimeout(renderUsage,Math.min(next-now,2147483647));
   }
   async function load(refresh:boolean){
@@ -136,7 +136,7 @@ export function mountExternalAgents(actions:Actions){
   scan.onclick=async()=>{
     scan.disabled=true;
     scanStatus.textContent='正在扫描…';
-    try{await actions.scanAgents();connections();scanStatus.textContent='已重新扫描本机 Agent';}
+    try{await actions.scanAgents();connections();scanStatus.textContent='已重新扫描本机 CLI';}
     catch(error){scanStatus.textContent=`扫描失败，${error instanceof Error?error.message:error}`;}
     finally{scan.disabled=false;}
   };

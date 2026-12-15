@@ -17,9 +17,9 @@ try {
   await page.goto(fixture.origin);
 
   const workspace = page.locator('#page-workspace');
-  const openWorkspace = () => page.getByRole('button',{name:'Agent 会话',exact:true}).click();
+  const openWorkspace = () => page.getByRole('button',{name:'外部直聊',exact:true}).click();
   await openWorkspace();
-  const agent = workspace.getByLabel('会话 Agent');
+  const agent = workspace.getByLabel('会话外部 Agent');
   const hint = workspace.locator('#session-agent-status');
   await agent.selectOption('runtime:claude');
   assert.match(await hint.innerText(),/自动批准/);
@@ -84,7 +84,7 @@ try {
   assert.match(await workspace.locator('#chat-list').innerText(),/暂停/);
   assert.equal(await workspace.getByRole('button',{name:'批准启动'}).count(),0);
   assert.deepEqual(errors,[]);
-  console.log('通过 Agent 会话浏览器回归，覆盖创建、审批、切换、事件、运行筛选与刷新恢复。');
+  console.log('通过 外部直聊浏览器回归，覆盖创建、审批、切换、事件、运行筛选与刷新恢复。');
 } finally {
   await browser?.close();
   await fixture.close();

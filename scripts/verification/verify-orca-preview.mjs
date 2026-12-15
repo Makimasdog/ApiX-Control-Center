@@ -46,7 +46,7 @@ try {
     await click('#open-templates');
     await check(tools);
     await tools.getByLabel('模板名称').fill('仅 Alpha');
-    await tools.getByLabel('启动 Agent').selectOption('runtime:codex');
+    await tools.getByLabel('启动外部 Agent').selectOption('runtime:codex');
     await tools.getByLabel('任务内容').fill('项目独有');
     await tools.getByText('保存模板').click();
     await tools.getByText('关闭').click();

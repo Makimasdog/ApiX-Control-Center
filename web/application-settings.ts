@@ -35,7 +35,7 @@ export function trackSettingsSave(form:HTMLFormElement|undefined,submission:Prom
   if(form)submissions.set(form,submission);
 }
 const managedForms=(panel:HTMLElement)=>[...panel.querySelectorAll<HTMLFormElement>('form[data-settings-managed]')];
-const sectionTitles:Record<SettingsSectionId,string>={providers:'供应商管理',routing:'模型与 Agent 路由',execution:'执行与并发',scheduling:'预算与配额'};
+const sectionTitles:Record<SettingsSectionId,string>={providers:'供应商管理',routing:'模型与角色路由',execution:'执行与并发',scheduling:'预算与配额'};
 const sectionOrder:SettingsSectionId[]=['providers','routing','execution','scheduling'];
 
 function controls(form:HTMLFormElement){

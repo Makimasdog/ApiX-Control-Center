@@ -63,7 +63,7 @@ try{
   assert.equal(await scene.locator('.collaboration-agent').count(),3);
   assert.equal(new Set(await scene.locator('.collaboration-avatars .collaboration-avatar').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).backgroundColor))).size,3);
   const requests=page.locator('#assistant-worker-interactions');
-  const question=requests.locator('form').filter({hasText:'范围核查员 · Agent提问'});
+  const question=requests.locator('form').filter({hasText:'范围核查员 · 角色提问'});
   const approval=requests.locator('form').filter({hasText:'文档核查员 · 操作审批'});
   const openOverview=async()=>{
     // 对话页合并顶栏后，移动端菜单按钮是会话头部的 #assistant-menu；桌面端侧栏常开无需切换。
@@ -74,10 +74,11 @@ try{
     await page.locator('.nav-item[data-page-target="overview"]').click();
   };
   const attention=page.locator('#overview-action-list');
-  const questionTodo=attention.getByRole('button',{name:/范围核查员 · Agent 提问等待回答/});
-  const approvalTodo=attention.getByRole('button',{name:/文档核查员 · Agent 操作等待审批/});
+  const questionTodo=attention.getByRole('button',{name:/范围核查员 · 角色提问等待回答/});
+  const approvalTodo=attention.getByRole('button',{name:/文档核查员 · 角色操作等待审批/});
   await question.waitFor();await approval.waitFor();
   assert.match(await approval.innerText(),/运行命令 · node check\.mjs/);
+  assert.equal(await page.locator('#assistant-dialog[open]').count(),0,'角色请求可直接处理，流程提醒不应遮挡回答');
   await question.locator('textarea').fill('只读');
   await page.waitForResponse(response=>response.url().endsWith('/api/assistant/sessions/'+parent.id));
   assert.equal(await question.locator('textarea').inputValue(),'只读');
@@ -170,13 +171,13 @@ try{
   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-worker-run')),firstRun);
   await rows.nth(1).click();await panel.locator('[data-interaction]').waitFor();assert.equal(await panel.locator('[data-guidance] textarea').inputValue(),'第二位员工的独立草稿');
   await page.route('**/api/assistant/sessions',route=>route.fulfill({status:503,json:{error:'本地夹具模拟创建失败'}}));
-  await page.locator('#assistant-new').click();
+  await page.locator('#sidebar-quick-new').click();
   await page.locator('#assistant-error').getByText('本地夹具模拟创建失败').waitFor();
   assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
   assert.equal(await rows.count(),2);
   await page.unroute('**/api/assistant/sessions');
   const created=page.waitForResponse(response=>response.url().endsWith('/api/assistant/sessions')&&response.request().method()==='POST'&&response.ok());
-  await page.locator('#assistant-new').click();await page.waitForFunction(()=>!document.querySelector('#page-assistant').classList.contains('show-agent-workbench'));
+  await page.locator('#sidebar-quick-new').click();await page.waitForFunction(()=>!document.querySelector('#page-assistant').classList.contains('show-agent-workbench'));
   const fresh=await (await created).json();
   assert.equal(await page.locator('#assistant-workers [data-worker-run]').count(),0);
   assert.equal(await requests.locator('form').count(),0);
@@ -186,7 +187,9 @@ try{
   await page.unroute('**'+base);await rows.first().waitFor();assert.equal(await rows.count(),2);
   assert.equal(await page.locator('#assistant-input').inputValue(),'保留主会话草稿，不发送');
   // Exercise the failure display contract without failing or retrying an actual user run.
-  await page.route('**'+base,async route=>{const response=await route.fetch(),state=await response.json();state.tasks[0]={...state.tasks[0],status:'failed',result:'本地诊断失败 <script>unsafe</script>',recovery:{state:'waiting',automatic:true,attempts:0,maxAttempts:2,reason:'等待可用员工修复'}};await route.fulfill({response,json:state});});
+  const failedState=await h.request(base);
+  failedState.tasks[0]={...failedState.tasks[0],status:'failed',result:'本地诊断失败 <script>unsafe</script>',recovery:{state:'waiting',automatic:true,attempts:0,maxAttempts:2,reason:'等待可用员工修复'}};
+  await page.route('**'+base,route=>route.fulfill({json:failedState}));
   await page.waitForFunction(()=>document.querySelector('#assistant-workers')?.textContent.includes('等待自动修复'));
   assert((await rows.first().innerText()).includes('本地诊断失败 <script>unsafe</script>'));
   assert.equal(await page.locator('#assistant-workers script').count(),0);
@@ -194,6 +197,7 @@ try{
   await page.setViewportSize({width:390,height:1000});
   await openOverview();
   await approvalTodo.waitFor();
+  await questionTodo.waitFor({state:'detached'});
   assert.equal(await questionTodo.count(),0);
   await approvalTodo.click();
   await approval.and(page.locator(':focus')).waitFor();
@@ -207,10 +211,13 @@ try{
   const denied=await h.request('/api/runs/'+secondRun+'/interactions');
   assert.equal(denied[0].state,'denied');assert.equal(denied[0].answerDelivery,'accepted');
   assert.deepEqual(await h.request(notificationsPath),[]);
-  await Promise.all([
-    page.waitForResponse(response=>response.url().includes('view=attention')&&response.ok()),
-    openOverview(),
-  ]);
+  // 拒绝后流程可能转入等待确认，关闭提醒但不批准任何操作。
+  await page.addLocatorHandler(page.locator('#assistant-dialog[open][data-attention-child]'),async dialog=>{
+    await dialog.locator('#assistant-request-dismiss').click();
+  });
+  const refreshed=page.waitForResponse(response=>response.url().includes('view=attention')&&response.ok());
+  await openOverview();
+  await refreshed;
   await approvalTodo.waitFor({state:'detached'});
   await page.setViewportSize({width:1440,height:1000});
   await page.locator('[data-page-target="assistant"]').first().click();

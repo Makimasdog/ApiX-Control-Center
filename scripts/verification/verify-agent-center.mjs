@@ -27,7 +27,7 @@ try {
   await page.goto(h.origin);
   const center=page.locator('#agent-center'),open=page.locator('#agent-center-open');
   const click=name=>center.getByRole('button',{name}).click();
-  await page.getByText('Agent 中心 · 待处理 1',{exact:true}).waitFor();
+  await page.getByText('任务中心 · 待处理 1',{exact:true}).waitFor();
   await open.click();
   await h.request('/api/agent-sessions/turns',{projectId:beta.id,conversationId:agent.id,agentId:'runtime:codex',prompt:'跨项目测试'});
   await center.getByText('跨项目测试').waitFor();
@@ -51,7 +51,7 @@ try {
   assert.deepEqual((await h.request('/api/snapshot')).messages.find(m=>m.id===message.id),before);
   await page.reload();
   await page.locator('#agent-center-open[data-pending="0"]').waitFor();
-  assert.equal(await open.innerText(),'Agent 中心');
+  assert.equal(await open.innerText(),'任务中心');
   await open.click();
   await center.getByText(/已拒绝/).waitFor();
   await click('查看详情');
@@ -90,7 +90,7 @@ try {
   await center.getByText(/快照不可用/).waitFor();
   assert.doesNotMatch(await center.innerText(),/敏感错误|检查|Beta/);
   assert.deepEqual(errors,[]);
-  console.log('Agent 中心通过',h.origin);
+  console.log('任务中心通过',h.origin);
 } finally {
   await browser?.close();
   await h.close();

@@ -7,7 +7,7 @@ type Task = {project_id:string;conversation_id:string|null;employee_name:string|
 type Snapshot = {projects:Project[];conversations:Conversation[];tasks:Task[]};
 type Entry = Conversation & {kind:Thread['kind']|'workspace';project:string;agent:string;status:string};
 const statuses:Record<string,string> = {
-  idle:'等待消息',waiting_user:'等待回答',waiting_agents:'员工执行中',attention:'需检查',stopped:'已停止',
+  idle:'等待消息',waiting_user:'等待回答',waiting_agents:'角色执行中',attention:'需检查',stopped:'已停止',
   clarifying:'澄清中',ready:'待确认需求',plan_review:'待审计划',awaiting_acceptance:'待验收',empty:'尚未提交'
 };
 
@@ -23,7 +23,7 @@ async function history(project:Project,signal:AbortSignal) {
 
 function conversations(data:Snapshot):Entry[] {
   const projects=new Map(data.projects.map(p=>[p.id,p.name]));
-  // 快照按时间倒序，与 Agent 会话侧栏取同一轮任务。
+  // 快照按时间倒序，与 外部直聊侧栏取同一轮任务。
   const latest=new Map<string,Task>();
   for(const task of data.tasks)if(task.conversation_id&&!latest.has(task.conversation_id))latest.set(task.conversation_id,task);
   return data.conversations.flatMap(c=>{
@@ -31,7 +31,7 @@ function conversations(data:Snapshot):Entry[] {
     if(project===undefined)return [];
     const task=latest.get(c.id);
     const recent=task?.project_id===c.project_id?task:null;
-    return [{...c,kind:'workspace',project,agent:`Agent 会话 ${recent?.employee_name??recent?.runtime??''}`,status:recent?.status??'empty'}];
+    return [{...c,kind:'workspace',project,agent:`外部直聊 ${recent?.employee_name??recent?.runtime??''}`,status:recent?.status??'empty'}];
   });
 }
 
@@ -40,8 +40,8 @@ export function mountAgentNavigator(snapshot:()=>Snapshot, labels:Record<string,
   const dialog=document.createElement('dialog');
   dialog.id='agent-navigator';
   dialog.setAttribute('aria-labelledby','navigator-title');
-  dialog.innerHTML=`<header><strong id="navigator-title">Agent 与会话</strong><button type="button" class="text-action">关闭</button></header>
-    <div class="navigator-controls"><input autofocus type="text" role="combobox" aria-label="搜索项目、Agent 或会话" placeholder="搜索项目、Agent 或会话" aria-controls="navigator-list" aria-expanded="true" autocomplete="off">
+  dialog.innerHTML=`<header><strong id="navigator-title">项目与会话</strong><button type="button" class="text-action">关闭</button></header>
+    <div class="navigator-controls"><input autofocus type="text" role="combobox" aria-label="搜索项目、角色或会话" placeholder="搜索项目、角色或会话" aria-controls="navigator-list" aria-expanded="true" autocomplete="off">
     <select aria-label="会话状态"></select></div><p role="status"></p>
     <div id="navigator-list" role="listbox" aria-label="会话结果"></div>
     <small>↑ ↓ 选择 · Enter 打开 · Esc 关闭</small>`;

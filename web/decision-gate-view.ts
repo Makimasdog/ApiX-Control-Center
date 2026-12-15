@@ -184,7 +184,7 @@ export function decisionGatesView(view: DecisionGateList, optionsOrNow: ViewOpti
   const badge = view.attentionCount
     ? html`<span class="decision-gates-count" aria-label="${view.attentionCount} 条待处理">${view.attentionCount}</span>`
     : '';
-  const head = html`<div class="decision-gates-head"><h2>待你拍板</h2>` + badge + html`<p>Agent卡在权限、方案或失败重试时，会集中出现在这里；回答后对应任务会重新评估。</p></div>`
+  const head = html`<div class="decision-gates-head"><h2>待你拍板</h2>` + badge + html`<p>角色卡在权限、方案或失败重试时，会集中出现在这里；回答后对应任务会重新评估。</p></div>`
     + (options.notice ? html`<p class="decision-gates-notice" role="status">${options.notice}</p>` : '');
 
   if (options.error && !view.visible.length) {

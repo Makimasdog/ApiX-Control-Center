@@ -60,7 +60,7 @@ try {
   await dialog.getByText('选择项目后可进入会话。').waitFor();
   assert.equal(await dialog.getByRole('button',{name:'进入会话'}).count(),0);
   await click('重新扫描');
-  await dialog.getByText('已重新扫描本机 Agent').waitFor();
+  await dialog.getByText('已重新扫描本机 CLI').waitFor();
   await click('用量与额度');
   const range=dialog.getByRole('combobox');
   await range.selectOption('7');
@@ -107,7 +107,7 @@ try {
   await open.click();
   await click('接入管理');
   assert.equal(await dialog.locator('[data-bind], [data-start=custom], [data-configure=custom]').count(),0);
-  assert.doesNotMatch(await dialog.innerText(),/团队角色|绑定员工/);
+  assert.doesNotMatch(await dialog.innerText(),/团队角色|绑定员工|绑定角色/);
   await dialog.getByText('安装指引').click();
   await dialog.locator('[data-close]').click();
   await page.locator('#team-roles-open').click();

@@ -15,7 +15,7 @@ const operationLabels:Record<string,string>={
 export function interactionForm(item:RuntimeInteraction,send:(path:string,body:unknown)=>Promise<{delivery:string}>,refresh:()=>void,report:(error:unknown)=>void){
   const form=document.createElement('form');
   form.dataset.interaction=item.id;
-  const title=item.kind==='question'?'Agent提问':'操作审批';
+  const title=item.kind==='question'?'角色提问':'操作审批';
   const operation=item.request.operation??'';
   form.innerHTML=html`<h3>${item.employee?item.employee+' · ':''}${title}</h3><small>Run ${item.runId.slice(0,8)} · ${new Date(item.expiresAt).toLocaleString('zh-CN')} 前有效</small>`
     +(item.kind==='approval'
@@ -37,7 +37,7 @@ export function interactionForm(item:RuntimeInteraction,send:(path:string,body:u
     for(const button of buttons)button.disabled=true;
     try{
       const result=await send(`/api/runs/${encodeURIComponent(item.runId)}/interactions/${encodeURIComponent(item.id)}/answer`,{requestId,answer,expectedPermissionVersion:item.permissionVersion});
-      if(result.delivery!=='accepted'&&result.delivery!=='queued')report(new Error('答案已保存，Agent运行时接收情况需核对。'));
+      if(result.delivery!=='accepted'&&result.delivery!=='queued')report(new Error('答案已保存，角色运行时接收情况需核对。'));
     }catch(error){
       report(error);
       sending=false;

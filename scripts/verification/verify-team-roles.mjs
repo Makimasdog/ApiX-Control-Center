@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+import {startDeliveryFixture,verifyInitialProbe} from '../../test/delivery-fixture.mjs';
 
 const app=await startDeliveryFixture({startupMs:45000});
 let browser;
@@ -14,11 +14,7 @@ try{
   await app.authorize(page);
   const snapshot=()=>app.request('/api/snapshot');
   const initial=await snapshot();
-  // 首次 readiness 会自动探测夹具的本地模型，先与角色操作分开计数。
-  await app.request(`/api/readiness?projectId=${app.projectId}`);
-  for(let i=0;i<100&&!app.calls.length;i++)await new Promise(resolve=>setTimeout(resolve,50));
-  assert.deepEqual(app.calls,[{phase:'connection_test'}]);
-  app.calls.length=0;
+  await verifyInitialProbe(app);
   await page.goto(app.origin);
   const open=page.locator('#team-roles-open');
   const team=page.locator('#team-roles');
@@ -75,14 +71,14 @@ try{
   assert.deepEqual(app.calls,[]);
   await team.locator('[data-settings=scheduling]').click();
   await page.locator('#settings-tab-scheduling[aria-selected=true]').waitFor();
-  await page.getByText('员工能力档案',{exact:true}).click();
+  await page.getByText('角色能力档案',{exact:true}).click();
   const roles=await app.request('/api/team-roles');
   assert.equal(roles.length,2);
   for(const role of roles)await page.locator(`[data-employee] option[value="${role.id}"]`).waitFor({state:'attached'});
   await page.locator('#external-agents-open').click();
   const local=page.locator('#external-agents');
   await local.getByText('接入管理',{exact:true}).click();
-  assert.doesNotMatch(await local.innerText(),/代码审查|测试验证|创建角色|绑定员工/);
+  assert.doesNotMatch(await local.innerText(),/代码审查|测试验证|创建角色|绑定员工|绑定角色/);
   await local.locator('[data-start="runtime:codex"]').click();
   assert.equal(await page.locator('#session-agent').inputValue(),'runtime:codex');
   assert.equal((await snapshot()).tasks.length,0);

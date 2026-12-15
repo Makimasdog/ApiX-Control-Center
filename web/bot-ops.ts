@@ -1,14 +1,15 @@
 /**
- * bot-ops.ts - Bot 消息、等待回复与自动化面板
+ * bot-ops.ts - 智能体消息、等待回复与自动化面板
  *
  * 所属层级：Web 界面
  * 核心功能：
- *   1. 收件箱：当前 Bot 收到的 question / handoff / reply，可按消息回复一次
- *   2. 等待回复：当前 Bot 发出、尚未收到回复的消息链
+ *   1. 收件箱：当前智能体 收到的 question / handoff / reply，可按消息回复一次
+ *   2. 等待回复：当前智能体 发出、尚未收到回复的消息链
  *   3. 自动化：新建、暂停/恢复、删除，并查看最近运行记录
  * 交互约束：原生 dialog + 按钮/表单，键盘可达；状态用文字，不依赖颜色；动态片段全部经 html`` 转义。
  */
 import {html} from './html.js';
+import {systemMessage} from './display-terms.js';
 import {closeDialog,confirmAction,emptyState,errorState,installDialogMotion,retryButton,skeletonList,toast} from './ui.js';
 
 type MessageType = 'question' | 'handoff' | 'reply';
@@ -68,15 +69,15 @@ export function mountBotOps(
   dialog.className = 'assistant-dialog bot-ops-dialog';
   dialog.setAttribute('aria-labelledby', 'bot-ops-title');
   dialog.innerHTML = html`
-    <form method="dialog" class="bot-ops-head"><h2 id="bot-ops-title">Bot 消息与自动化</h2><button type="button" class="text-action" data-close>关闭</button></form>
+    <form method="dialog" class="bot-ops-head"><h2 id="bot-ops-title">智能体消息与自动化</h2><button type="button" class="text-action" data-close>关闭</button></form>
     <p id="bot-ops-bot" class="bot-ops-bot"></p>
     <nav id="bot-ops-tabs" class="bot-ops-tabs" aria-label="消息与自动化视图"></nav>
     <p id="bot-ops-status" class="bot-ops-status" role="status" aria-live="polite"></p>
     <section id="bot-ops-inbox-panel">
       <div id="bot-ops-inbox-list" class="bot-ops-list" aria-busy="false"></div>
       <form id="bot-ops-send" class="stacked-form">
-        <h3>发消息给其他 Bot</h3>
-        <label>收件 Bot<select name="toBotId" required></select></label>
+        <h3>发消息给其他智能体</h3>
+        <label>收件智能体<select name="toBotId" required></select></label>
         <label>类型<select name="type"><option value="question">提问</option><option value="handoff">工作交接</option></select></label>
         <label>内容<textarea name="body" maxlength="8000" rows="3" required placeholder="对方需要知道什么"></textarea></label>
         <label>关联工作项 ID（可选）<input name="itemId" maxlength="200" autocomplete="off"></label>
@@ -91,16 +92,16 @@ export function mountBotOps(
       <form id="bot-ops-automation-create" class="stacked-form">
         <h3>新建自动化</h3>
         <label>名称<input name="name" maxlength="120" required autocomplete="off"></label>
-        <label>唤醒时执行的提示词<textarea name="prompt" maxlength="7500" rows="4" required placeholder="到点后希望这个 Bot 做什么"></textarea></label>
+        <label>唤醒时执行的提示词<textarea name="prompt" maxlength="7500" rows="4" required placeholder="到点后希望这个智能体做什么"></textarea></label>
         <label>触发方式<select name="kind">
           <option value="cron">Cron 计划</option><option value="heartbeat">固定间隔</option>
-          <option value="file">Bot 主目录文件变化</option><option value="git.push">Git 推送事件</option>
+          <option value="file">智能体主目录文件变化</option><option value="git.push">Git 推送事件</option>
           <option value="mail.received">邮件到达事件</option><option value="once">一次性时间点</option>
         </select></label>
         <label data-field="expression">Cron 表达式<input name="expression" value="0 8 * * *" maxlength="120"></label>
         <label data-field="timeZone">IANA 时区<input name="timeZone" maxlength="80"></label>
         <label data-field="intervalSeconds">检查间隔（秒，60–86400）<input name="intervalSeconds" type="number" min="2" max="86400" value="300"></label>
-        <label data-field="path">Bot 主目录内相对路径<input name="path" maxlength="1000"></label>
+        <label data-field="path">智能体主目录内相对路径<input name="path" maxlength="1000"></label>
         <label data-field="source">事件来源<input name="source" maxlength="120"></label>
         <label data-field="runAt">一次性时间<input name="runAt" type="datetime-local"></label>
         <button type="submit" class="outline-button">创建自动化</button>
@@ -133,8 +134,8 @@ export function mountBotOps(
     const select = $('#bot-ops-send').querySelector<HTMLSelectElement>('select[name=toBotId]')!;
     const options = bots().filter(bot => bot.id !== botId);
     select.innerHTML = options.length
-      ? options.map(bot => html`<option value="${bot.id}">${bot.name}</option>`).join('')
-      : html`<option value="">没有其他可用 Bot</option>`;
+      ? options.map(bot => html`<option value="${bot.id}">${botName(bot.id)}</option>`).join('')
+      : html`<option value="">没有其他可用智能体</option>`;
     select.disabled = !options.length;
   }
 
@@ -189,7 +190,7 @@ export function mountBotOps(
       ? ''
       : html`<button type="button" class="outline-button" data-action="toggle" data-id="${automation.id}" data-status="${automation.status === 'active' ? 'paused' : 'active'}">${automation.status === 'active' ? '暂停' : '恢复'}</button>`;
     const remove = html`<button type="button" class="text-action" data-action="remove" data-id="${automation.id}">删除</button>`;
-    const failure = automation.last_error ? html`<p class="bot-ops-error" role="alert">${automation.last_error}</p>` : '';
+    const failure = automation.last_error ? html`<p class="bot-ops-error" role="alert">${systemMessage(automation.last_error)}</p>` : '';
     // 嵌套片段必须用字符串拼接，不能作为插值交给 html``，否则会被转义成文本。
     return html`<article class="bot-ops-automation apix-list-enter" data-automation="${automation.id}">
       <header><h3>${automation.name}</h3><span class="bot-ops-badge">${automationStatusLabels[automation.status] ?? automation.status}</span></header>
@@ -218,14 +219,14 @@ export function mountBotOps(
     if (!botId) {
       $('#bot-ops-bot').textContent = '';
       for (const list of [$('#bot-ops-inbox-list'), $('#bot-ops-waiting-list'), $('#bot-ops-automation-list')]) {
-        list.innerHTML = emptyState('先选择一个 Bot','打开 Bot 面板选择或新建 Bot 后再查看消息与自动化。');
+        list.innerHTML = emptyState('先选择一个智能体','打开智能体面板选择或新建智能体后再查看消息与自动化。');
       }
       return;
     }
-    $('#bot-ops-bot').textContent = `当前 Bot：${botName(botId)}`;
-    fillList($('#bot-ops-inbox-list'), inbox.map(incomeCard).join(''), '收件箱是空的', '其他 Bot 发来提问或交接后会出现在这里。');
+    $('#bot-ops-bot').textContent = `当前智能体：${botName(botId)}`;
+    fillList($('#bot-ops-inbox-list'), inbox.map(incomeCard).join(''), '收件箱是空的', '其他智能体发来提问或交接后会出现在这里。');
     fillList($('#bot-ops-waiting-list'), waiting.map(outgoingCard).join(''), '没有等待回复的消息', '你发出的提问或交接收到回复后会自动离开这里。');
-    fillList($('#bot-ops-automation-list'), automations.map(automationCard).join(''), '这个 Bot 还没有自动化', '用下方表单创建第一条；创建后会按触发方式运行。');
+    fillList($('#bot-ops-automation-list'), automations.map(automationCard).join(''), '这个智能体还没有自动化', '用下方表单创建第一条；创建后会按触发方式运行。');
   }
 
   async function load(message = '') {
@@ -296,7 +297,7 @@ export function mountBotOps(
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);
     const toBotId = String(data.get('toBotId') ?? '');
-    if (!toBotId) { status('没有可选的收件 Bot'); return; }
+    if (!toBotId) { status('没有可选的收件智能体'); return; }
     const submit = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     submit.disabled = true;
     form.setAttribute('aria-busy', 'true');
