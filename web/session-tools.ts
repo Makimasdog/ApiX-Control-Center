@@ -5,16 +5,38 @@ type Task = {id:string; project_id:string; conversation_id:string|null; employee
 type Snapshot = {
   conversations:{id:string; project_id:string; title:string}[];
   tasks:Task[];
-  agentConnections:{id:string; name:string; available:boolean; backend:string}[];
+  agentConnections:{id:string; name:string; available:boolean; backend:string; requiresFullAccess?:boolean}[];
+  sessionPolicies:{project_id:string; subject:string; mode:string}[];
   taskImports:{task_id:string}[];
 };
 type Turn = {projectId:string; conversationId:string|null; agentId:string; prompt:string};
+type Created = {conversationId:string; status:string};
+
+export function sessionAccess(data:Snapshot,projectId:string,agentId:string){
+  const agent = data.agentConnections.find(a=>a.id===agentId);
+  if(!agent?.available) return {enabled:false,label:agentId?'Agent 不可用':'请选择 Agent'};
+  const modes = data.sessionPolicies?.filter(p=>p.project_id===projectId && (p.subject==='apix' || p.subject===agentId)).map(p=>p.mode);
+  if(!modes) return {enabled:false,label:'等待权限信息'};
+  if(modes.includes('read_only')) return {enabled:false,label:'只读，无法提交'};
+  if(modes.includes('ask_approval')) return agent.requiresFullAccess
+    ? {enabled:false,label:'Amp 不支持逐次确认，请切换 Agent'}
+    : {enabled:true,label:'提交后需审批启动'};
+  return {enabled:true,label:'提交后自动批准并排队'};
+}
+
+export function turnMessage({status}:Created){
+  if(status==='awaiting_approval') return '已提交，等待启动审批';
+  if(status==='queued') return '已自动批准并入队';
+  if(status==='running') return '已开始运行';
+  return '已提交';
+}
+
 type Tools = {
   state:()=>{data:Snapshot; project?:Project; conversationId:string|null};
   rows:(tasks:Task[])=>string;
   refresh:()=>Promise<boolean>;
   confirm:(title:string,message:string)=>Promise<boolean>;
-  submit:(turn:Turn)=>Promise<{conversationId:string}>;
+  submit:(turn:Turn)=>Promise<Created>;
   select:(id:string)=>void;
   toast:(message:string)=>void;
 };
@@ -48,7 +70,9 @@ export function mountSessionTools(tools:Tools){
 
 async function send(tools:Tools,project:Project,turn:Turn,target:string){
   const agent = tools.state().data.agentConnections.find(item=>item.id===turn.agentId);
-  const message = `${project.name} · ${project.path}\n${target} · ${agent?.name} (${turn.agentId})\n确认后提交，仍需审批启动。\n\n${turn.prompt}`;
+  const access = sessionAccess(tools.state().data,project.id,turn.agentId);
+  if(!access.enabled) return tools.toast(access.label);
+  const message = `${project.name} · ${project.path}\n${target} · ${agent?.name} (${turn.agentId})\n${access.label}。\n\n${turn.prompt}`;
   if(!await tools.confirm('确认提交任务',message)) return;
   if(tools.state().project?.id!==project.id) return tools.toast('项目已切换，请重新选择');
   try {
@@ -106,7 +130,8 @@ function mountPanes(body:HTMLElement,project:Project,tools:Tools){
       const tasks = current ? data.tasks.filter(t=>t.project_id===project.id && t.conversation_id===id) : [];
       const latest = tasks[0];
       const agent = data.agentConnections.find(a=>a.id===latest?.employee_id);
-      const enabled = agent?.available && (agent.backend!=='acp' || data.taskImports.some(t=>t.task_id===latest?.id));
+      const access = sessionAccess(data,project.id,agent?.id ?? '');
+      const enabled = access.enabled && agent?.available && (agent.backend!=='acp' || data.taskImports.some(t=>t.task_id===latest?.id));
       const content = tasks.length ? tools.rows(tasks.reverse()) : '<p>请选择已有会话。可在单栏或模板中创建新会话。</p>';
       if(previous!==content){
         const follow = !previous || history.scrollHeight-history.clientHeight-history.scrollTop<40;
@@ -114,7 +139,7 @@ function mountPanes(body:HTMLElement,project:Project,tools:Tools){
         history.innerHTML = previous = content;
         history.scrollTop = follow ? history.scrollHeight : top;
       }
-      pane.querySelector('footer span')!.textContent = enabled ? `${agent.name} · 需审批` : '当前无法提交';
+      pane.querySelector('footer span')!.textContent = agent && (enabled || !access.enabled) ? `${agent.name} · ${access.label}` : '当前无法提交';
       submit.disabled = input.disabled = !enabled || busy;
       select.disabled = busy;
       submit.onclick = async ()=>{
@@ -127,7 +152,7 @@ function mountPanes(body:HTMLElement,project:Project,tools:Tools){
         if(result){
           drafts.delete(id);
           input.value = '';
-          tools.toast(`${side}已提交，等待启动审批`);
+          tools.toast(`${side}${turnMessage(result)}`);
         }
         busy = false;
         render();
@@ -153,6 +178,7 @@ function mountTemplates(body:HTMLElement,project:Project,tools:Tools){
   }
   body.innerHTML = `<label>项目模板<select></select></label><label>模板名称<input maxlength="80" required></label>
     <label>启动 Agent<select></select></label><label>任务内容<textarea rows="7" maxlength="20000" required></textarea></label>
+    <span role="status"></span>
     <small>仅保存在此浏览器，请勿保存密钥。启动使用当前内容，不会覆盖模板。</small>
     <footer><button class="text-action">删除模板</button><button class="outline-button">保存模板</button><button class="primary-button">启动新会话</button></footer>`;
   const list = body.querySelector('select')!;
@@ -170,7 +196,10 @@ function mountTemplates(body:HTMLElement,project:Project,tools:Tools){
       agents.value = selected;
     }
     remove!.disabled = busy || !list.value;
-    save!.disabled = launch!.disabled = busy || !agents.value;
+    const access = sessionAccess(tools.state().data,project.id,agents.value);
+    body.querySelector('[role=status]')!.textContent = access.label;
+    save!.disabled = busy || !agents.value;
+    launch!.disabled = busy || !access.enabled;
   }
   function load(){
     const item = templates[Number(list.value)];
@@ -216,7 +245,7 @@ function mountTemplates(body:HTMLElement,project:Project,tools:Tools){
     if(result && body.isConnected && body.closest('dialog')?.open && tools.state().project?.id===project.id){
       body.closest('dialog')!.close();
       tools.select(result.conversationId);
-      tools.toast('已提交，等待启动审批');
+      tools.toast(turnMessage(result));
     }
   };
   render();

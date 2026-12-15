@@ -88,6 +88,7 @@ try {
   await click('关闭');
   await page.locator('#activity-close').click();
   assert.equal(calls.length,4);
+  snapshot.sessionPolicies=[{project_id:'demo',subject:'runtime:omp',mode:'ask_approval'}];
   snapshot.projects=[{id:'demo',name:'Demo',path:'/demo'}];
   snapshot.agentConnections[1].available=false;
   snapshot.agentConnections.push({id:'runtime:acp',runtime:'acp',name:'ACP',available:true,backend:'acp',enabled:1});
@@ -99,6 +100,7 @@ try {
   assert.equal(await dialog.locator('[data-start="runtime:amp"],[data-start="runtime:acp"]').count(),0);
   await dialog.locator('[data-start="runtime:omp"]').click();
   assert.equal(await page.locator('#session-agent').inputValue(),'runtime:omp');
+  assert.match(await page.locator('#session-agent-status').innerText(),/需审批启动/);
   await page.locator('#chat-input').fill('未发送草稿');
   await open.click();
   await click('接入管理');

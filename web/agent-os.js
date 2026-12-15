@@ -1,5 +1,5 @@
 import {mountProjectOrganizer, pinnedFirst} from './dist/web/project-organizer.js';
-import {mountSessionTools} from './dist/web/session-tools.js';
+import {mountSessionTools, sessionAccess, turnMessage} from './dist/web/session-tools.js';
 import {mountExternalAgents} from './dist/web/external-agents.js';
 import {mountActivity} from './dist/web/activity-insights.js';
 import {mountAgentCenter} from './dist/web/agent-center.js';
@@ -12,7 +12,7 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 const icon = (name) => html`<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
 const time = (value) => value ? new Date(value).toLocaleString("zh-CN") : "—";
 const names = { pi: "Pi", codex: "Codex CLI", omp: "Oh My Pi", amp: "Amp", antigravity: "Antigravity" };
-const labels = { planned: "已生成计划", queued: "等待前置任务", blocked: "已阻塞", awaiting_approval: "等待启动审批", running: "运行中", stopping: "停止请求中", completed: "已完成", cancelled: "已停止", failed: "失败", unknown: "状态未知", rejected: "已拒绝", accepted: "已验收", needs_revision: "未通过验收" };
+const labels = { planned: "已生成计划", queued: "排队中", blocked: "已阻塞", awaiting_approval: "等待启动审批", running: "运行中", stopping: "停止请求中", completed: "已完成", cancelled: "已停止", failed: "失败", unknown: "状态未知", rejected: "已拒绝", accepted: "已验收", needs_revision: "未通过验收" };
 
 let data = { plans: [], projects: [], conversations: [], profiles: [], memories: [], directorThreads: [], directorMessages: [], directorProposals: [], tasks: [], taskImports: [], runs: [], approvals: [], events: [], artifacts: [], runtimes: [], employees: [], agentConnections: [], dependencies: [], workspaces: [], departments: [], repositories: [], packs: [], meetings: [], meetingItems: [], sharedArtifacts: [], integrations: [], mailboxes: [], messages: [], messageEvents: [], messageAttempts: [], messageArtifacts: [], locks: [] };
 let selectedProjectId = localStorage.getItem("apix.selectedProject") ?? null;
@@ -60,7 +60,7 @@ async function withFormBusy(form, action) {
   if (form.getAttribute("aria-busy") === "true") return;
   setFormBusy(form, true);
   try { return await action(); }
-  finally { setFormBusy(form, false); }
+  finally { setFormBusy(form, false); if(form.id==='chat-form') renderConversations(); }
 }
 function onBusySubmit(selector, action) {
   $(selector).addEventListener("submit", event => {
@@ -297,14 +297,26 @@ function renderConversations() {
   const bound = data.agentConnections.find(agent=>agent.id === recent?.employee_id);
   const candidates = recent ? (bound ? [bound] : []) : data.agentConnections.filter(canStartSession);
   const options = recent && !bound ? html`<option value="">${recent.employee_name ?? recent.runtime}</option>` : (!recent ? html`<option value="">${candidates.length ? "选择 Agent" : "暂无可用的本机 Agent"}</option>` : "") + candidates.map(agent=>html`<option value="${agent.id}">${agent.name}</option>`).join("");
-  if (select.innerHTML !== options) {
-    const previous = select.value;
+  const sameProject = select.dataset.project === selectedProjectId;
+  if (!sameProject || select.innerHTML !== options) {
+    const previous = sameProject ? select.value : '';
+    select.dataset.project = selectedProjectId ?? '';
     select.innerHTML = options;
     if (!recent && candidates.some(agent=>agent.id === previous)) select.value = previous;
   }
   select.disabled = !!recent || !selectedProjectId || !candidates.length;
   const imported = recent && data.taskImports.some(entry=>entry.task_id === recent.id);
-  $("#session-agent-status").textContent = !selectedProjectId ? "请先选择项目" : recent && (!bound?.available || (bound.backend === "acp" && !imported)) ? "此连接当前无法直接提交新一轮" : imported ? "已导入 ACP 会话" : "";
+  const access = sessionAccess(data,selectedProjectId,select.value);
+  const unavailable = recent && (!bound?.available || (bound.backend === "acp" && !imported));
+  const status = $("#session-agent-status");
+  status.textContent = !selectedProjectId ? "请先选择项目" : unavailable ? "此连接当前无法直接提交新一轮" : access.label;
+  if (imported) {
+    const badge = document.createElement('span');
+    badge.textContent = '已导入 ACP 会话';
+    status.prepend(badge, ' · ');
+  }
+  const submit = $("#chat-form .send-button");
+  submit.disabled = !selectedProjectId || !!unavailable || !access.enabled || $("#chat-form").getAttribute('aria-busy')==='true';
 }
 function renderMemory() {
   const current = project();
@@ -341,7 +353,7 @@ function renderSessionRows(tasks) {
   return tasks.map((item) => {
     const run = runFor(item.id);
     const approval = data.approvals.find((entry) => entry.task_id === item.id && entry.status === "pending");
-    const response = item.result || (item.status === "awaiting_approval" ? "等待你审批启动。" : item.status === "running" ? "Agent 正在运行，结果将由本地服务记录。" : "暂无交付内容。");
+    const response = item.result || (item.status === "awaiting_approval" ? "等待你审批启动。" : item.status === "queued" ? (item.queue_reason || "已入队，等待调度。") : item.status === "running" ? "Agent 正在运行，结果将由本地服务记录。" : "暂无交付内容。");
     return html`<article class="chat-row user"><div class="message-body"><div class="message-head"><strong>任务指令</strong><span>${time(item.created_at)}</span></div><div class="message-bubble">${item.prompt}</div></div><span class="message-avatar user-avatar">你</span></article><article class="chat-row assistant"><span class="message-avatar">` + icon("spark") + html`</span><div class="message-body"><div class="message-head"><strong>${item.employee_name ?? names[item.runtime] ?? item.runtime}</strong><span>${labels[item.status] ?? item.status}</span></div><div class="message-bubble">${response}</div><div class="message-footer"><button class="text-action" data-view-task="${item.id}">查看事件</button>`
       + (approval ? html`<button class="text-action" data-approve="${approval.id}">批准启动</button><button class="text-action" data-reject="${approval.id}">拒绝</button>` : "")
       + (run?.status === "running" ? html`<button class="text-action" data-stop="${run.id}">停止运行</button>` : "")
@@ -477,7 +489,8 @@ onBusySubmit("#chat-form", async () => {
   const input = $("#chat-input"), draft = input.value, prompt = draft.trim();
   const draftKey = conversationId ?? `new:${projectId}`;
   const agentId = $("#session-agent").value;
-  if (!agentId) { toast("请选择可用的 Agent"); return; }
+  const access = sessionAccess(data,projectId,agentId);
+  if (!access.enabled) return toast(access.label);
   if (!prompt) return;
   try {
     const created = await api("/api/agent-sessions/turns", {projectId, conversationId, agentId, prompt});
@@ -490,7 +503,7 @@ onBusySubmit("#chat-form", async () => {
       localStorage.setItem("apix.selectedConversation", selectedConversationId);
       await refresh();
     }
-    toast("本轮已提交，等待启动审批");
+    toast('本轮'+turnMessage(created));
   } catch (error) { toast(error.message); }
 });
 $("#director-form").addEventListener("submit", (event) => {
@@ -597,11 +610,13 @@ $("#task-details-close").addEventListener("click", () => $("#task-details-dialog
 $("#dialog-cancel").addEventListener("click", () => $("#editor-dialog").close());
 $("#brand-home").addEventListener("click", () => go("assistant"));
 $("#top-model-button").addEventListener("click", () => { go("settings"); document.dispatchEvent(new Event("apix:manager-settings")); });
+$("#session-agent").addEventListener("change", renderConversations);
 $("#workspace-project").addEventListener("change", event=>void selectProject(event.currentTarget.value));
 $("#new-conversation").addEventListener("click", () => {
   if ($("#chat-form").getAttribute("aria-busy") === "true") return;
   selectConversation(null);
   $("#session-agent").value = "";
+  renderConversations();
   $("#chat-input").focus();
 });
 $("#open-about").addEventListener("click", () => toast("ApiX Agent OS · 本地任务与运行数据保存在 SQLite"));
@@ -767,6 +782,7 @@ mountExternalAgents({
     go("workspace");
     $("#new-conversation").click();
     $("#session-agent").value = id;
+    renderConversations();
   },
   configure(id) {
     go("employee");

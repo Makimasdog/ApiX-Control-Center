@@ -12,6 +12,7 @@ try {
   await git(h.project,['init','-b','main']);
   await git(h.project,['-c','user.name=test','-c','user.email=test@example.org','commit','--allow-empty','-m','base']);
   const beta = await h.request('/api/projects',{name:'Beta',path:join(h.project,'src')});
+  await h.request('/api/permissions',{projectId:h.projectId,subject:'runtime:codex',mode:'ask_approval',version:0});
   const turn = await h.request('/api/agent-sessions/turns',{projectId:h.projectId,conversationId:null,agentId:'runtime:codex',prompt:'Alpha 待审批'});
   browser = await chromium.launch({headless:true});
   const page = await browser.newPage();

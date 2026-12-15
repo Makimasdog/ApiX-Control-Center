@@ -33,6 +33,80 @@ test('通过任务 API 使用内置 ACP 运行时并读取各自的实际回传�
   } finally {await app.close();}
 });
 
+test('Agent sessions run full_access Amp hello and follow-ups without approval gates',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'apix-amp-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const entry=join(dir,'amp.mjs');
+  writeFileSync(entry,"import assert from 'node:assert/strict';assert.deepEqual(process.argv.slice(2),['--execute']);process.stdin.pipe(process.stdout);");
+  const app=await startDeliveryFixture({startupMs:30000,runtimeEntries:{APIX_AMP_ENTRY:entry}});
+  t.after(()=>app.close());
+  const {request,projectId}=app,agentId='runtime:amp',endpoint='/api/agent-sessions/turns';
+  await request('/api/permissions',{projectId,subject:agentId,mode:'full_access',version:0});
+  let conversationId;
+  for(const prompt of ['hello','continue']){
+    const turn=await request(endpoint,{projectId,agentId,conversationId,prompt});
+    assert.equal(turn.status,'queued');
+    if(conversationId)assert.equal(turn.conversationId,conversationId);
+    conversationId=turn.conversationId;
+    const gates=await request(`/api/projects/${projectId}/decision-gates`);
+    assert(!gates.visible.some(g=>g.taskId===turn.taskId));
+    let details;
+    for(let i=0;i<150;i++){
+      details=await request(`/api/tasks/${turn.taskId}/details`);
+      if(!['queued','running'].includes(details.task.status))break;
+      await wait(100);
+    }
+    assert.equal(details.task.status,'completed');
+    assert.equal(details.runs.length,1);
+    assert(details.task.result.includes(prompt));
+    assert(details.task.result.includes('hello'));
+  }
+});
+
+test('Agent session permissions preserve pending turns and invalidate queued policy grants',async t=>{
+  const app=await startDeliveryFixture({startupMs:30000,runtimeEntries:{APIX_AMP_ENTRY:resolve('test/fake-codex-unused.mjs')}});
+  t.after(()=>app.close());
+  const {request,projectId}=app,agentId='runtime:codex';
+  const policy=(subject,mode,version)=>request('/api/permissions',{projectId,subject,mode,version});
+  const submit=(prompt,agent=agentId,status=200)=>request('/api/agent-sessions/turns',{projectId,agentId:agent,prompt,autoRun:true},status);
+  const details=turn=>request(`/api/tasks/${turn.taskId}/details`);
+  await policy('apix','ask_approval',1);
+  assert.match((await submit('hello','runtime:amp',400)).error,/Amp.*不支持逐次确认/);
+  const pending=await submit('manual');
+  assert.equal(pending.status,'awaiting_approval');
+  await policy('apix','full_access',2);
+  await app.restart(()=>{
+    const db=new DatabaseSync(join(app.dir,'data','apix.sqlite'));
+    try{db.exec('DELETE FROM schema_migrations WHERE version=17');}finally{db.close();}
+  });
+  const execution=`/api/projects/${projectId}/execution`;
+  await request(execution,{paused:true,version:0});
+  const queued=await submit('queued');
+  assert.equal(queued.status,'queued');
+  const paused=await details(queued);
+  assert.equal(paused.task.status,'queued');
+  assert.match(paused.task.queue_reason,/暂停/);
+  assert.equal(paused.approvals[0].status,'approved');
+  assert.equal(paused.runs.length,0);
+  await policy(agentId,'ask_approval',0);
+  await request(execution,{paused:false,version:1});
+  for(let i=0;i<100 && (await details(queued)).task.status==='queued';i++)await wait(100);
+  const invalid=await details(queued);
+  assert.equal(invalid.task.status,'failed');
+  assert.match(invalid.task.result,/授权.*失效/);
+  assert.equal(invalid.runs.length,0);
+  const original=await details(pending);
+  assert.equal(original.task.status,'awaiting_approval');
+  assert.equal(original.approvals[0].status,'pending');
+  assert.equal(original.runs.length,0);
+  assert((await request(`/api/projects/${projectId}/decision-gates`)).visible.some(g=>g.taskId===pending.taskId));
+  await policy(agentId,'read_only',1);
+  assert.match((await submit('agent denied',agentId,400)).error,/只读/);
+  await policy('apix','read_only',3);
+  assert.match((await submit('project denied','runtime:claude',400)).error,/只读/);
+  assert.equal((await request('/api/snapshot')).tasks.length,2);
+});
+
 function fixture(t,find=()=>process.execPath){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());

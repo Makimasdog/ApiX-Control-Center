@@ -17,4 +17,4 @@
 
 「启动新会话」使用当前表单内容，可临时修改任务或 Agent。确认启动不会改写保存的模板。原 Agent 不可用时需重新选择。
 
-两种提交均调用 `POST /api/agent-sessions/turns`，新会话的 `conversationId` 为 `null`。确认提交后仍须审批启动，权限由原服务端策略决定。模板不保存授权或审批信息。
+两种提交均调用 `POST /api/agent-sessions/turns`，新会话的 `conversationId` 为 `null`。提交前确认用于核对目标和任务内容。项目和 Agent 都有完全访问权限时，确认提交后自动排队。逐次确认需要另行批准，任一方只读时不能启动。内置 Amp 仅支持完全访问。模板不保存授权或审批信息。

@@ -12,6 +12,7 @@ try {
   const path=join(h.dir,'beta');
   await mkdir(path);
   const beta=await h.request('/api/projects',{name:'Beta',path});
+  await h.request('/api/permissions',{projectId:beta.id,subject:'runtime:codex',mode:'ask_approval',version:0});
   const agent=await h.request('/api/conversations',{projectId:beta.id,title:'Beta 会话'});
   const employee=await h.request('/api/employees',{name:'Alice',runtime:'pi',role:'Developer'});
   const message=await h.request('/api/messages',{projectId:h.projectId,from:'apix-director',to:employee.id,type:'request',idempotencyKey:'center',payload:{instruction:'检查 <img src=x>'}});

@@ -12,6 +12,7 @@ try {
   const path=join(h.dir,'beta');
   await mkdir(path);
   const beta=await h.request('/api/projects',{name:'Beta',path});
+  await h.request('/api/permissions',{projectId:beta.id,subject:'runtime:codex',mode:'ask_approval',version:0});
   const assistant=await h.request('/api/assistant/sessions',{projectId:beta.id});
   const goal=await h.request('/api/coordination/sessions',{projectId:h.projectId,goal:'核对本地模块'});
   const agent=await h.request('/api/conversations',{projectId:beta.id,title:'排查 <img src=x>'});

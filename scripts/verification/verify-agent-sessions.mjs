@@ -8,6 +8,7 @@ const {chromium} = await import(isAbsolute(moduleName) ? pathToFileURL(moduleNam
 const fixture = await startDeliveryFixture({legacy:false,startupMs:30000});
 let browser;
 try {
+  await fixture.request('/api/permissions',{projectId:fixture.projectId,subject:'runtime:codex',mode:'ask_approval',version:0});
   browser = await chromium.launch({headless:true});
   const page = await browser.newPage({viewport:{width:1440,height:960}});
   const errors = [];
@@ -19,7 +20,11 @@ try {
   const openWorkspace = () => page.getByRole('button',{name:'Agent 会话',exact:true}).click();
   await openWorkspace();
   const agent = workspace.getByLabel('会话 Agent');
+  const hint = workspace.locator('#session-agent-status');
+  await agent.selectOption('runtime:claude');
+  assert.match(await hint.innerText(),/自动批准/);
   await agent.selectOption('runtime:codex');
+  assert.match(await hint.innerText(),/需审批启动/);
   await workspace.getByLabel('任务内容').fill('第一条会话任务');
   await workspace.getByRole('button',{name:'提交本轮'}).click();
   const first = workspace.getByRole('button',{name:/第一条会话任务.*等待启动审批/});
@@ -62,6 +67,23 @@ try {
   const state = await fixture.request('/api/snapshot');
   assert.equal(state.employees.length,0);
   assert.equal(state.conversations.length,2);
+  const other=await fixture.request('/api/projects',{name:'Beta',path:fixture.project+'/src'});
+  await fixture.request(`/api/projects/${other.id}/execution`,{version:0,paused:true});
+  await fixture.request('/api/permissions',{projectId:other.id,subject:'runtime:claude',mode:'read_only',version:0});
+  await page.setViewportSize({width:1440,height:960});
+  await page.locator('#workspace-project').selectOption(other.id);
+  assert.equal(await agent.inputValue(),'');
+  await agent.selectOption('runtime:claude');
+  assert.match(await hint.innerText(),/只读/);
+  assert(await workspace.getByRole('button',{name:'提交本轮'}).isDisabled());
+  await agent.selectOption('runtime:codex');
+  assert.match(await hint.innerText(),/自动批准/);
+  await workspace.getByLabel('任务内容').fill('暂停期间自动入队');
+  await workspace.getByRole('button',{name:'提交本轮'}).click();
+  await workspace.locator('#chat-list').getByText('排队中').waitFor();
+  assert.match(await workspace.locator('#chat-list').innerText(),/暂停/);
+  assert.equal(await workspace.getByRole('button',{name:'批准启动'}).count(),0);
+  assert.deepEqual(errors,[]);
   console.log('通过 Agent 会话浏览器回归，覆盖创建、审批、切换、事件、运行筛选与刷新恢复。');
 } finally {
   await browser?.close();

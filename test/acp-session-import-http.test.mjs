@@ -45,7 +45,8 @@ test('ACP session resume runs through the non-legacy project entry and loads his
     // 伪造会话 ID 一律拒绝，客户端不能任意注入。
     await h.request(`/api/projects/${h.projectId}/acp-session-tasks`, {employeeId: employee, prompt: '伪造', sessionId: 'forged-session-id'}, 409);
 
-    const created = await h.request(`/api/projects/${h.projectId}/acp-session-tasks`, {employeeId: employee, prompt: '继续历史会话', sessionId});
+    const created = await h.request(`/api/projects/${h.projectId}/acp-session-tasks`, {employeeId: employee, prompt: '继续历史会话', sessionId, acpContinuation:true, autoRun:true});
+    assert.equal(created.status,'awaiting_approval');
     assert.equal(created.sessionId, sessionId);
     assert(created.taskId && created.approvalId && created.conversationId);
     const details = await h.request(`/api/tasks/${created.taskId}/details`);
@@ -64,11 +65,28 @@ test('ACP session resume runs through the non-legacy project entry and loads his
     assert.equal(info.backend, 'acp');
     assert.equal(info.stopEvidence, 'quiescent');
 
-    const next = await h.request('/api/agent-sessions/turns', {projectId:h.projectId, conversationId:created.conversationId, agentId:employee, prompt:'在已导入的会话中继续'});
+    const turn = prompt => h.request('/api/agent-sessions/turns', {projectId:h.projectId, conversationId:created.conversationId, agentId:employee, prompt, autoRun:true});
+    const auto = await turn('自动继续已导入的会话');
+    assert.equal(auto.status,'queued');
+    assert.equal(auto.conversationId,created.conversationId);
+    const continued = await until(async()=>{
+      const d=await h.request(`/api/tasks/${auto.taskId}/details`);
+      return d.task.status==='completed' && d;
+    });
+    assert.equal(continued.acpSessionImport.sessionId,sessionId);
+    assert(continued.task.result.includes(sessionId));
+    await h.request('/api/permissions',{projectId:h.projectId,subject:employee,mode:'ask_approval',version:1});
+    const next = await turn('在已导入的会话中继续');
+    assert.equal(next.status,'awaiting_approval');
     assert.equal(next.conversationId,created.conversationId);
     const nextTask = await h.request(`/api/tasks/${next.taskId}/details`);
     assert.equal(nextTask.acpSessionImport.sessionId,sessionId);
     await h.request(`/api/approvals/${next.approvalId}`, {approved:false});
+    await h.request('/api/permissions',{projectId:h.projectId,subject:employee,mode:'full_access',version:2});
+    const rejected=await h.request(`/api/projects/${h.projectId}/acp-session-tasks`,{employeeId:employee,sessionId,prompt:'拒绝首次导入'});
+    await h.request(`/api/approvals/${rejected.approvalId}`,{approved:false});
+    const blocked=await h.request('/api/agent-sessions/turns',{projectId:h.projectId,conversationId:rejected.conversationId,agentId:employee,prompt:'禁止绕过导入审批'},400);
+    assert.match(blocked.error,/重新导入/);
   } finally {
     await h.close();
   }

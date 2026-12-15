@@ -8,6 +8,7 @@ const {chromium} = await import(isAbsolute(moduleName) ? pathToFileURL(moduleNam
 const fixture = await startDeliveryFixture({startupMs:30000});
 let browser;
 try {
+  await fixture.request('/api/permissions',{projectId:fixture.projectId,subject:'apix',mode:'ask_approval',version:1});
   browser = await chromium.launch({headless:true});
   const page = await browser.newPage({viewport:{width:1440,height:960}});
   page.setDefaultTimeout(10000);

@@ -866,8 +866,10 @@ export function snapshot(ifNoneMatch) {
     runtimes: runtimes(),
     employees: rows("SELECT * FROM employees WHERE deleted_at IS NULL AND id NOT LIKE 'runtime:%' ORDER BY created_at DESC"),
     agentConnections: rows("SELECT id,name,runtime,enabled FROM employees WHERE deleted_at IS NULL ORDER BY (id NOT LIKE 'runtime:%'),name").map(agent=>({
-      ...agent, backend:runtimeSettings(agent.id).backend, available:!!agent.enabled && runBackendAvailable(agent.runtime,agent.id)
+      ...agent, requiresFullAccess:agent.runtime==='amp' && runtimeSettings(agent.id).backend!=='acp' && commandFor(agent.runtime)?.protocol==='amp',
+      backend:runtimeSettings(agent.id).backend, available:!!agent.enabled && runBackendAvailable(agent.runtime,agent.id)
     })),
+    sessionPolicies: rows('SELECT project_id,subject,mode FROM apix_policies'),
     projects: rows("SELECT * FROM projects ORDER BY created_at DESC"),
     conversations: rows("SELECT c.*,(SELECT COUNT(*) FROM tasks t WHERE t.conversation_id=c.id) AS task_count FROM conversations c ORDER BY c.updated_at DESC"),
     profiles: rows("SELECT * FROM project_profiles").map(safeProfile),
@@ -1036,14 +1038,16 @@ export function createAgentSessionTurn({projectId, conversationId, agentId, prom
   const id = previous?.employee_id ?? agentId;
   const agent = typeof id === 'string' && row('SELECT id,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL', id);
   if (!agent || !runBackendAvailable(agent.runtime, agent.id)) throw new Error('请选择可用的 Agent');
-  if (permissions.decision(projectId, agent.id) === 'deny') throw new Error('项目或 Agent 处于只读权限，无法提交运行');
+  const decision = permissions.decision(projectId, agent.id);
+  if (decision === 'deny') throw new Error('项目或 Agent 处于只读权限，无法提交运行');
   if (runtimeSettings(agent.id).backend === 'acp' || previous?.native_session_id) {
     if (!previous?.native_session_id) throw new Error('请先从运行记录导入 ACP 会话');
     return createAcpSessionTask({projectId, employeeId:agent.id, prompt, sessionId:previous.native_session_id}, {
       conversationId, previousTaskId:previous.id, sourceTaskId:previous.source_task_id ?? previous.id
     });
   }
-  return createTask({projectId, conversationId, employeeId:agent.id, prompt}, undefined, sessionTurnApproval);
+  if (decision === 'ask' && commandFor(agent.runtime)?.protocol === 'amp') throw new Error('Amp 非交互模式不支持逐次确认，请选择兼容的 Agent');
+  return createTask({projectId, conversationId, employeeId:agent.id, prompt}, undefined, {approvalAction:sessionTurnApproval});
 }
 
 function directApprovalMatches(task, action) {
@@ -1322,7 +1326,14 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   consult:async(employeeId,prompt)=>{const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');const command=commandFor(e.runtime);if(!command)throw new Error('规划员工运行时不可用');const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});const model=scheduling.profile(employeeId).model;try{return await (e.runtime==='claude'?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys())):askPiEmployee(prompt,{cwd,model,employeeId}));}catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}},
   scopedEmployee,
   employees: availableAgentConnections,
-  assertDirectExecution: task => assertAgentSessionExecution(task) || assertAcpDirectExecution(task) || assertBotItemExecution(task) });
+  assertDirectExecution(task) {
+    if (!assertAgentSessionExecution(task) && !assertAcpDirectExecution(task)) return assertBotItemExecution(task);
+    // 只有策略自动批准的会话带版本授权，人工审批仍走原有校验。
+    if (row("SELECT 1 FROM apix_grants WHERE task_id=? AND source='policy'", task.id)) {
+      permissions.assertGranted(task.id, task.project_id, task.employee_id);
+    }
+    return true;
+  } });
 // 受控委托（A2）：子任务只复用已确认执行合同；onCreated 把子会话同步到员工对话模型。
 const delegations=createDelegations({
   store,
@@ -1845,6 +1856,8 @@ if(!row('SELECT version FROM schema_migrations WHERE version=17')) {
   const legacyTasks=rows(`SELECT t.id,t.project_id FROM tasks t
     WHERE t.status='awaiting_approval'
       AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
+      AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.action='start-agent-session-turn')
+      AND NOT EXISTS (SELECT 1 FROM agent_acp_session_imports i WHERE i.task_id=t.id)
       AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id=t.id AND r.status IN ('starting','running','stopping'))
     ORDER BY t.rowid`);
   db.exec('BEGIN');
