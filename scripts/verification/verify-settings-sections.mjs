@@ -94,6 +94,44 @@ try{
   await page.locator('[data-tab-dirty="execution"]').waitFor({state:'hidden'});
   assert.deepEqual(writes,['/api/permissions',`/api/projects/${fixture.projectId}/execution`]);
   assert.equal((await fixture.request(`/api/projects/${fixture.projectId}/execution`)).projectLimit,Number(newLimit));
+  // 跨区定位与保留其他草稿：改 A 切 B 后可定位每个未保存分区；保存或放弃当前区，保留其他草稿。
+  await page.locator('[data-settings-tab="scheduling"]').click();
+  const schedBase=Number(await quota.inputValue());
+  await quota.fill(String(schedBase+13));
+  await page.locator('[data-settings-tab="execution"]').click();
+  assert.equal(await bar.isVisible(),true,'切到干净分区时未保存条仍应可见');
+  assert.equal(await page.locator('[data-unsaved-save]').isDisabled(),true,'当前分区无修改时保存按钮应禁用');
+  assert.equal(await page.locator('[data-unsaved-discard]').isDisabled(),true,'当前分区无修改时放弃按钮应禁用');
+  await page.locator('[data-unsaved-jump="scheduling"]').click();
+  assert.equal(await page.locator('#settings-panel-scheduling').isVisible(),true,'点击未保存定位按钮应跳回预算与配额');
+  assert.equal(Number(await quota.inputValue()),schedBase+13);
+  await page.locator('[data-settings-tab="execution"]').click();
+  const execBase=await limit.inputValue();
+  const execDraft=execBase==='3'?'4':'3';
+  await limit.fill(execDraft);
+  assert.equal(await page.locator('[data-unsaved-jump="scheduling"]').isVisible(),true);
+  assert.equal(await page.locator('[data-unsaved-jump="execution"]').isVisible(),true);
+  await page.locator('[data-unsaved-jump="scheduling"]').click();
+  assert.equal(await page.locator('#settings-panel-scheduling').isVisible(),true,'多分区未保存时应能定位到预算与配额');
+  await page.locator('[data-unsaved-jump="execution"]').click();
+  assert.equal(await page.locator('#settings-panel-execution').isVisible(),true,'多分区未保存时应能定位到执行与并发');
+  await page.locator('[data-unsaved-discard]').click();
+  assert.equal(await limit.inputValue(),execBase,'放弃当前分区应还原执行与并发');
+  assert.equal(await page.locator('[data-tab-dirty="execution"]').isHidden(),true);
+  assert.equal(await page.locator('[data-tab-dirty="scheduling"]').isVisible(),true,'放弃当前分区不得清掉其他分区草稿');
+  assert.equal(await page.locator('[data-unsaved-jump="execution"]').count(),0);
+  await page.locator('[data-unsaved-jump="scheduling"]').click();
+  assert.equal(Number(await quota.inputValue()),schedBase+13,'跳回后其他分区草稿仍应保留');
+  await page.locator('[data-settings-tab="execution"]').click();
+  await limit.fill(execDraft);
+  await page.locator('[data-unsaved-save]').click();
+  await page.locator('[data-tab-dirty="execution"]').waitFor({state:'hidden'});
+  assert.equal(await page.locator('[data-tab-dirty="scheduling"]').isVisible(),true,'保存当前分区不得清掉其他分区草稿');
+  assert.equal((await fixture.request(`/api/projects/${fixture.projectId}/execution`)).projectLimit,Number(execDraft));
+  await page.locator('[data-unsaved-jump="scheduling"]').click();
+  assert.equal(Number(await quota.inputValue()),schedBase+13);
+  await page.locator('[data-unsaved-discard]').click();
+  assert.equal(await bar.isHidden(),true,'放弃最后一项未保存修改后提示条应隐藏');
   // 供应商列表 + 右侧抽屉：关闭时草稿暂存，重新打开恢复。
   await page.locator('[data-settings-tab="providers"]').click();
   await page.locator('[data-provider-add]').click();
@@ -134,5 +172,5 @@ try{
   }
   assert.deepEqual(errors,[]);
   assert.equal(fixture.calls.length,0,'设置页验收不得触发模型调用');
-  console.log(JSON.stringify({passed:true,cases:['four-sections','sidebar-history-hidden','route-event-and-restore','dirty-detection','draft-across-sections','discard','save-clears-dirty','submit-failure-keeps-draft','retry-after-failure','multiple-forms-save-in-order','provider-drawer-escape-and-draft','keyboard-navigation','narrow-viewport'],modelCalls:fixture.calls.length,screenshots:output}));
+  console.log(JSON.stringify({passed:true,cases:['four-sections','sidebar-history-hidden','route-event-and-restore','dirty-detection','draft-across-sections','discard','save-clears-dirty','submit-failure-keeps-draft','retry-after-failure','multiple-forms-save-in-order','cross-section-dirty-navigation','provider-drawer-escape-and-draft','keyboard-navigation','narrow-viewport'],modelCalls:fixture.calls.length,screenshots:output}));
 }finally{await browser?.close();await fixture.close();}

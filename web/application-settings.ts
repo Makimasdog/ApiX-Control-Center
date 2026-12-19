@@ -65,7 +65,10 @@ export function applicationModelSettings(container:HTMLElement,project:()=>strin
   container.innerHTML=html`<div class="settings-shell">
     <div class="settings-tabs" role="tablist" aria-label="设置分区">` + (sectionOrder.map(id=>html`<button type="button" role="tab" id="settings-tab-${id}" data-settings-tab="${id}" aria-selected="${id===active}" aria-controls="settings-panel-${id}" tabindex="${id===active?0:-1}">${sectionTitles[id]}<span class="settings-dirty-dot" data-tab-dirty="${id}" hidden aria-hidden="true"></span></button>`).join('')) + html`</div>` + (sectionOrder.map(id=>html`<section class="settings-panel" id="settings-panel-${id}" role="tabpanel" aria-labelledby="settings-tab-${id}" data-settings-panel="${id}" ${id===active?'':'hidden'}></section>`).join('')) + html`</div>
     <div class="settings-unsaved-bar" data-unsaved-bar hidden>
-      <p><span role="status" data-unsaved-text></span></p>
+      <div class="settings-unsaved-summary">
+        <p><span role="status" data-unsaved-text></span></p>
+        <div class="settings-unsaved-jumps" data-unsaved-jumps role="group" aria-label="定位未保存分区"></div>
+      </div>
       <div class="settings-unsaved-actions"><button type="button" class="primary-button" data-unsaved-save>保存当前分区</button><button type="button" class="outline-button" data-unsaved-discard>放弃当前分区修改</button></div>
     </div>`;
   const panels=new Map(sectionOrder.map(id=>[id,container.querySelector<HTMLElement>(`#settings-panel-${id}`)!]));
@@ -73,6 +76,7 @@ export function applicationModelSettings(container:HTMLElement,project:()=>strin
   const dots=new Map(sectionOrder.map(id=>[id,container.querySelector<HTMLElement>(`[data-tab-dirty="${id}"]`)!]));
   const bar=container.querySelector<HTMLElement>('[data-unsaved-bar]')!;
   const barText=container.querySelector<HTMLElement>('[data-unsaved-text]')!;
+  const jumps=container.querySelector<HTMLElement>('[data-unsaved-jumps]')!;
   const baselines=new WeakMap<HTMLFormElement,FormState>();
   const saveButton=bar.querySelector<HTMLButtonElement>('[data-unsaved-save]')!;
   const discardButton=bar.querySelector<HTMLButtonElement>('[data-unsaved-discard]')!;
@@ -99,8 +103,23 @@ export function applicationModelSettings(container:HTMLElement,project:()=>strin
       dots.get(id)!.hidden=!isDirty;
       panels.get(id)!.dataset.unsaved=isDirty?'true':'false';
     }
-    bar.hidden=dirty.size===0;
-    if(dirty.size)barText.textContent=`未保存的修改：${sectionOrder.filter(id=>dirty.has(id)).map(id=>sectionTitles[id]).join('、')}`;
+    const dirtySections=sectionOrder.filter(id=>dirty.has(id));
+    bar.hidden=dirtySections.length===0;
+    if(dirtySections.length){
+      const nextText=`未保存的修改：${dirtySections.map(id=>sectionTitles[id]).join('、')}`;
+      if(barText.textContent!==nextText)barText.textContent=nextText;
+      const jumpKey=`${current}:${dirtySections.join(',')}`;
+      if(jumps.dataset.jumpKey!==jumpKey){
+        jumps.dataset.jumpKey=jumpKey;
+        jumps.innerHTML=dirtySections.map(id=>html`<button type="button" class="settings-unsaved-jump" data-unsaved-jump="${id}" data-current="${id===current}" aria-label="定位到未保存分区：${sectionTitles[id]}"${id===current?' aria-current="true"':''}>${sectionTitles[id]}${id===current?'（当前）':''}</button>`).join('');
+      }
+    }else{
+      barText.textContent='';
+      if(jumps.dataset.jumpKey){
+        delete jumps.dataset.jumpKey;
+        jumps.innerHTML='';
+      }
+    }
     saveButton.disabled=saving||!dirty.has(current);
     discardButton.disabled=saving||!dirty.has(current);
     saveButton.textContent=saving?'正在保存…':'保存当前分区';
@@ -127,6 +146,16 @@ export function applicationModelSettings(container:HTMLElement,project:()=>strin
     selectSection(sectionOrder[next]!,true);
   });
   for(const button of container.querySelectorAll<HTMLButtonElement>('[data-settings-tab]'))button.addEventListener('click',()=>selectSection(button.dataset.settingsTab as SettingsSectionId));
+  jumps.addEventListener('click',event=>{
+    const button=(event.target as Element|null)?.closest<HTMLButtonElement>('[data-unsaved-jump]');
+    const target=button?.dataset.unsavedJump as SettingsSectionId|undefined;
+    if(!target||!sectionOrder.includes(target))return;
+    selectSection(target);
+    const form=changed(target)[0];
+    const control=form?controls(form).find(el=>!el.disabled):undefined;
+    (control??form??panels.get(target)!).scrollIntoView?.({block:'nearest'});
+    control?.focus();
+  });
   for(const panel of panels.values())new MutationObserver(records=>{
     if(records.some(record=>[...record.addedNodes,...record.removedNodes].some(node=>node instanceof Element&&(node.matches('form,input,select,textarea,option')||node.querySelector('form,input,select,textarea')))))updateUi();
   }).observe(panel,{childList:true,subtree:true});
