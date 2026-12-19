@@ -73,14 +73,46 @@ function formattedContent(value:unknown, format:unknown){
   const blocks:string[]=[];
   let listTag:''|'ul'|'ol'='';
   let listItems:string[]=[];
+  let quoteLines:string[]=[];
+  let inCode=false;
+  let codeLang='';
+  let codeLines:string[]=[];
   const flushList=()=>{
     if(!listTag||!listItems.length)return;
     blocks.push(`<${listTag} class="md-list">${listItems.join('')}</${listTag}>`);
     listTag='';listItems=[];
   };
+  const flushQuote=()=>{
+    if(!quoteLines.length)return;
+    blocks.push(`<blockquote class="md-blockquote">${quoteLines.map(item=>`<p>${inlineMarkdown(item)}</p>`).join('')}</blockquote>`);
+    quoteLines=[];
+  };
+  const flushCode=()=>{
+    const label=codeLang?html`<span class="md-code-lang">${codeLang}</span>`:'<span class="md-code-lang">code</span>';
+    blocks.push(`<div class="md-code-block"><div class="md-code-head">${label}<button type="button" class="md-code-copy" data-copy-code aria-label="复制代码">复制</button></div><pre class="md-code-pre"><code>${html`${codeLines.join('\n')}`}</code></pre></div>`);
+    inCode=false;codeLang='';codeLines=[];
+  };
   for(const line of lines){
     const trimmed=line.trim();
-    if(!trimmed){flushList();continue;}
+    const fence=/^```(\S*)\s*$/.exec(trimmed);
+    if(inCode){
+      if(fence&&!fence[1]){flushCode();}
+      else{codeLines.push(line);}
+      continue;
+    }
+    if(fence){
+      flushList();flushQuote();
+      inCode=true;codeLang=fence[1]??'';codeLines=[];
+      continue;
+    }
+    if(!trimmed){flushList();flushQuote();continue;}
+    const quote=/^>\s?(.*)$/.exec(trimmed);
+    if(quote){
+      flushList();
+      quoteLines.push(quote[1]??'');
+      continue;
+    }
+    flushQuote();
     const heading=/^#{1,3}\s+(.+)$/.exec(trimmed);
     if(heading){flushList();blocks.push(`<h4 class="md-heading">${inlineMarkdown(heading[1]!)}</h4>`);continue;}
     const ol=/^\d+\.\s+(.+)$/.exec(trimmed);
@@ -98,7 +130,9 @@ function formattedContent(value:unknown, format:unknown){
     flushList();
     blocks.push(`<p class="md-paragraph">${inlineMarkdown(line)}</p>`);
   }
+  if(inCode)flushCode();
   flushList();
+  flushQuote();
   return blocks.length?blocks.join(''):messageContent(value);
 }
 
