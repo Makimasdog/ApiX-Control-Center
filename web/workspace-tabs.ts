@@ -11,7 +11,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
   let recent:string[] = [];
   let project = '';
   let active = '';
-  const terminals = mountTerminals(root,()=>project,id=>open({kind:'terminal',id,title:'终端 '+id}));
+  const terminals = mountTerminals(root,()=>project,(id,title)=>open({kind:'terminal',id,title:title??'终端 '+id}));
   function selectTab(tab:Tab) {
     if(tab.kind==='terminal') open(tab);
     else select(tab);

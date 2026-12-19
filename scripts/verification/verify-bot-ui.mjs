@@ -60,7 +60,7 @@ try {
   const catalog = await fixture.request('/api/bots');
   const defaultBot = catalog.bots.find(bot => bot.id === catalog.defaultBotId);
 
-  browser = await chromium.launch({headless: true});
+  browser = await chromium.launch({headless: true, channel: process.env.APIX_BROWSER_CHANNEL});
   const page = await browser.newPage({viewport: {width: 1440, height: 960}});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -70,7 +70,7 @@ try {
   await page.waitForSelector('#assistant-input');
 
   // 1. Bot 弹窗：焦点陷阱、新建与切换、Esc 焦点归还、出场动画。
-  const botTrigger = page.locator('#assistant-bot');
+  const botTrigger = page.locator('#bot-open');
   await botTrigger.click();
   const botDialog = page.locator('#bot-dialog[open]');
   await botDialog.waitFor();
@@ -101,7 +101,7 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => window.__sawClosing === true, null, {timeout: 1000});
   await page.locator('#bot-dialog[open]').waitFor({state: 'detached'});
-  assert.equal(await page.evaluate(() => document.activeElement?.id), 'assistant-bot', 'Esc 关闭后焦点应回到触发按钮');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'bot-open', 'Esc 关闭后焦点应回到触发按钮');
 
   const created = await fixture.request('/api/bots');
   const uiBot = created.bots.find(bot => bot.name === '验收 Bot');

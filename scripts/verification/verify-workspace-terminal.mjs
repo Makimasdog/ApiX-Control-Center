@@ -43,8 +43,35 @@ try {
     await ready(); await command(win?`echo ('HERE'+$pwd.Path)`:'echo HERE$PWD'); await waitText('HERE'+dir);
   };
   await page.locator('#assistant-files-toggle').waitFor();
+  const keys=[];
+  page.on('websocket',ws=>ws.on('framesent',({payload})=>{
+    const [kind,text]=JSON.parse(String(payload));
+    if(kind==='input')keys.push(text);
+  }));
   await page.locator('#workspace-terminal').click();
   await verifyDirectory(h.project);
+  const cdp=await page.context().newCDPSession(page);
+  const compose=async (pinyin,text)=>{
+    await cdp.send('Input.imeSetComposition',{text:pinyin,selectionStart:pinyin.length,selectionEnd:pinyin.length});
+    await page.keyboard.insertText(text);
+    await page.waitForTimeout(80);
+  };
+
+  keys.length=0;
+  await compose('xianzai','现在');
+  await compose('ceshi','测试');
+  await compose('ge','个');
+  await page.keyboard.press('1');
+  await waitText('现在测试个1');
+  assert.equal(keys.join(''),'现在测试个1');
+  await page.keyboard.type('ab');
+  await compose('xianzai','现在');
+  await compose('xianzai','现在');
+  await compose('hao','好');
+  await waitText('现在测试个1ab现在现在好');
+  assert.equal(keys.join(''),'现在测试个1ab现在现在好');
+  await page.keyboard.press('Control+c');
+  await cdp.detach();
   await command(win?`$marker='retained'`:'marker=retained');
   await page.keyboard.press('Control+Backquote');
   await tab(2).waitFor(); await ready();

@@ -1422,9 +1422,9 @@ runtimeController.setHooks({
   acpProvider:id=>acpProviders.get(id)
 });
 for (const task of recoveredTasks) coordinator.recordTask(task.id, 'runtime.recovery', {status:'unknown',reason:'服务重启，无法重新接管原进程'});
-export const listCoordinationSessions = coordinator.listSessions;
-export const coordinationSessionDetails = coordinator.sessionDetails;
+export const { listSessions: listCoordinationSessions, sessionDetails: coordinationSessionDetails } = coordinator;
 export const coordinationCollaborationActivity = coordinator.collaborationActivity;
+export const interactiveCommand = runtimeAdapters.interactive;
 export function terminalDirectory(id) {
   const project = assistantProject(id);
   if (permissions.get(id).mode !== 'full_access') throw new Error('需要项目完全访问权限');
