@@ -57,8 +57,9 @@ test('system instruction prefers scoped delegation and preserves the expected UT
  assert.match(instruction,/优先用 delegate_subagent/);
  assert.doesNotMatch(instruction,/configure_agents/);
  assert.match(instruction,/复杂任务.*使用 delegate/);
- assert.equal(Buffer.byteLength(instruction),6434);
- assert.equal(requestHash(instruction),'d6d3c2d30fdae62d0c19d75c50a1004097b50006f9d3cf9e10df6e924aa09009');
+ assert.match(instruction,/多步任务主动用 write_todos.*不能代替实际执行、验证或验收证据/);
+ assert.equal(Buffer.byteLength(instruction),6695);
+ assert.equal(requestHash(instruction),'604c0e68d46c0ede30ac9ac70ed42883d3999f93cf55df7da9b8bd53765fee3b');
 });
 
 test('unapproved external instruction bodies stay out of legacy and persisted stable prompts',()=>fixture(h=>{

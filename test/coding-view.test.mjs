@@ -1,5 +1,13 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {assistantTimeline,toolResultSucceeded} from '../dist/web/assistant-view.js';
+import {assistantTimeline,toolResultSucceeded,todoMarkup} from '../dist/web/assistant-view.js';
+test('会话计划展示并行状态、优先级、完成数并转义内容',()=>{
+ const task={content:'<img onerror=alert(1)>',priority:'high',status:'in_progress'};
+ assert.equal(todoMarkup([]),'');
+ const single=todoMarkup([task]);
+ assert.match(single,/&lt;img/);assert.doesNotMatch(single,/<img/);
+ const parallel=todoMarkup([task,task,{...task,status:'completed'},{...task,status:'pending'}]);
+ for(const label of ['1/4','2 项进行中','已完成','待办','高优先级'])assert.ok(parallel.includes(label));
+});
 test('coding evidence cards label operations, files, scopes and log completeness without trusting HTML',()=>{
  const host={hostResultVersion:1,operationId:'op-1',reason:'exit',exitCode:0,unknown:false,aborted:false,timedOut:false,processesEnded:true,executionComplete:true,sideEffectsNeedReview:false,evidencePersisted:true,truncated:true,log:{complete:false,reason:'operation_capacity'}};
  assert.equal(toolResultSucceeded({result:host}),true,'preview shortening is not command failure');

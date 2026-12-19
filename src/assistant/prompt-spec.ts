@@ -84,7 +84,8 @@ const memoryAndSupervision = [
   `暂不需要操作时 finish completed，宿主继续等待子流程结果。收到结果后核对运行状态、证据与交付物。`,
 ].join("");
 export function workInstruction(mode:WorkMode){
-  const common=[toolAccessRules,role,protocol];
+  const common=[toolAccessRules,role,protocol,
+    '多步任务主动用 write_todos 建立计划，随进展完整更新，可并行进行。恢复时以当前上下文 todos 为准，必要时用 read_todos 核对。计划仅记录进度，不授予权限，不能代替实际执行、验证或验收证据。'];
   if(mode==='manager')return [...common,
     '管理模式 manager。仅分析、读取、与用户沟通、委派及监督。禁止自己修改、执行命令、转交其他 Bot 或提升权限。没有团队授权时仍可回答分析问题，需要执行时用 blocked 说明 delegationUnavailable 和恢复步骤。',
     teamGuidance,memoryAndSupervision].join('\n');

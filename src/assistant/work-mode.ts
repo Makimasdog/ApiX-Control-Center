@@ -1,7 +1,7 @@
 export type WorkMode = 'solo' | 'manager' | 'hybrid';
 
 const managerTools = new Set([
-  'list_files','read_file','search_files','get_diff','load_skill','read_memory',
+  'read_todos','write_todos','list_files','read_file','search_files','get_diff','load_skill','read_memory',
   'read_context','read_output','search_knowledge','read_knowledge','diagnose_project',
   'search_tools','inspect_agents','send_agent_message','delegate',
 ]);

@@ -22,6 +22,14 @@ import {checkPassed,type VerificationContract} from './assistant-verification.js
 import type {AssistantSession} from './assistant-loop.js';
 import type {ToolDefinition} from './tool-registry.js';
 
+// 只投影成功写入，独立于历史分页和压缩水位。
+export function sessionTodos(db:DatabaseSync,s:AssistantSession){
+  if(s.message_channel)return [];
+  const saved=db.prepare(`SELECT body FROM assistant_events WHERE session_id=? AND role='tool' AND kind='tool_result'
+    AND json_extract(body,'$.tool')='write_todos' AND json_extract(body,'$.ok')=1 ORDER BY id DESC LIMIT 1`).get(s.id);
+  return saved?JSON.parse(String(saved.body)).result.todos:[];
+}
+
 export interface ToolDispatchHost {
   policy(projectId:string):Policy;
   projectRoot?(projectId:string):string;
@@ -68,6 +76,12 @@ interface ToolDispatchContext {
  */
 export async function dispatchToolCall(ctx:ToolDispatchContext):Promise<unknown>{
   const {id,session:s,tool,args,controller,definition,deps}=ctx;
+  if(tool==='read_todos')return {todos:sessionTodos(ctx.db,s)};
+  if(tool==='write_todos'){
+    const todos=(args.todos as {content:string;status:string;priority?:string}[]).map(({content,status,priority='medium'})=>({content:content.trim(),status,priority}));
+    const count=(status:string)=>todos.filter(item=>item.status===status).length;
+    return {oldTodos:sessionTodos(ctx.db,s),todos,summary:{total:todos.length,pending:count('pending'),inProgress:count('in_progress'),completed:count('completed')}};
+  }
   if(tool==='diagnose_project'){if(!deps.projectRoot)throw new Error('项目路径不可用');return (await ctx.projectJob(s.project_id,'diagnoseNodeProject',[deps.projectRoot(s.project_id)]));}
   if(tool==='configure_agents'&&(s.work_mode!=='hybrid'||ctx.approved!==true))throw new PreflightError('需要用户明确批准项目持续授权');
   if(tool==='configure_verification'){
