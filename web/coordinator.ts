@@ -1,4 +1,5 @@
 import {html} from './html.js';
+import {confirmAction} from './ui.js';
 import {systemMessage} from './display-terms.js';
 import {createWorkflowGraph} from './workflow-graph.js';
 import {conversationModelPicker} from './conversation-model.js';
@@ -216,9 +217,9 @@ $('#desktop-readiness').addEventListener('click',event=>{
   else if(target==='budget' || target==='permissions'){document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click();document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:target==='budget'?'scheduling':'execution'}));}
   else document.querySelector<HTMLButtonElement>(`[data-page-target="${target}"]`)?.click();
 });
-function toggleInspector(open:boolean){layout.classList.toggle('inspector-closed',!open);$('#desktop-details').setAttribute('aria-expanded',String(open));$('#desktop-project-settings').setAttribute('aria-expanded',String(open));}
+function toggleInspector(open:boolean){layout.classList.toggle('inspector-closed',!open);$('#desktop-details').setAttribute('aria-expanded',String(open));}
 $('#desktop-project-settings').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click());
-$('#desktop-close-details').addEventListener('click',()=>toggleInspector(false));document.addEventListener('keydown',event=>{if(root.classList.contains('active-page') && event.key==='Escape' && !layout.classList.contains('inspector-closed')){toggleInspector(false);$('#desktop-project-settings').focus();}});
+$('#desktop-close-details').addEventListener('click',()=>toggleInspector(false));document.addEventListener('keydown',event=>{if(root.classList.contains('active-page') && event.key==='Escape' && !layout.classList.contains('inspector-closed') && !document.querySelector('dialog[open]')){toggleInspector(false);$('#desktop-details').focus();}});
 for(const details of inspector.querySelectorAll<HTMLDetailsElement>('.desktop-detail')){const section=details.querySelector('section');if(section===executionSection)details.querySelector('summary')!.textContent='执行与暂停';if(section===schedulingSection)details.querySelector('summary')!.textContent='能力与预算';if(section===meetingSection)details.querySelector('summary')!.textContent='规划会议';}
 empty.innerHTML='<div class="coord-progress-empty"><h2>暂无协作流程</h2><p>在“主对话”中描述目标，ApiX 需要多角色协作时会建立流程。这里用于查看执行、处理计划与验收。</p><button type="button" class="primary-button" data-page-target="assistant">前往主对话</button></div>';
 const records=document.createElement('details');records.className='coord-records surface-card';records.innerHTML='<summary>协作记录与当前流程补充</summary><p>仅补充或处理所选流程；新任务请在“主对话”中提出。</p>';const conversation=$('#coord-conversation');conversation.before(records);records.append(conversation);
@@ -228,8 +229,18 @@ $('#coord-message').insertAdjacentHTML('beforebegin','<div id="desktop-activity"
 $('#coord-message').insertAdjacentHTML('beforebegin','<section id="coord-worker-questions" aria-label="角色等待你的决定" hidden></section>');
 root.addEventListener('click',event=>{if((event.target as Element).closest('[data-review-plan]')){toggleInspector(true);$<HTMLDetailsElement>('.desktop-plan').open=true;}});
 $('.coord-goal-head').insertAdjacentHTML('beforeend','<div class="desktop-work-actions"><button id="desktop-stop" class="outline-button">停止工作</button><button id="desktop-details" class="outline-button" aria-expanded="true">工作详情</button></div>');
-$('#desktop-stop').addEventListener('click',()=>void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/stop`,{revision:current!.revision});}));
-$('#desktop-details').setAttribute('aria-expanded','false');$('#desktop-project-settings').setAttribute('aria-expanded','false');
+$('#desktop-stop').addEventListener('click',async()=>{
+  if(!current)return;
+  const confirmed=await confirmAction({
+    title:'停止协作任务',
+    message:'将请求停止当前运行中的角色任务。确定要继续吗？',
+    confirmLabel:'确认停止',
+    danger:true,
+  });
+  if(!confirmed)return;
+  void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/stop`,{revision:current!.revision});});
+});
+$('#desktop-details').setAttribute('aria-expanded','false');
 $('#desktop-details').addEventListener('click',()=>toggleInspector(layout.classList.contains('inspector-closed')));
 $('.coord-header').insertAdjacentHTML('beforeend','<button id="desktop-capabilities" class="desktop-capabilities" title="查看工具权限和自动协作设置"></button>');
 $('#desktop-capabilities').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click());
@@ -375,9 +386,10 @@ function readDraft(): Step[] { return [...root.querySelectorAll<HTMLElement>('[d
 async function reload() {
   let version = ++reloadVersion; const selectedProject = projectId; reloading=true;
   try {
-    if(!projectId) { $('#coord-body').hidden=true; $('#coord-empty').hidden=false; return; }
+    if(!projectId) { processList.querySelector('summary')!.textContent='切换协作流程'; $('#coord-body').hidden=true; $('#coord-empty').hidden=false; return; }
     const [list,policy,automatic,autonomous,budget]=await Promise.all([api<Pick<Session,'id'|'title'|'derivedStatus'>[]>(`/api/coordination/sessions?projectId=${encodeURIComponent(projectId)}&summary=1`),api<ExecutionPolicy>(`/api/projects/${encodeURIComponent(projectId)}/execution`),api<Workflow>(`/api/projects/${encodeURIComponent(projectId)}/workflow`),api<AutonomyPolicy>(`/api/projects/${encodeURIComponent(projectId)}/autonomy`),api<Parameters<ReturnType<typeof schedulingView>['render']>[1]>(`/api/projects/${encodeURIComponent(projectId)}/scheduling`)]);
     if(version!==reloadVersion || selectedProject!==projectId) return;
+    processList.querySelector('summary')!.textContent=`切换协作流程（${list.length}）`;
     if(!list.some(s=>s.id===sessionId)) {const remembered=localStorage.getItem('apix.chat.'+projectId);selectSession(list.find(s=>s.id===remembered)?.id ?? list[0]?.id ?? '');version=reloadVersion;}
     renderWorkflow(automatic);
     autonomyPolicy=autonomous;
