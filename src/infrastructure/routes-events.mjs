@@ -1,8 +1,14 @@
 import { changeBus } from './change-bus.mjs';
-import { snapshot, messageEventsSince, discussCoordinationSession } from '../../control-plane.mjs';
+import { sendAssistantStream } from './assistant-stream.mjs';
+import { snapshot, messageEventsSince, discussCoordinationSession, assistantTurnStream } from '../../control-plane.mjs';
 import { get, post, requiredProject, messageLimit } from './route-definition.mjs';
 
 export const eventsRoutes = [
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/stream$/,({m,query,res})=>{
+    const version=Number(query.get('version'));
+    if(!Number.isSafeInteger(version)||version<1)throw Error('请提供有效的会话版本');
+    sendAssistantStream(res,assistantTurnStream(m[1],requiredProject(query)),version);
+  },{raw:true}),
   // ===== 总览与事件流 =====
   // raw:true 表示处理器自行写响应头和数据流（SSE/ETag），http-handler.mjs 不再自动序列化
   //

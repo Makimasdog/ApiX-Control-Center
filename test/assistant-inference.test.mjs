@@ -9,18 +9,20 @@ import {join} from 'node:path';
 import {inferModel} from '../dist/src/models/model-backend.js';
 import {createAssistantInference,managerInferenceError} from '../dist/src/assistant/assistant-inference.js';
 import {createAssistantLoop} from '../dist/src/assistant/assistant-loop.js';
+import {createLiveAnswer} from '../dist/src/assistant/live-answer.js';
 
 const deferred=()=>{let resolve,reject;return {promise:new Promise((r,j)=>{resolve=r;reject=j;}),resolve:v=>resolve(v),reject:error=>reject(error)};};
 const finish={action:'finish',outcome:'completed',message:'read only done'};
 const write={action:'tool',tool:'write_file',args:{path:'a.txt',content:'late'},message:'write'};
 const frame=value=>'data: '+JSON.stringify(value)+'\n\n';
-async function transport(t,work,{partial=false,unknown=true,reply}={}){
+async function transport(t,work,{partial=false,unknown=true,reply,stream}={}){
   const observed=deferred(),sockets=[],original=http.request,previous=process.env.APIX_INFERENCE_TEST_KEY;
   // Some cases never await this phase signal; watchdog failure is also asserted below.
   observed.promise.catch(()=>{});
   process.env.APIX_INFERENCE_TEST_KEY='private-fixture-key';let expired=false,requests=0;
   const server=http.createServer(async(req,res)=>{
     for await(const _ of req){}requests++;if(reply){res.setHeader('Content-Type','application/json');res.end(reply);return;}res.setHeader('Content-Type','text/event-stream');
+    if(stream)return stream(res);
     res.write(frame({choices:[{delta:{content:JSON.stringify(write)}}]}));
     if(!partial)res.write(frame({choices:[{delta:{},finish_reason:'stop'}]})+'data: [DONE]\n\n');
   });
@@ -45,8 +47,139 @@ async function idle(service,id){
 async function loopFixture(inference,work){
   const dir=await mkdtemp(join(tmpdir(),'apix-infer-'));const path=join(dir,'state.sqlite');let db,service;const calls=[];let policy={mode:'full_access',version:0};
   const open=()=>{db=new DatabaseSync(path);db.exec("CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY);INSERT OR IGNORE INTO projects VALUES ('p')");const deps={db,row:(sql,...p)=>db.prepare(sql).get(...p),rows:(sql,...p)=>db.prepare(sql).all(...p),now:()=>new Date().toISOString(),policy:()=>policy,describe:()=>({}),infer:inference,execute:async(_s,tool,args)=>{calls.push({tool,args});return {};},fingerprint:()=> 'same',child:()=>({status:'running',complete:false,details:{}}),stopChild:()=>{}};service=createAssistantLoop(deps);};open();
-  try{await work({get service(){return service;},calls,setPolicy:value=>policy=value,restart:()=>{db.close();open();}});}finally{db.close();assert(dir.startsWith(join(tmpdir(),'apix-infer-')));await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+  try{await work({get service(){return service;},get db(){return db;},calls,setPolicy:value=>policy=value,restart:()=>{db.close();open();}});}finally{db.close();assert(dir.startsWith(join(tmpdir(),'apix-infer-')));await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 }
+const prefix='{"action":"finish","outcome":"completed","message":"';
+const chunk=content=>frame({choices:[{delta:{content,reasoning_content:'hidden',tool_calls:[{arguments:'private'}]}}]});
+for(const mode of ['complete','stop','revoked','switch','project','error'])test(`mock SSE liveAnswer ${mode}`,{timeout:9000},async t=>{
+  let response;
+  const first=deferred(),second=deferred();
+  await transport(t,async net=>{
+    const a=adapter(net.settings,(prompt,onDelta,{signal})=>inferModel(net.settings,prompt,delta=>{
+      onDelta?.(delta);
+      if(delta.endsWith('可'))first.resolve();else second.resolve();
+    },{signal,maxAttempts:2,timeoutMs:4000}));
+    await loopFixture(a.wrapped,async h=>{
+      const id=(await h.service.create({projectId:'p'})).id;
+      const read=async()=> (await h.service.details(id)).liveAnswer;
+      await h.service.message(id,{content:mode==='project'?'核对项目':'只回复：可用。不要调用工具。'});
+      await first.promise;
+      assert.equal(await read(),mode==='project'?undefined:'可');
+      const lastEvent=h.db.prepare('SELECT MAX(id) AS id FROM assistant_events').get().id;
+      response.write(chunk('用'));
+      await second.promise;
+      assert.equal(await read(),mode==='project'?undefined:'可用');
+      assert.equal(h.db.prepare('SELECT MAX(id) AS id FROM assistant_events').get().id,lastEvent);
+      assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM assistant_outputs').get().n,0);
+      assert.equal(h.service.list('p').find(s=>s.id===id).liveAnswer,undefined);
+      if(mode==='revoked')h.setPolicy({mode:'read_only',version:1});
+      if(mode==='switch')await h.service.message(id,{content:'你好'});
+      if(mode==='stop'||mode==='revoked'||mode==='switch'){
+        if(mode!=='stop')assert.equal(await read(),undefined);
+        await h.service.stop(id);
+      }else if(mode==='error')response.end(frame({error:{code:'rate_limit_error'}}));
+      else response.end(chunk('的回答"}')+frame({choices:[{delta:{},finish_reason:'stop'}]})+'data: [DONE]\n\n');
+      const done=await idle(h.service,id);
+      assert.equal(done.liveAnswer,undefined);
+      assert.equal(done.status,mode==='error'?'attention':['complete','project'].includes(mode)?'completed':'stopped');
+      if(mode==='complete')assert.equal(done.events.find(e=>e.kind==='answer').body.content,'可用的回答');
+      assert.equal(a.calls.filter(c=>c[0]==='settle').length,1);
+      assert.equal(net.requests(),1);
+    });
+  },{unknown:false,stream:res=>{response=res;res.write(chunk(prefix+'可'));}});
+});
+
+test('preview waits for both closed discriminator strings in every field order',()=>{
+  for(const first of Object.keys(finish))for(const second of Object.keys(finish)){
+    if(first===second)continue;
+    const third=Object.keys(finish).find(k=>k!==first&&k!==second);
+    const {onDelta,read}=createLiveAnswer();
+    const seen=new Set();onDelta(' \n{');
+    for(const name of [first,second,third]){
+      onDelta((seen.size?',':'')+` "${name}" : "`+finish[name]);
+      assert.equal(read(),name==='message'&&seen.size===2?finish.message:undefined);
+      onDelta('"');seen.add(name);
+      assert.equal(read(),seen.size===3?finish.message:undefined);
+    }
+    onDelta(' }\n');assert.equal(read(),finish.message);
+  }
+});
+
+test('preview grows before closing quote across single UTF-16 units and JSON escapes',()=>{
+  const {onDelta,read}=createLiveAnswer();
+  for(const c of prefix.replace('action','act\\u0069on'))onDelta(c);
+  let expected='';
+  for(const part of ['## 示例\n```js\n','if (a < b && c >= d) { return {x: "\\"} }','\n```\n**完成**','🙂','\t','/','🚀']){
+    const raw=part==='🚀'?'\\ud83d\\ude80':part==='/'?'\\/':JSON.stringify(part).slice(1,-1);
+    for(const unit of raw.split('')){
+      onDelta(unit);
+      const value=read();assert.equal(read(),value);
+      assert.ok((expected+part).startsWith(value??''));assert.doesNotMatch(value??'',/[\uD800-\uDBFF]$/);
+    }
+    expected+=part;assert.equal(read(),expected);
+  }
+  onDelta('"}');assert.equal(read(),expected);
+});
+
+test('preview enforces independent wire and decoded host limits and resets after overflow',()=>{
+  const {onDelta,read,reset}=createLiveAnswer();
+  onDelta(prefix);
+  for(let i=1;i<=10000;i++){
+    onDelta('界');
+    if(i%32===0||i===8193)assert.equal(read()?.length,i);
+  }
+  assert.equal(read()?.length,10000);onDelta(' ');assert.equal(read(),undefined);
+  reset();const raw=prefix+'\\u754c'.repeat(10000)+'"}';
+  onDelta(raw.padEnd(100000));assert.equal(read(),'界'.repeat(10000));
+  onDelta(' ');assert.equal(read(),undefined);
+});
+
+test('preview invalidates stale text, fails closed until reset and discards partial escapes',()=>{
+  const {onDelta,read,reset}=createLiveAnswer();
+  for(const bad of ['",','","message":"again','","tool":"unknown','"}{}','"} raw','\\u0z','\\ud800x','\\udc00','\n','\\u001b','<analysis>hidden','<｜DSML｜invoke','\\"action\\":\\"tool','\\ndata: {','reasoning_content','tool_calls','token'+' '.repeat(200)+'=','名a@'+'b'.repeat(300)+'.com',' 13812345678','密钥']){
+    reset();onDelta(prefix+'可见');assert.equal(read(),'可见');
+    for(const c of bad)onDelta(c);
+    assert.equal(read(),undefined,bad);onDelta(JSON.stringify(finish));assert.equal(read(),undefined);
+  }
+  reset();onDelta(prefix+'旧\\u4');assert.equal(read(),'旧');reset();assert.equal(read(),undefined);
+  onDelta(prefix+'新');assert.equal(read(),'新');
+});
+
+test('preview checks markers spanning scan windows even without intermediate reads',()=>{
+  for(const marker of ['Bearer abc','api_key','password','-----BEGIN','a@host.cn','13812345678','<think>','{"action":"tool"}','\u001b']){
+    const {onDelta,read}=createLiveAnswer();
+    const message='界'.repeat(126)+marker+'界'.repeat(300);
+    onDelta(JSON.stringify({...finish,message}));assert.equal(read(),undefined,marker);
+  }
+});
+
+test('preview withholds overlapping credential prefixes even across escaped units',()=>{
+  const name='APIX_PREVIEW_TEST_TOKEN',previous=process.env[name];
+  try{
+    process.env[name]='abababc';
+    const {onDelta,read}=createLiveAnswer();onDelta(prefix+'安全');
+    for(const c of 'ab\\u0061bab'){onDelta(c);assert.equal(read(),'安全');}
+    onDelta('a');assert.equal(read(),'安全ab');
+    onDelta('bc');assert.equal(read(),undefined);
+  }finally{if(previous===undefined)delete process.env[name];else process.env[name]=previous;}
+});
+
+test('preview rejects tools, hidden text, split secrets and overflow, decodes split JSON escapes',()=>{
+  const {onDelta,read}=createLiveAnswer();
+  for(const raw of [JSON.stringify(write),JSON.stringify({action:'ask',message:'private'}),prefix+'<think>hidden',prefix+'ok","args":"private',prefix+'sk-private',prefix+'x'.repeat(10001),JSON.stringify({...finish,outcome:'blocked'}),JSON.stringify({...finish,action:'unknown'}),'{"message":"private","action":"finish","outcome":"completedX"}','raw text',prefix+'bad\\q']){
+    const rejected=createLiveAnswer();rejected.onDelta(raw);assert.equal(rejected.read(),undefined);
+  }
+  onDelta(prefix+'你好\\u4');assert.equal(read(),'你好');
+  onDelta('e16\\n\\"');assert.equal(read(),'你好世\n"');
+  const previous=process.env.APIX_PREVIEW_FIXTURE;
+  try{
+    process.env.APIX_PREVIEW_FIXTURE='private-fixture-key';
+    const protectedAnswer=createLiveAnswer();
+    protectedAnswer.onDelta(prefix+'安全private-', 'APIX_PREVIEW_FIXTURE');assert.equal(protectedAnswer.read(),'安全');
+    protectedAnswer.onDelta('fixture-key');assert.equal(protectedAnswer.read(),undefined);
+  }finally{if(previous===undefined)delete process.env.APIX_PREVIEW_FIXTURE;else process.env.APIX_PREVIEW_FIXTURE=previous;}
+});
+
 const unknownEvent=s=>s.events.find(e=>e.kind==='process_unknown'&&e.body.resource==='model_transport');
 
 test('production assembly uses the tested inference adapter',async()=>{

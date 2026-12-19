@@ -31,6 +31,7 @@ import type {createRuntimeInteractions} from '../agents/runtime-interactions.js'
 import {createToolRegistry,builtinTools,type ToolDefinition} from './tool-registry.js';
 import {createContextOutputs,compactPrefix,estimateTokens,contextWindow,contextTarget,promptBudget,trimHistory} from './assistant-context.js';
 import {createProjectMemory,sensitiveMemory,type ProjectMemory} from './project-memory.js';
+import {createLiveAnswer,type AnswerDelta} from './live-answer.js';
 import {historyColumns} from './chat-history.js';
 import {verificationContract,contractCurrent,verificationFingerprint,isVerificationInputError,type VerificationContract} from './assistant-verification.js';
 import {CommandSafetyError} from './assistant-commands.js';
@@ -72,7 +73,7 @@ interface Dependencies extends Store,ToolDispatchHost {
   reuseAgentSetup?(projectId:string,args:Record<string,unknown>):unknown;
   autoDeliveryVersion?(projectId:string,contract:VerificationContract|null):string|null;
   describe(session:AssistantSession):unknown;
-  infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor):Promise<string>;
+  infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor,onDelta?:AnswerDelta):Promise<string>;
   fingerprint(projectId:string):string|Promise<string>;
   child(id:string):{status:string;complete:boolean;cancelled?:boolean;details:unknown};
   attentionSession?(projectId:string,excludeId:string|null):{childSessionId:string;reason:string;taskId:string|null;fingerprint?:string|null;title?:string;unlinked?:boolean;canResume?:boolean}|null;
@@ -119,6 +120,19 @@ function mergeConstraints(input:unknown,previous:string[]){
   const unique=[...new Set([...previous,...next])].filter(c=>c.length<=160&&!sensitiveMemory(c));
   return unique.slice(0,8);
 }
+/** 仅明确的聊天和咨询延迟基线；工程请求和不明确的指令沿用完整交付流程。 */
+function ordinaryChat(value:string){
+  const text=value.normalize('NFKC').trim();
+  const engineering=/项目|仓库|工作区|工作目录|代码库|文件|目录|工程|改动|修改|修复|实现|重构|提交|部署|构建|运行|执行|验收|交付|核对|检查|扫描|委派|任务|基线|补丁|删掉|删除|写入|\b(?:project|repo|repository|workspace|files?|build|deploy|implement|fix|edit|write|run|verify|commit|task|patch|delete|git|npm)\b/i;
+  // “运行时类型”“方法在执行期间抛错”是时间或概念。明确发给助手的命令仍优先，
+  // 其余文字继续逐项检查，以免混合请求里的修改、运行测试等操作被问号掩盖。
+  if(!text||/(?:请|帮我|替我|给我|直接|立即|先|再|麻烦你)\s*(?:运行|执行)/u.test(text))return false;
+  const intent=text.replace(/(?:运行|执行)(?:时(?!钟)|期间?|过程中)/gu,'');
+  if(engineering.test(intent))return false;
+  const greeting=/^(?:你好|您好|嗨|哈[喽啰]|早上好|上午好|中午好|下午好|晚上好|早安|午安|晚安|在吗|在么|在不在|谢谢|多谢|hello\b|hi\b|hey\b|yo\b|thanks?\b)/i;
+  const conversation=/^(?:聊聊|请问|咨询|再详细|继续讲|举个例子|请?(?:只|仅)?(?:回复|回答|说|解释|介绍|讲讲|翻译|推荐|用.{0,20}(?:话|解释|说明|介绍|回答)|简述|概括)|帮我(?:解释|介绍|翻译|推荐)|(?:please )?(?:just |only )?(?:reply|respond|answer|explain)\b|what\b|how\b|why\b)|什么|怎么|如何|为什么|区别|多少|等于几|是谁|[?吗呢]$/i;
+  return greeting.test(text)||conversation.test(text)||/^(?:请)?(?:重新回答|重答|再讲一遍|再解释一下)/u.test(text);
+}
 
 /**
  * createAssistantLoop - 创建助手主循环实例，是整个 AI 助手的核心驱动引擎
@@ -136,7 +150,43 @@ export function createAssistantLoop(deps:Dependencies){
   const busy=new Set<string>();
   /** controllers — 每个会话的 AbortController，用于中断正在进行的 LLM 推理或工具执行 */
   const controllers=new Map<string,AbortController>();
+  const previews=new Map<string,{version:number;policy:number;read:()=>string|undefined}>();
   const unsavedSafety=new Map<string,string>();
+  const phases=new Map<string,'preparing'|'generating'|'retrying'|'checking'>();
+  function streamPhase(id:string,phase:'preparing'|'generating'|'retrying'|'checking'){
+    if(!busy.has(id))return;
+    phases.set(id,phase);changedStream(id);
+  }
+  const subscribers=new Map<string,Set<()=>void>>();
+  function changedStream(id:string){
+    for(const schedule of subscribers.get(id)??[])schedule();
+  }
+  function visibleAnswer(s:AssistantSession){
+    const preview=previews.get(s.id);
+    if(!preview||preview.version!==s.version||s.status!=='running'||unsavedSafety.has(s.id)||
+       controllers.get(s.id)?.signal.aborted||preview.policy!==deps.policy(s.project_id).version)return;
+    return preview.read();
+  }
+  // 不在每帧执行 details() 的交付检查或投影整页历史。订阅期间仍复核会话和权限。
+  function turnStream(id:string,projectId:string){
+    const session=get(id);
+    if(!projectId||session.project_id!==projectId||session.message_channel)throw new Error('请选择当前项目的主对话');
+    const read=()=>{
+      const s=get(id);
+      if(s.project_id!==projectId||s.message_channel||unsavedSafety.has(id))return;
+      const last=row<{id:number;kind:string;tool:string|null}>(
+        "SELECT id,kind,CASE WHEN kind='tool_started' THEN json_extract(body,'$.tool') END AS tool FROM assistant_events WHERE session_id=? ORDER BY id DESC LIMIT 1",id);
+      const tool=last?.tool&&/^[a-zA-Z0-9_.-]{1,80}$/.test(last.tool)?last.tool:undefined;
+      const phase=last?.kind==='tool_started'?'tool':phases.get(id)??'preparing';
+      return {version:s.version,status:s.status,step:s.steps,phase,tool,cursor:last?.id??0,text:visibleAnswer(s)??''};
+    };
+    function subscribe(schedule:()=>void){
+      const group=subscribers.get(id)??new Set<()=>void>();
+      subscribers.set(id,group);group.add(schedule);
+      return ()=>{group.delete(schedule);if(!group.size)subscribers.delete(id);};
+    }
+    return {read,subscribe};
+  }
   ensureModuleSchema(db, "assistant-assistant-loop");
   const memory=deps.memory??createProjectMemory(deps), media=createMessageMedia(deps);
   ensureModuleSchema(db, "assistant-assistant-loop-2");
@@ -179,9 +229,13 @@ export function createAssistantLoop(deps:Dependencies){
   db.prepare("UPDATE assistant_sessions SET status='attention',pending=NULL,version=version+1,updated_at=? WHERE status='running'").run(now());
   const get=(id:string)=>{const s=row<AssistantSession>('SELECT * FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',id);if(!s)throw new Error('对话不存在或已归档/删除，请先恢复');return {...s,task_id:deliveries.current(id)?.id??null};};
   function assertSession(s:AssistantSession){if(get(s.id).version!==s.version)throw Object.assign(new Error('扫描期间会话已变化，请刷新后重试'),{code:'SESSION_CHANGED'});}
-  const event=(id:string,role:string,kind:string,body:unknown)=>db.prepare('INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,?,?,?,?)').run(id,role,kind,JSON.stringify(body),now());
+  function event(id:string,role:string,kind:string,body:unknown){
+    const saved=db.prepare('INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,?,?,?,?)').run(id,role,kind,JSON.stringify(body),now());
+    changedStream(id);
+    return saved;
+  }
   for(const s of interrupted)event(s.id,'system','restart_interrupted',{content:'服务重启中断了运行。请检查记录中的进程、委派与工具结果；不会自动重放未确认操作。'});
-  function update(id:string,status:string){db.prepare('UPDATE assistant_sessions SET status=?,version=version+1,updated_at=? WHERE id=?').run(status,now(),id);}
+  function update(id:string,status:string){db.prepare('UPDATE assistant_sessions SET status=?,version=version+1,updated_at=? WHERE id=?').run(status,now(),id);changedStream(id);}
   function eventPage(id:string,before?:unknown){get(id);const cursor=before===undefined?Number.MAX_SAFE_INTEGER:Number(before);if(!Number.isSafeInteger(cursor)||cursor<1)throw new Error('历史游标无效');const events=outputs.history(id,rows<Event>('SELECT * FROM assistant_events WHERE session_id=? AND id<? ORDER BY id DESC LIMIT 100',id,cursor).reverse());const first=events[0]?.id;return {events,previousEventId:first&&row('SELECT id FROM assistant_events WHERE session_id=? AND id<? LIMIT 1',id,first)?first:null};}
   function contract(s:AssistantSession):VerificationContract|null {const saved=row<{body:string}>("SELECT e.body FROM assistant_events e JOIN assistant_sessions s ON s.id=e.session_id WHERE s.project_id=? AND e.kind='verification_contract' ORDER BY e.id DESC LIMIT 1",s.project_id);return saved?JSON.parse(saved.body):null;}
   async function projectJob(projectId:string,operation:string,args:unknown[]){const root=deps.projectRoot?.(projectId),result=await projectIo(operation,args);if(root!==deps.projectRoot?.(projectId))throw new Error('扫描期间项目路径已变化，请重新检查');return result;}
@@ -244,7 +298,9 @@ export function createAssistantLoop(deps:Dependencies){
     const wasBusy=busy.has(id);let s=get(id),verification=await verificationState(s),review=await deliveries.state(s,verification);const fresh=get(id),changed=fresh.version!==s.version||wasBusy!==busy.has(id);
     if(changed&&!attempt)continue;
     if(changed){s=fresh;verification={verificationStatus:s.needs_verification?'not_run':'not_required',contract:contract(s),checks:[]};review={...review,task:deliveries.current(id),latestDelivery:null,baselineReady:false};}
-    return {...s,workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    const liveAnswer=changed?undefined:visibleAnswer(s);
+    const chatRecoveryAvailable=!changed&&recoverableChat(s);
+    return {...s,streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
@@ -347,6 +403,53 @@ export function createAssistantLoop(deps:Dependencies){
     return await details(id);
   }
 
+  function deferredChat(id:string){
+    const task=deliveries.current(id);
+    if(!task)return false;
+    const baseline=row<{kind:string}>(`SELECT kind FROM assistant_events WHERE session_id=?
+      AND kind IN ('task_baseline_deferred','task_baseline_required','task_baseline','task_baseline_limited')
+      AND json_extract(body,'$.taskId')=? ORDER BY id DESC LIMIT 1`,id,task.id);
+    return baseline?.kind==='task_baseline_deferred'&&!row(`SELECT id FROM assistant_events WHERE session_id=? AND id>? AND kind='tool_started' AND (
+      json_extract(body,'$.changesWorkspace')=1 OR json_extract(body,'$.tool') IN ('run_command','verify','run_check','delegate','delegate_subagent')) LIMIT 1`,id,task.startedEventId);
+  }
+  // 旧版把纯咨询的扫描失败写成了待验收。仅在原任务的完整记录能解释该标记时恢复。
+  // 白名单之外的事件（工具、审批、真实基线、交付反馈、恢复异常等）都按原工程流程处理。
+  function recoverableChat(s:AssistantSession){
+    if(s.status!=='attention'||!s.needs_verification||s.verification||s.message_channel||s.child_session_id||s.pending||
+       busy.has(s.id)||unsavedSafety.has(s.id)||effects.pending(s.id)||contract(s))return false;
+    const task=deliveries.current(s.id);
+    if(!task)return false;
+    const history=rows<{kind:string;body:string}>(`SELECT kind,CASE WHEN kind IN ('message','completion_rejected','completion_unobserved','task_baseline_limited') THEN body ELSE '{}' END AS body
+      FROM assistant_events WHERE session_id=? AND id>? ORDER BY id`,s.id,task.startedEventId);
+    if(history[0]?.kind!=='message'||history.at(-1)?.kind!=='answer')return false;
+    let limited=false,unobserved=false,rejected=false;
+    for(const e of history){
+      switch(e.kind){
+        case 'message':{
+          const {content,attachments}=JSON.parse(e.body);
+          if(attachments||typeof content!=='string'||!ordinaryChat(content))return false;
+          if(e===history[0]&&content.slice(0,4000).trim()!==task.description)return false;
+          limited=false;rejected=false;
+          break;
+        }
+        case 'task_baseline_limited':limited=JSON.parse(e.body).taskId===task.id;break;
+        case 'completion_unobserved':unobserved=limited&&JSON.parse(e.body).taskId===task.id;break;
+        case 'completion_rejected':{
+          const failure=JSON.parse(e.body);
+          if(!limited||!unobserved||failure.verificationStatus!=='needs_review'||failure.contract)return false;
+          rejected=true;break;
+        }
+        case 'task_baseline_deferred':case 'task_baseline_required':case 'context_budget':case 'memory_recalled':
+        case 'delivery_record':case 'delivery_summary':case 'answer':break;
+        default:return false;
+      }
+    }
+    return rejected;
+  }
+  function restoreChat(s:AssistantSession){
+    event(s.id,'system','task_baseline_deferred',{taskId:s.task_id,reason:'旧版误将技术问答当成工程任务，原任务无工具操作，按普通咨询继续'});
+    db.prepare('UPDATE assistant_sessions SET needs_verification=0 WHERE id=?').run(s.id);
+  }
   async function acceptMessage(id:string,envelope:MessageEnvelope){
     const s=get(id), requestId=envelope.id;
     if((s.message_channel??'web')!==envelope.channel)throw new ToolError('CHANNEL_SCOPE','请通过原渠道发送消息','correct_input',{},403);
@@ -363,7 +466,10 @@ export function createAssistantLoop(deps:Dependencies){
     if(s.child_session_id&&['completed','stopped'].includes(s.status))throw new Error('原委派尚未处理，请先检查');
     const nextTask=/^(?:下一任务|新任务)[：:]\s*([\s\S]+)$/.exec(content)?.[1];
     if(nextTask&&!s.message_channel)admitReview(s);
+    const taskBefore=deliveries.current(id);
+    const chat=!s.message_channel&&!attachments.length&&!nextTask&&ordinaryChat(messageText);
     db.exec('SAVEPOINT assistant_message');try{
+      if(chat&&recoverableChat(s))restoreChat(s);
       if(!s.message_channel&&nextTask){
         deliveries.start(s,text(nextTask,4000));
         db.prepare('UPDATE assistant_sessions SET needs_verification=0,verification=NULL WHERE id=?').run(id);
@@ -374,7 +480,19 @@ export function createAssistantLoop(deps:Dependencies){
       if(typeof requestId==='string')db.prepare('INSERT INTO assistant_message_requests VALUES (?,?,?,?,?)').run(id,requestId,contentHash,Number(saved.lastInsertRowid),now());
       db.prepare("UPDATE assistant_sessions SET title=CASE WHEN title='新对话' THEN ? ELSE title END,steps=0,status='running',version=version+1,started_at=?,updated_at=? WHERE id=?").run(content.slice(0,80),now(),now(),id);db.exec('RELEASE assistant_message');
     }catch(error){db.exec('ROLLBACK TO assistant_message;RELEASE assistant_message');throw error;}
-    if(!s.message_channel){const baselineTask=deliveries.current(id);try{await deliveries.ensureBaseline(get(id));}catch(e){event(id,'system','task_baseline_limited',{taskId:baselineTask?.id,reason:safeError(e)});}}
+    if(!s.message_channel){
+      const task=deliveries.current(id);
+      if(task){
+        const deferred=taskBefore?.id===task.id&&deferredChat(id);
+        if(chat&&taskBefore?.id!==task.id){
+          event(id,'system','task_baseline_deferred',{taskId:task.id});
+        }else if(!chat||!deferred){
+          // 先撤销聊天凭据，避免旧推理在异步扫描期间切轮时沿用它。
+          if(deferred)event(id,'system','task_baseline_required',{taskId:task.id});
+          try{await deliveries.ensureBaseline(get(id));}catch(e){event(id,'system','task_baseline_limited',{taskId:task.id,reason:safeError(e)});}
+        }
+      }
+    }
     kick(id);
   }
   function request(id:string,pending:Record<string,unknown>){db.exec('SAVEPOINT assistant_request');try{db.prepare("UPDATE assistant_sessions SET pending=?,status='waiting_user',version=version+1,updated_at=? WHERE id=?").run(JSON.stringify({...pending,id:randomUUID()}),now(),id);event(id,'assistant','request',redactPending(pending));db.exec('RELEASE assistant_request');}catch(error){db.exec('ROLLBACK TO assistant_request;RELEASE assistant_request');throw error;}}
@@ -438,11 +556,14 @@ export function createAssistantLoop(deps:Dependencies){
       memoryEvidence=explicit?latest?.id??null:experience?.id??null;
       if(!evidence||(!explicit&&!experience)){event(id,'tool','tool_result',{tool,ok:false,error:'只保存有本轮明确约定或已观察工具证据的主题记忆；未保存普通对话'});return true;}
     }
+    if(definition.changesWorkspace||['run_command','verify','run_check','delegate','delegate_subagent'].includes(tool)){
+      try{await deliveries.ensureBaseline(s);}catch(error){try{event(id,'system','task_baseline_limited',{taskId:deliveries.current(id)?.id,reason:safeError(error)});}catch{}throw error;}
+    }
     const effectFingerprint=async ()=>tool.startsWith('mcp_')||!definition.changesWorkspace&&tool!=='run_check'?'host_metadata':(await currentFingerprint(s.project_id));
     const beforeEffect=!readonly?await effectFingerprint():undefined;assertSession(s);if(controllers.get(id)?.signal.aborted||deps.policy(s.project_id).version!==policy.version)throw new Error('扫描期间执行授权已变化');
     const receipt=!readonly?effects.begin(id,s.task_id??undefined,tool,args,beforeEffect!,String(definition.version??'builtin')+':'+policy.version+(tool==='run_check'?':'+contract(s)?.version:'')):null;
     if(receipt?.reused){event(id,'tool','tool_result',{tool,ok:true,result:receipt.result,operationId:receipt.id,reused:true});event(id,'system','operation_reused',{content:'该操作已有已确认结果，已复用记录，未再次执行：'+tool,operationId:receipt.id});return true;}
-    const controller=controllers.get(id)!;if(definition.changesWorkspace||['run_command','verify','run_check'].includes(tool))(await deliveries.ensureBaseline(s));assertSession(s);if(controller.signal.aborted||deps.policy(s.project_id).version!==policy.version)throw new Error('扫描期间执行授权已变化');event(id,'assistant','tool_started',{tool,args:redact(args),taskId:s.task_id,changesWorkspace:definition.changesWorkspace===true});
+    const controller=controllers.get(id)!;assertSession(s);if(controller.signal.aborted||deps.policy(s.project_id).version!==policy.version)throw new Error('扫描期间执行授权已变化');event(id,'assistant','tool_started',{tool,args:redact(args),taskId:s.task_id,changesWorkspace:definition.changesWorkspace===true});
     let diagnosticBefore:string|undefined;if(!s.needs_verification&&['run_command','verify'].includes(tool)){try{diagnosticBefore=(await currentFingerprint(s.project_id));}catch{}}
     if(tool==='run_check')db.prepare('UPDATE assistant_sessions SET needs_verification=1 WHERE id=?').run(id);
     if(definition.changesWorkspace)db.prepare('UPDATE assistant_sessions SET needs_verification=1,verification=NULL WHERE id=?').run(id);
@@ -591,6 +712,7 @@ export function createAssistantLoop(deps:Dependencies){
       while(get(id).status==='running'){
         let s=get(id);if(s.steps>=progress.settings(s.project_id).maxCalls||Date.now()-Date.parse(s.started_at)>progress.settings(s.project_id).maxMs)throw new Error('达到本轮模型步骤或时间预算；请检查后继续');
         // 第 1 阶段：组装上下文（含记忆召回、历史折叠、Token 预算控制）
+        streamPhase(id,'preparing');
         let preparedContext:Awaited<ReturnType<typeof context>>;
         try{preparedContext=await context(s);}catch(error){if((error as {code?:string})?.code==='SESSION_CHANGED'&&get(id).status==='running'){if(++contextRestarts>3)throw new Error('会话在上下文组装期间反复变化，已停止本轮；请刷新后重新发送');continue;}throw error;}
         const currentContext=preparedContext.value;s=get(id);if(s.status!=='running')break;
@@ -598,8 +720,18 @@ export function createAssistantLoop(deps:Dependencies){
         // 第 2 阶段：拼接系统指令 + 工具目录 + 上下文，发送给 LLM
         const {prompt,descriptor}=preparedContext.rendered??legacyAssistantPrompt(workInstruction(s.work_mode),catalog(s).tools,currentContext);
         let decision:Record<string,unknown>;let malformed='';
-        try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor);decision=parseAction(malformed);}catch(error){if(!(error instanceof SyntaxError))throw error;
+        // 只读工具后的普通问答也可继续预览。写入、委派、知识库证据与交付结论等待正式事件。
+        const preview=!s.needs_verification&&!s.child_session_id&&!knowledge?.hasReference(id)&&deferredChat(id)?createLiveAnswer():null;
+        if(preview)previews.set(id,{version:revision,policy:deps.policy(s.project_id).version,read:preview.read});
+        const delta:AnswerDelta|undefined=preview?(part,env)=>{preview.onDelta(part,env);changedStream(id);}:undefined;
+        streamPhase(id,'generating');
+        try{
+          try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor,delta);}
+          finally{previews.delete(id);changedStream(id);}
+          decision=parseAction(malformed);
+        }catch(error){if(!(error instanceof SyntaxError))throw error;
           // 格式修复：LLM 首次返回非 JSON 时，发送一次纠正提示要求严格 JSON 格式
+          streamPhase(id,'retrying');
           event(id,'system','protocol_repair',{content:'模型未按 JSON 动作契约回复，正在请求一次格式纠正；未执行任何工具。'});
           const fresh=get(id);if(fresh.status!=='running'||fresh.version!==revision)continue;if(fresh.steps>=progress.settings(fresh.project_id).maxCalls)throw new Error('已达到本轮步数上限，未执行格式无效的操作');
           db.prepare('UPDATE assistant_sessions SET steps=steps+1 WHERE id=?').run(id);
@@ -635,6 +767,7 @@ export function createAssistantLoop(deps:Dependencies){
         }
         // --- finish: 任务完成或阻塞，生成最终输出并创建交付记录 ---
         if(decision.action==='finish'){
+          streamPhase(id,'checking');
           let content=text(decision.message,10000);knowledge?.citations(id,s.project_id,content);if(knowledge)content=knowledge.answerEvidence(id,content);if(!['completed','blocked'].includes(String(decision.outcome)))throw new Error('交付结果无效');
           if(s.child_session_id&&(decision.outcome==='completed'||['running','queued'].includes(deps.child(s.child_session_id).status))){
             if(decision.outcome==='blocked')event(id,'system','supervision_waiting',{content:'员工仍在执行、排队或自动恢复，ApiX 将继续监督；当前没有把流程标记为失败。'});
@@ -656,14 +789,17 @@ export function createAssistantLoop(deps:Dependencies){
             }
           }
           if(decision.outcome==='completed'&&!s.needs_verification){
-            const observed=await deliveries.observe(s);if(controllers.get(id)!.signal.aborted)break;if(get(id).version!==s.version)continue;
-            if(observed.changes.length){db.prepare('UPDATE assistant_sessions SET needs_verification=1,verification=NULL WHERE id=?').run(id);s=get(id);}
-            // 观察不到 ≠ 没有改动。存在项目根与交付任务、却拿不到基线时（例如基线扫描受限），
-            // 无法断言"什么都没改"，不能把它当成已确认的空改动直接完成。
-            // 此时要求核对：有验收契约就按契约验，没有就停在 needs_review。
-            else if(!observed.observed&&deps.projectRoot&&deliveries.current(id)){
-              event(id,'system','completion_unobserved',{content:'本次无法建立任务基线，无法确认工作区是否有改动；已要求核对，不视为已确认的空改动。',taskId:deliveries.current(id)?.id});
-              db.prepare('UPDATE assistant_sessions SET needs_verification=1,verification=NULL WHERE id=?').run(id);s=get(id);
+            const task=deliveries.current(id);
+            if(!deferredChat(id)){
+              const observed=await deliveries.observe(s);if(controllers.get(id)!.signal.aborted)break;if(get(id).version!==s.version)continue;
+              if(observed.changes.length){db.prepare('UPDATE assistant_sessions SET needs_verification=1,verification=NULL WHERE id=?').run(id);s=get(id);}
+              // 观察不到 ≠ 没有改动。存在项目根与交付任务、却拿不到基线时（例如基线扫描受限），
+              // 无法断言"什么都没改"，不能把它当成已确认的空改动直接完成。
+              // 此时要求核对：有验收契约就按契约验，没有就停在 needs_review。
+              else if(!observed.observed&&deps.projectRoot&&task){
+                event(id,'system','completion_unobserved',{content:'本次无法建立任务基线，无法确认工作区是否有改动；已要求核对，不视为已确认的空改动。',taskId:task.id});
+                db.prepare('UPDATE assistant_sessions SET needs_verification=1,verification=NULL WHERE id=?').run(id);s=get(id);
+              }
             }
           }
           if(decision.outcome==='completed'&&s.needs_verification){const state=(await verificationState(s));if(controllers.get(id)!.signal.aborted)break;if(get(id).version!==s.version)continue;if(state.verificationStatus!=='verified'){event(id,'tool','completion_rejected',{error:'缺少当前代码和契约的全部可信检查证据',...state});if(state.verificationStatus==='needs_review'||state.verificationStatus==='unknown'){event(id,'assistant','answer',{content:'交付尚未通过可信验证，需要审查。请核对验收契约、代码与真实执行证据；模型的完成声明不构成验收。'});update(id,'attention');break;}continue;}event(id,'system','delivery_verified',state);}
@@ -689,7 +825,7 @@ export function createAssistantLoop(deps:Dependencies){
         const tool=String(decision.tool),args=object(decision.args);event(id,'assistant','activity',{content:sensitiveMemory(String(decision.message))?'正在处理（敏感描述已隐藏）':text(decision.message,2000)});
         if(!await execute(id,tool,args))break;
       }
-    }finally{clearTimeout(deadline);controllers.delete(id);busy.delete(id);}
+    }finally{clearTimeout(deadline);controllers.delete(id);busy.delete(id);phases.delete(id);changedStream(id);}
   }
   /**
    * reply - 处理用户对助手请求的回答（审批/选择/澄清）
@@ -729,7 +865,21 @@ export function createAssistantLoop(deps:Dependencies){
       }catch(e){db.exec('ROLLBACK TO model_retry_request;RELEASE model_retry_request');throw e;}
       kick(id);return await details(id);
     }
-    if(busy.has(id)||!['attention','stopped'].includes(s.status)&&!unsavedSafety.has(id)||input.version!==s.version||input.confirmed!==true)throw new Error('请检查执行结果、确认原进程已停止并使用最新版本恢复');await deps.commandState?.(s,'resume');assertSession(s);db.exec('SAVEPOINT recovery_resume');try{effects.reconcile(id);event(id,'user','resumed',{confirmed:true});db.prepare("UPDATE assistant_sessions SET status=CASE WHEN child_session_id IS NULL THEN 'running' ELSE 'waiting_agents' END,steps=0,started_at=?,version=version+1 WHERE id=?").run(now(),id);db.exec('RELEASE recovery_resume');}catch(e){db.exec('ROLLBACK TO recovery_resume;RELEASE recovery_resume');throw e;}unsavedSafety.delete(id);kick(id);return (await details(id));}
+    if(busy.has(id)||!['attention','stopped'].includes(s.status)&&!unsavedSafety.has(id)||input.version!==s.version||input.confirmed!==true)throw new Error('请检查执行结果、确认原进程已停止并使用最新版本恢复');
+    const retryChat=recoverableChat(s);
+    await deps.commandState?.(s,retryChat?'message':'resume');
+    assertSession(s);
+    db.exec('SAVEPOINT recovery_resume');try{
+      if(retryChat){
+        if(!recoverableChat(s))throw new Error('问答状态已变化，请刷新后重试');
+        restoreChat(s);
+      }else effects.reconcile(id);
+      event(id,'user','resumed',{confirmed:true,...(retryChat?{content:'请重新回答上一条技术问题。'}:{})});
+      db.prepare("UPDATE assistant_sessions SET status=CASE WHEN child_session_id IS NULL THEN 'running' ELSE 'waiting_agents' END,steps=0,started_at=?,version=version+1 WHERE id=?").run(now(),id);
+      db.exec('RELEASE recovery_resume');
+    }catch(e){db.exec('ROLLBACK TO recovery_resume;RELEASE recovery_resume');throw e;}
+    unsavedSafety.delete(id);kick(id);return (await details(id));
+  }
   /**
    * tick - 监督委派任务的状态变化，决定是否需要唤醒主循环
    * @param childId - 可选的子会话 ID，只检查特定子任务
@@ -828,5 +978,5 @@ export function createAssistantLoop(deps:Dependencies){
     kick(session.id);
     return {woken:true,sessionId:session.id};
   }
-  return {setWorkMode,setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
+  return {turnStream,streamPhase,setWorkMode,setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
 }
