@@ -1,19 +1,28 @@
+import {mountCliPicker,mountCliChat,type CliChoice} from './cli-conversations.js';
 import {Terminal} from '/xterm.mjs';
 import {FitAddon} from '/addon-fit.mjs';
 
-export function mountTerminals(root:HTMLElement,project:()=>string,open:(id:string)=>void) {
+export function mountTerminals(root:HTMLElement,project:()=>string,open:(id:string,title?:string)=>void) {
   const button = root.querySelector<HTMLButtonElement>('#workspace-terminal')!;
   const main = root.querySelector<HTMLElement>('.assistant-main')!;
-  const panes = new Map<string,ReturnType<typeof createPane>>();
+  const panes = new Map<string,ReturnType<typeof createPane> & {cli?:CliChoice;title?:string}>();
   let serial = 0;
   function close(id:string) {
     panes.get(id)?.dispose();
     panes.delete(id);
   }
-  function start(id:string) {
+  const clearPicker=mountCliPicker(root.querySelector<HTMLElement>('#workspace-cli')!,project,cli=>{
+    for (const [key,pane] of panes) {
+      if (cli.id && pane.cli?.runtime===cli.runtime && pane.cli.id===cli.id) return open(key,pane.title);
+    }
+    if (panes.size>=6) return window.alert('请先关闭一个终端，最多打开 6 个');
+    start(String(++serial),cli);
+  });
+  function start(id:string,cli?:CliChoice) {
     close(id);
-    panes.set(id,createPane(main,project(),()=>start(id)));
-    open(id);
+    const title=cli?cli.runtime.toUpperCase()+' #'+id:undefined;
+    panes.set(id,{...createPane(main,project(),()=>start(id,cli),cli),cli,title});
+    open(id,title);
   }
   button.onclick = ()=>{
     if (!project()) return window.alert('请先选择本机项目');
@@ -26,7 +35,7 @@ export function mountTerminals(root:HTMLElement,project:()=>string,open:(id:stri
       if (!event.repeat) button.click();
     }
   },true);
-  function clear() { for (const id of panes.keys()) close(id); }
+  function clear() { clearPicker(); for (const id of panes.keys()) close(id); }
   return {close,clear,show(id:string) {
     root.classList.toggle('using-terminal',!!id);
     for (const [key,pane] of panes) pane.element.hidden = key!==id;
@@ -34,7 +43,7 @@ export function mountTerminals(root:HTMLElement,project:()=>string,open:(id:stri
   }};
 }
 
-function createPane(main:HTMLElement,project:string,restart:()=>void) {
+function createPane(main:HTMLElement,project:string,restart:()=>void,cli?:CliChoice) {
   const element = document.createElement('section');
   element.className = 'terminal-pane';
   element.innerHTML = `<div class="terminal-tools">
@@ -49,7 +58,18 @@ function createPane(main:HTMLElement,project:string,restart:()=>void) {
   const fit = new FitAddon();
   terminal.loadAddon(fit);
   terminal.open(screen);
-  const socket = new WebSocket(`ws://${location.host}/api/projects/${encodeURIComponent(project)}/terminal`);
+  // xterm 按组合开始前的文本长度截取新增字符。Chromium 选词后可能把光标放回开头。
+  const input=terminal.textarea!;
+  let pendingReset:number|undefined;
+  input.addEventListener('compositionstart',()=>window.clearTimeout(pendingReset));
+  input.addEventListener('compositionend',()=>{
+    // xterm 在自己的零延时回调里读取选词。下一轮组合已开始时不能清空。
+    pendingReset=window.setTimeout(()=>{input.value='';},0);
+  });
+  const route=cli?'cli/'+cli.runtime+(cli.id?'/'+cli.id:''):'terminal';
+  const socket = new WebSocket(`ws://${location.host}/api/projects/${encodeURIComponent(project)}/${route}`);
+  socket.binaryType='arraybuffer';
+  const chat=cli?mountCliChat(element,cli,send,()=>terminal.focus()):undefined;
   function send(...frame:unknown[]) {
     if (socket.readyState===WebSocket.OPEN) socket.send(JSON.stringify(frame));
   }
@@ -72,7 +92,7 @@ function createPane(main:HTMLElement,project:string,restart:()=>void) {
   terminal.onResize(({cols,rows})=>send('resize',cols,rows));
   terminal.onData(data=>{
     if (data.length>10000) { status.textContent='粘贴过长，请分段输入（最多 10000 字符）'; return; }
-    send('input',data);
+    send(cli?'key':'input',data);
   });
   terminal.attachCustomKeyEventHandler(event=>{
     if (!event.ctrlKey || event.altKey) return true;
@@ -89,15 +109,19 @@ function createPane(main:HTMLElement,project:string,restart:()=>void) {
     status.textContent='';
     send('resize',terminal.cols,terminal.rows);
   };
-  socket.onmessage = event=>terminal.write(event.data,()=>send('ack',event.data.length));
+  socket.onmessage = event=>{
+    if (typeof event.data==='string') terminal.write(event.data,()=>send('ack',event.data.length));
+    else {chat?.snapshot(event.data);send('resize',terminal.cols,terminal.rows);}
+  };
   socket.onclose = event=>{
+    chat?.disable();
     terminal.options.disableStdin=true;
     status.textContent=event.reason||'连接中断，请检查本机服务与所有者登录状态';
     retry.hidden=false;
   };
   retry.onclick=restart;
   element.querySelector<HTMLButtonElement>('[data-clear]')!.onclick=()=>{terminal.clear();terminal.focus();};
-  return {element,focus(){resize();terminal.focus();},dispose(){
+  return {element,focus(){resize();if (chat) chat.focus();else terminal.focus();},dispose(){
     colors.disconnect(); dark.removeEventListener('change',theme); observer.disconnect();
     socket.onmessage=socket.onclose=null;
     socket.close(); terminal.dispose(); element.remove();
