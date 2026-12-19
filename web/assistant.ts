@@ -5,7 +5,7 @@ import {mountPersonalMemory} from './personal-memory.js';
 import {mountBotItems} from './bot-items.js';
 import {mountBotOps} from './bot-ops.js';
 import {tokenUsageView} from './token-usage-view.js';
-import {readAttachments} from './assistant-media.js';
+import {extractClipboardImages,formatAttachmentSize,readAttachments} from './assistant-media.js';
 import {html} from './html.js';
 import {deliveryView} from './delivery-view.js';
 import {conversationModelPicker} from './conversation-model.js';
@@ -39,20 +39,21 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-files-toggle" class="text-action" aria-expanded="false" aria-controls="assistant-files-pane" aria-label="文件" title="文件"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="action-label">文件</span></button>
   <button id="assistant-advanced" class="text-action" hidden aria-label="协作进度" title="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="action-label">协作进度</span></button>
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
-  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-work-mode">
-  <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
-    <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
-  </select></label>
-  <span id="work-mode-hint" role="status"></span>
-  <button type="button" class="text-action" popovertarget="team-setup">团队设置</button>
-  <section id="team-setup" popover aria-label="团队协作设置">
-    <strong>团队协作</strong><p>工作模式只决定如何分工，执行权限单独设置。自动协作需要项目授权和所选角色授权，并在自主交付中批准验收命令。切换模式不会授权。</p>
-    <button type="button" class="outline-button" data-team-setup="roles">团队管理</button>
-    <button type="button" class="outline-button" data-team-setup="workflow">项目与角色授权</button>
-    <button type="button" class="outline-button" data-team-setup="autonomy">自主交付与验收命令</button>
-  </section>
-</div><div class="assistant-compose-toolbar">
+  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-compose-toolbar">
   <div class="assistant-compose-mode">
+    <div class="assistant-work-mode">
+      <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
+        <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
+      </select></label>
+      <span id="work-mode-hint" role="status"></span>
+      <button type="button" class="text-action" popovertarget="team-setup">团队设置</button>
+      <section id="team-setup" popover aria-label="团队协作设置">
+        <strong>团队协作</strong><p>工作模式只决定如何分工，执行权限单独设置。自动协作需要项目授权和所选角色授权，并在自主交付中批准验收命令。切换模式不会授权。</p>
+        <button type="button" class="outline-button" data-team-setup="roles">团队管理</button>
+        <button type="button" class="outline-button" data-team-setup="workflow">项目与角色授权</button>
+        <button type="button" class="outline-button" data-team-setup="autonomy">自主交付与验收命令</button>
+      </section>
+    </div>
     <label class="assistant-mode" data-risk="high"><select id="assistant-execution-mode" aria-label="执行方式" aria-describedby="assistant-mode-hint">
       <option value="full_access">自动执行</option><option value="ask_approval">逐次确认</option><option value="read_only">只读</option>
     </select></label>
@@ -64,7 +65,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
     <button type="submit" class="send-button" aria-label="发送给 ApiX"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg><span aria-hidden="true">…</span></button>
   </div>
 </div>
-</form><div class="workspace-context"><p id="assistant-compose-project" class="assistant-compose-project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><button type="button" class="text-action" id="assistant-compose-project-name">选择项目</button></p><span id="assistant-msg-count" class="assistant-msg-count" hidden></span><strong hidden id="assistant-project">主对话</strong><span id="assistant-status" class="assistant-status"><i class="assistant-status-dot" data-status="idle" aria-hidden="true"></i><span id="assistant-status-text">等待消息</span></span></div><p id="assistant-mode-source" class="assistant-mode-source" hidden></p><small id="assistant-mode-hint">自动执行可修改文件、运行命令和测试，可能产生模型费用。</small><p id="assistant-channel-hint" hidden>此对话来自外部渠道，请通过原渠道继续。</p></div></section><aside id="assistant-files-pane" class="workspace-files-pane" aria-label="项目文件树与预览" hidden></aside><aside id="assistant-inspector" class="assistant-inspector"><header class="workspace-files-bar"><button type="button" class="files-bar-btn" id="inspector-files" title="切换到文件树" aria-label="切换到文件树"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></button><h2>工作详情</h2><button type="button" class="files-bar-btn" id="inspector-close" title="收起详情" aria-label="收起详情"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header><section><h3>Node/npm 项目接入</h3><button id="npm-diagnose" type="button" class="outline-button">只读诊断项目</button><div id="npm-diagnosis"></div><form id="npm-proposal"><label>允许修改的源码路径（逗号分隔）<input name="paths" value="src" maxlength="1000" required></label><label><input name="network" type="checkbox">批准 npm 公共仓库下载（不包含安装脚本或模型费用）</label><button type="submit" class="outline-button">生成准备与检查方案</button></form><div id="npm-plan"></div></section><p id="assistant-inspect-status">选择项目后开始对话。</p><section><h3>工具与角色</h3><div id="assistant-activity"></div><div id="assistant-child"></div></section><section><h3>本任务交付</h3><div id="assistant-delivery"></div><details><summary>开始下一任务</summary><form id="assistant-task-form"><input name="description" maxlength="4000" placeholder="下一任务目标" aria-label="下一任务目标" required><button type="submit" class="outline-button">开始下一任务并发送</button></form></details></section><section><h3>本会话文件改动</h3><div id="assistant-changes" aria-live="polite">打开详情后读取本会话改过的文件。</div></section><section><h3>Token 用量与优化</h3><button id="assistant-usage-refresh" type="button" class="outline-button">刷新任务用量</button><div id="assistant-usage" aria-live="polite">选择对话后查看任务用量。</div><form id="assistant-optimization"><label>上下文模式<select name="mode"><option value="standard">标准</option><option value="saving">节省</option></select></label><label id="assistant-prompt-strategy" hidden>输入布局<select name="promptStrategy"><option value="legacy">现有布局</option><option value="stable-prefix-v1">稳定布局（试验）</option></select></label><button type="submit" class="outline-button">应用模式</button><small>节省模式按需加载工具参数并折叠较旧结果；完整记录可回读。空闲且安全状态已确认时可修改。</small></form><p id="assistant-optimization-status" role="status"></p></section><section><h3>上下文占用</h3><button id="assistant-context-refresh" type="button" class="outline-button">查看上下文占用</button><div id="assistant-budget" aria-live="polite"></div><form id="assistant-compact"><label>压缩时重点保留<textarea name="focus" maxlength="2000" placeholder="例如：验收标准、未完成事项和文件引用"></textarea></label><button type="submit" class="outline-button">压缩历史</button><small>调用当前模型，按现有费用预算执行；原始记录保留。</small></form></section><section><h3>工作摘要</h3><pre id="assistant-context">暂无压缩摘要；原始记录持续保存。</pre></section><section><h3>项目记忆</h3><div id="assistant-notes"></div><details><summary>添加或修改记忆</summary><form id="assistant-memory"><input name="title" placeholder="记忆标题" maxlength="120" required aria-label="记忆标题"><textarea name="content" placeholder="项目约定或偏好" maxlength="3000" required aria-label="记忆内容"></textarea><button type="submit" class="outline-button">保存记忆</button></form></details></section></aside></div><dialog id="assistant-dialog" class="assistant-dialog" aria-labelledby="assistant-question"><form id="assistant-request"><h2 id="assistant-question"></h2><div id="assistant-options"></div><p id="assistant-request-error" role="alert"></p><textarea id="assistant-choice-text" maxlength="4000" placeholder="也可以补充说明" aria-label="补充回答"></textarea><div class="assistant-request-actions"><button id="assistant-request-dismiss" type="button" class="text-action">稍后处理</button>
+</form><div class="workspace-context"><p id="assistant-compose-project" class="assistant-compose-project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><button type="button" class="text-action" id="assistant-compose-project-name">选择项目</button></p><span id="assistant-msg-count" class="assistant-msg-count" hidden></span><strong hidden id="assistant-project">主对话</strong><span id="assistant-status" class="assistant-status"><i class="assistant-status-dot" data-status="idle" aria-hidden="true"></i><span id="assistant-status-text">等待消息</span></span></div><p id="assistant-mode-source" class="assistant-mode-source" hidden></p><small id="assistant-mode-hint" title="自动执行可修改文件、运行命令和测试，可能产生模型费用。">自动执行（可修改文件、运行命令）· 可能产生费用</small><p id="assistant-channel-hint" hidden>此对话来自外部渠道，请通过原渠道继续。</p></div></section><aside id="assistant-files-pane" class="workspace-files-pane" aria-label="项目文件树与预览" hidden></aside><aside id="assistant-inspector" class="assistant-inspector"><header class="workspace-files-bar"><button type="button" class="files-bar-btn" id="inspector-files" title="切换到文件树" aria-label="切换到文件树"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></button><h2>工作详情</h2><button type="button" class="files-bar-btn" id="inspector-close" title="收起详情" aria-label="收起详情"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header><section><h3>Node/npm 项目接入</h3><button id="npm-diagnose" type="button" class="outline-button">只读诊断项目</button><div id="npm-diagnosis"></div><form id="npm-proposal"><label>允许修改的源码路径（逗号分隔）<input name="paths" value="src" maxlength="1000" required></label><label><input name="network" type="checkbox">批准 npm 公共仓库下载（不包含安装脚本或模型费用）</label><button type="submit" class="outline-button">生成准备与检查方案</button></form><div id="npm-plan"></div></section><p id="assistant-inspect-status">选择项目后开始对话。</p><section><h3>工具与角色</h3><div id="assistant-activity"></div><div id="assistant-child"></div></section><section><h3>本任务交付</h3><div id="assistant-delivery"></div><details><summary>开始下一任务</summary><form id="assistant-task-form"><input name="description" maxlength="4000" placeholder="下一任务目标" aria-label="下一任务目标" required><button type="submit" class="outline-button">开始下一任务并发送</button></form></details></section><section><h3>本会话文件改动</h3><div id="assistant-changes" aria-live="polite">打开详情后读取本会话改过的文件。</div></section><section><h3>Token 用量与优化</h3><button id="assistant-usage-refresh" type="button" class="outline-button">刷新任务用量</button><div id="assistant-usage" aria-live="polite">选择对话后查看任务用量。</div><form id="assistant-optimization"><label>上下文模式<select name="mode"><option value="standard">标准</option><option value="saving">节省</option></select></label><label id="assistant-prompt-strategy" hidden>输入布局<select name="promptStrategy"><option value="legacy">现有布局</option><option value="stable-prefix-v1">稳定布局（试验）</option></select></label><button type="submit" class="outline-button">应用模式</button><small>节省模式按需加载工具参数并折叠较旧结果；完整记录可回读。空闲且安全状态已确认时可修改。</small></form><p id="assistant-optimization-status" role="status"></p></section><section><h3>上下文占用</h3><button id="assistant-context-refresh" type="button" class="outline-button">查看上下文占用</button><div id="assistant-budget" aria-live="polite"></div><form id="assistant-compact"><label>压缩时重点保留<textarea name="focus" maxlength="2000" placeholder="例如：验收标准、未完成事项和文件引用"></textarea></label><button type="submit" class="outline-button">压缩历史</button><small>调用当前模型，按现有费用预算执行；原始记录保留。</small></form></section><section><h3>工作摘要</h3><pre id="assistant-context">暂无压缩摘要；原始记录持续保存。</pre></section><section><h3>项目记忆</h3><div id="assistant-notes"></div><details><summary>添加或修改记忆</summary><form id="assistant-memory"><input name="title" placeholder="记忆标题" maxlength="120" required aria-label="记忆标题"><textarea name="content" placeholder="项目约定或偏好" maxlength="3000" required aria-label="记忆内容"></textarea><button type="submit" class="outline-button">保存记忆</button></form></details></section></aside></div><dialog id="assistant-dialog" class="assistant-dialog" aria-labelledby="assistant-question"><form id="assistant-request"><h2 id="assistant-question"></h2><div id="assistant-options"></div><p id="assistant-request-error" role="alert"></p><textarea id="assistant-choice-text" maxlength="4000" placeholder="也可以补充说明" aria-label="补充回答"></textarea><div class="assistant-request-actions"><button id="assistant-request-dismiss" type="button" class="text-action">稍后处理</button>
   <button id="assistant-deny" type="button" class="outline-button">拒绝</button>
   <button id="assistant-approve" type="submit" class="primary-button">提交选择</button></div></form></dialog><dialog id="bot-dialog" class="assistant-dialog bot-dialog" aria-labelledby="bot-dialog-title"><form method="dialog"><h2 id="bot-dialog-title">智能体</h2><p class="bot-dialog-intro">选择主对话身份。每个智能体有独立的记忆和工作目录。切换只影响之后的消息，已有记录保留。</p><button type="button" class="text-action" data-close>关闭</button></form><p id="bot-current" class="bot-current" role="status"></p><div class="bot-shortcuts" role="group" aria-label="当前智能体工具">
     <button type="button" data-tool="assistant-items">工作项</button>
@@ -135,18 +136,20 @@ let collaborationSpeech:CollaborationSpeech[]=[];
 let modeProject='',modeDirty=false,contextGeneration=0;
 const executionMode=$<HTMLSelectElement>('#assistant-execution-mode');
 // 风险等级只由执行方式决定，随下拉框实时更新；颜色在 CSS 里按 data-risk 取值。
-const executionRisks:Record<string,[string,string]>={
-  read_only:['low','只读模式可查看项目内容，模型调用仍可能产生费用。'],
-  ask_approval:['medium','逐次确认模式下，请在批准前检查操作范围。模型调用可能产生费用。'],
-  full_access:['high','自动执行可修改文件、运行命令和测试，可能产生模型费用。'],
+const executionRisks:Record<string,[string,string,string]>={
+  read_only:['low','只读 · 模型可能产生费用','只读模式可查看项目内容，模型调用仍可能产生费用。'],
+  ask_approval:['medium','逐次确认 · 模型可能产生费用','逐次确认模式下，请在批准前检查操作范围。模型调用可能产生费用。'],
+  full_access:['high','自动执行（可修改文件、运行命令）· 可能产生费用','自动执行可修改文件、运行命令和测试，可能产生模型费用。'],
 };
 function showExecutionRisk(){
-  const [risk,text]=executionRisks[executionMode.value]??executionRisks.ask_approval!;
+  const [risk,shortText,detail]=executionRisks[executionMode.value]??executionRisks.ask_approval!;
   const shell=executionMode.closest('label');
   if(!shell)return;
   shell.dataset.risk=risk;
-  shell.title=text;
-  $('#assistant-mode-hint').textContent=text;
+  shell.title=detail;
+  const hint=$('#assistant-mode-hint');
+  hint.textContent=shortText;
+  hint.title=detail;
 }
 // 载入会话前先按服务端默认值显示；拿到会话后由 policy.mode 覆盖。
 executionMode.value='full_access';
@@ -209,13 +212,47 @@ for(const type of ['click','focusin'])document.addEventListener(type,event=>{
   if(tools.open && !event.composedPath().some(node=>node===tools||node instanceof HTMLDialogElement))tools.open=false;
 });
 const attachments=$<HTMLInputElement>('#assistant-attachments');
+let pendingFiles:File[]=[],pasteImageSeq=0;
 function updateAttachments(){
-  const files=Array.from(attachments.files??[]);
   const label=$('#attachment-label');
-  label.textContent=files.length>1?`${files.length} 个附件`:files[0]?.name??'添加附件';
-  label.title=files.map(file=>file.name).join('、');
+  label.textContent=pendingFiles.length>1?`${pendingFiles.length} 个附件`:pendingFiles[0]?.name??'添加附件';
+  label.title=pendingFiles.map(file=>file.name).join('、');
+  const chips=$('#assistant-attachment-chips');
+  chips.hidden=!pendingFiles.length;
+  if(!pendingFiles.length){chips.replaceChildren();return;}
+  chips.innerHTML=pendingFiles.map((file,index)=>html`<span class="assistant-attachment-chip" title="${file.name}"><span class="assistant-attachment-name">${file.name}</span><small>${formatAttachmentSize(file.size)}</small><button type="button" class="assistant-attachment-remove" data-remove-attachment="${index}" aria-label="移除附件 ${file.name}" title="移除">×</button></span>`).join('')
+    +'<button type="button" id="assistant-attachments-clear" class="text-action assistant-attachments-clear">清空</button>';
+  for(const button of chips.querySelectorAll<HTMLButtonElement>('button'))button.disabled=posting;
 }
-attachments.addEventListener('change',updateAttachments);
+function addPendingFiles(files:File[]){
+  if(!files.length)return;
+  pendingFiles=[...pendingFiles,...files];
+  updateAttachments();
+}
+attachments.addEventListener('change',()=>{
+  const picked=Array.from(attachments.files??[]);
+  attachments.value='';
+  addPendingFiles(picked);
+});
+$('#assistant-attachment-chips').addEventListener('click',event=>{
+  if(posting)return;
+  const target=event.target;
+  if(!(target instanceof Element))return;
+  const removeBtn=target.closest<HTMLButtonElement>('[data-remove-attachment]');
+  if(removeBtn){
+    const index=Number(removeBtn.dataset.removeAttachment);
+    if(Number.isInteger(index)&&index>=0&&index<pendingFiles.length){pendingFiles.splice(index,1);updateAttachments();}
+    return;
+  }
+  if(target.closest('#assistant-attachments-clear')){pendingFiles=[];attachments.value='';updateAttachments();}
+});
+$('#assistant-input').addEventListener('paste',event=>{
+  if(posting||root.matches('.reading-file,.using-terminal')||current?.message_channel)return;
+  const images=extractClipboardImages(event.clipboardData,()=>++pasteImageSeq);
+  if(!images.length)return;
+  if(!event.clipboardData?.getData('text/plain'))event.preventDefault();
+  addPendingFiles(images);
+});
 $('#assistant-compose-project-name').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('#sidebar-project-pill')?.click());
 let projectName='通用对话';
 showWelcome();
@@ -245,7 +282,10 @@ function updateWorkMode(){
   workMode.value=saving||selected;
   const busy=current&&(isBusy(current)||current.child_session_id||current.pending);
   workMode.disabled=posting||Boolean(threadId&&!current||busy||current?.message_channel);
-  $('#work-mode-hint').textContent=saving?'正在保存…':threadId&&!current?'载入中…':busy?'任务处理中，暂不可切换':workModes[selected];
+  workMode.title=workModes[selected];
+  const modeHint=$('#work-mode-hint');
+  modeHint.textContent=saving?'正在保存…':threadId&&!current?'载入中…':busy?'任务处理中，暂不可切换':'';
+  modeHint.hidden=!modeHint.textContent;
 }
 updateWorkMode();
 async function saveWorkMode(s:Session,mode:WorkMode){
@@ -288,6 +328,7 @@ function setPosting(value:boolean){
   send.disabled=value;
   $<HTMLInputElement>('#assistant-attachments').disabled=value;
   $<HTMLInputElement>('#assistant-markdown').disabled=value;
+  for(const button of $('#assistant-attachment-chips').querySelectorAll<HTMLButtonElement>('button'))button.disabled=value;
   send.setAttribute('aria-label',value?'正在发送给 ApiX':'发送给 ApiX');
   $<HTMLButtonElement>('#assistant-new').disabled=value;
 }
@@ -735,7 +776,7 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
   if(posting||root.matches('.reading-file,.using-terminal')||current?.message_channel)return;
   if(threadId&&!current){error(new Error('正在载入对话，请稍后再发送。'));return;}
   const input=$<HTMLTextAreaElement>('#assistant-input'),content=input.value.trim();
-  const fileInput=$<HTMLInputElement>('#assistant-attachments'),files=Array.from(fileInput.files??[]);
+  const fileInput=$<HTMLInputElement>('#assistant-attachments'),files=[...pendingFiles];
   if(!content&&!files.length)return;
   const version=generation,mode=workMode.value;
   const format=$<HTMLInputElement>('#assistant-markdown').checked?'markdown':'plain';
@@ -751,7 +792,7 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
       else await sendMessage(s,content,format,attachments);
       if(version!==generation)return;
       if(input.value.trim()===content)input.value='';
-      fileInput.value='';updateAttachments();$('#assistant-error').textContent='';
+      pendingFiles=[];fileInput.value='';updateAttachments();$('#assistant-error').textContent='';
       await refresh();
     }catch(e){if(version===generation)error(e);}
     finally{setPosting(false);}
@@ -834,7 +875,7 @@ function clearSession(){
   renderTodos();
   $('.assistant-team').classList.remove('has-plan');
   $('.assistant-team-note').textContent='主会话统筹目标，角色过程与成果在此汇合。';
-  destination=undefined;setThinking(false);transcript.reset();root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;attachments.value='';updateAttachments();$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派角色任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派角色任务。向 ApiX 描述目标后，可在这里跟进参与协作的角色。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').replaceChildren();$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();$('#assistant-context-pill').hidden=true;filesController.setChangeCount(0);}
+  destination=undefined;setThinking(false);transcript.reset();root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;pendingFiles=[];attachments.value='';updateAttachments();$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派角色任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派角色任务。向 ApiX 描述目标后，可在这里跟进参与协作的角色。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').replaceChildren();$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();$('#assistant-context-pill').hidden=true;filesController.setChangeCount(0);}
 document.addEventListener('apix:open-assistant',((event:CustomEvent<string|AssistantDestination>)=>{
   const target=typeof event.detail==='string'?{id:event.detail}:event.detail;
   if(!target.interactionId||current?.id!==target.id)selectSession(target.id);
