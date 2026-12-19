@@ -1,5 +1,6 @@
 import {html} from './html.js';
 import {trackSettingsSave} from './application-settings.js';
+import {confirmAction} from './ui.js';
 type Provider={contextWindow?:number|null;id:string;version:number;name:string;model:string;baseUrl:string;apiType:string;authHeader?:string;hasKey:boolean;lastSuccessAt?:string|null;lastSuccessModel?:string|null};
 type Agent={id:string;name:string;runtime:string;providerId:string|null;version:number|string;model:string;baseUrl?:string;source:string;configured?:boolean;adoptable?:boolean};
 type Catalog={providers:Provider[];agents:Agent[];protocols:Record<string,string[]>};
@@ -80,9 +81,10 @@ export function providerCenter(container:HTMLElement,options:Options){
     const apixOptions=data.providers.filter(p=>data!.protocols.apix?.includes(p.apiType)&&p.authHeader!=='bearer').map(p=>html`<option value="${p.id}" ${apix.providerId===p.id?'selected':''}>${p.name} · ${p.model}</option>`).join('');
     const employees=data.agents.filter(a=>a.id!=='apix');
     const current=manager.baseUrl?`${bound?.name??new URL(manager.baseUrl).hostname} · ${manager.model}`:'尚未配置 ApiX 模型通道';
+    const orderedProviders=[...data.providers].sort((a,b)=>Number(b.id===apix.providerId)-Number(a.id===apix.providerId));
     content.innerHTML=html`
       <div class="provider-toolbar"><input type="search" data-provider-search aria-label="查找供应商" placeholder="查找供应商" value="${filter}" ${showCatalog?'hidden':''}><button type="button" class="text-action" data-provider-import-env title="读取 .env 中已有的供应商密钥，导入为供应商配置">从 .env 导入</button><button type="button" class="primary-button" data-provider-add aria-expanded="${showCatalog}">${showCatalog?'关闭目录':'添加供应商'}</button></div>
-      <div class="provider-cards" ${showCatalog?'hidden':''}>` + (data.providers.map(p=>{const users=data!.agents.filter(a=>a.providerId===p.id);const tested=apix.providerId===p.id&&lastConnection?.version===apix.version?lastConnection:undefined;return html`<article class="provider-card"><span class="provider-icon" aria-hidden="true">${p.name.slice(0,1).toUpperCase()}</span><div class="provider-identity"><strong>${p.name}</strong><small>${p.baseUrl?new URL(p.baseUrl).hostname:'本机 Codex 登录'} · ${p.model}</small></div><div class="provider-usage"><span>${users.map(a=>a.id==='apix'?'ApiX 默认':a.name).join('、')||'未绑定'}</span><small>${p.hasKey?'密钥已保存':p.apiType==='codex-login'?'本机登录':'无需密钥'}</small><small data-provider-connection="${p.id}" data-connection-state="${p.lastSuccessAt?'ok':tested?.ok?'ok':tested?'failed':'unknown'}">${connectionText(p,tested)}</small></div><button type="button" class="text-action" data-provider-edit="${p.id}" aria-label="编辑 ${p.name}">编辑</button></article>`;}).join('')) + html`</div>
+      <div class="provider-cards" ${showCatalog?'hidden':''}>` + (orderedProviders.map(p=>{const isDefault=apix.providerId===p.id;const users=data!.agents.filter(a=>a.providerId===p.id);const tested=isDefault&&lastConnection?.version===apix.version?lastConnection:undefined;return html`<article class="provider-card${isDefault?' is-default':''}" ${isDefault?'data-provider-default':''}><span class="provider-icon" aria-hidden="true">${p.name.slice(0,1).toUpperCase()}</span><div class="provider-identity"><div class="provider-identity-head"><strong>${p.name}</strong>` + (isDefault?html`<span class="soft-badge provider-default-badge" data-provider-default-badge>ApiX 默认</span>`:'') + html`</div><small>${p.baseUrl?new URL(p.baseUrl).hostname:'本机 Codex 登录'} · ${p.model}</small></div><div class="provider-usage"><span>${users.map(a=>a.id==='apix'?'ApiX 默认':a.name).join('、')||'未绑定'}</span><small>${p.hasKey?'密钥已保存':p.apiType==='codex-login'?'本机登录':'无需密钥'}</small><small data-provider-connection="${p.id}" data-connection-state="${p.lastSuccessAt?'ok':tested?.ok?'ok':tested?'failed':'unknown'}">${connectionText(p,tested)}</small></div><button type="button" class="text-action" data-provider-edit="${p.id}" aria-label="编辑 ${p.name}">编辑</button></article>`;}).join('')) + html`</div>
       <p class="coord-muted" data-provider-empty hidden></p>
       <section class="provider-catalog" ${showCatalog?'':'hidden'} aria-label="添加供应商">
         <div class="provider-heading"><h3>添加供应商</h3><button type="button" class="text-action" data-provider-template="custom">＋ 自定义供应商</button></div>
@@ -149,7 +151,7 @@ export function providerCenter(container:HTMLElement,options:Options){
         const detected=await request('/api/agent-providers/env') as {providers:{presetId:string;name:string;model:string;envName:string}[]};
         if(!detected.providers.length){announce('环境变量里没有可导入的供应商密钥（支持 DEEPSEEK_API_KEY、DASHSCOPE_API_KEY、OPENAI_API_KEY 等）。');return;}
         const names=detected.providers.map(item=>`${item.name}（${item.envName} · ${item.model}）`).join('、');
-        if(!window.confirm(`检测到 ${names}。导入为供应商？导入后仍要选择模型并绑定角色。`)){announce('已取消导入。');return;}
+        if(!await confirmAction({title:'从 .env 导入供应商',message:`检测到 ${names}。导入为供应商？导入后仍要选择模型并绑定角色。`,confirmLabel:'确认导入'})){announce('已取消导入。');return;}
         const result=await request('/api/agent-providers/env',{presets:detected.providers.map(item=>item.presetId)}) as {imported:string[];skipped:{name:string;reason:string}[]};
         await load();render();
         announce(`已导入 ${result.imported.length} 个供应商${result.imported.length?'（'+result.imported.join('、')+'）':''}${result.skipped.length?'；跳过：'+result.skipped.map(item=>item.name+'（'+item.reason+'）').join('、'):''}。请选择模型并绑定角色。`);

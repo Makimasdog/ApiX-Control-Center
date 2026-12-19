@@ -96,8 +96,28 @@ try{
   assert.equal(await drawer.locator('[data-test-approved]').isChecked(),false);
   assert.match(await root.locator(`[data-provider-connection="${p.id}"]`).innerText(),/连接成功 · 128 ms/);
   await page.unroute('**/api/manager/test');
+  const firstCard=root.locator('.provider-card').first();
+  assert.equal(await firstCard.getAttribute('data-provider-default'),'');
+  assert.equal(await firstCard.locator('[data-provider-default-badge]').isVisible(),true);
+  assert.match(await firstCard.locator('[data-provider-default-badge]').innerText(),/ApiX 默认/);
+  assert.equal(await firstCard.locator(`[data-provider-edit="${p.id}"]`).count(),1);
   for(const width of [1440,390]){await page.setViewportSize({width,height:1100});await form.locator('[name="applyTarget"]').scrollIntoViewIfNeeded();await page.screenshot({path:join(out,`providers-${width}.png`)});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'provider settings overflow');}
   await page.setViewportSize({width:1440,height:1000});await root.locator('[data-provider-close-editor]').click();
+  await page.route('**/api/agent-providers/env',async route=>{
+    if(route.request().method()==='GET')await route.fulfill({json:{providers:[{presetId:'deepseek',name:'DeepSeek',model:'deepseek-chat',envName:'DEEPSEEK_API_KEY'}]}});
+    else await route.continue();
+  });
+  await root.locator('[data-provider-import-env]').click();
+  await page.locator('#confirm-dialog').waitFor({state:'visible'});
+  assert.match(await page.locator('#confirm-message').innerText(),/DEEPSEEK_API_KEY/);
+  await page.locator('#confirm-cancel').click();
+  await page.locator('#confirm-dialog').waitFor({state:'hidden'});
+  await page.unroute('**/api/agent-providers/env');
+  await page.locator('#settings-theme').selectOption('dark');
+  await page.waitForFunction(()=>document.querySelector('#toast')?.classList.contains('show')&&document.querySelector('#toast')?.textContent?.includes('已切换为深色主题，立即生效'));
+  assert.equal(await page.locator('[data-unsaved-bar]').isHidden(),true,'切换主题不应触发未保存条');
+  await page.locator('#settings-theme').selectOption('light');
+  await page.waitForFunction(()=>document.querySelector('#toast')?.classList.contains('show')&&document.querySelector('#toast')?.textContent?.includes('已切换为浅色主题，立即生效'));
   await root.scrollIntoViewIfNeeded();await page.screenshot({path:join(out,'provider-list.png')});
   await root.locator('[data-provider-add]').click();await page.screenshot({path:join(out,'provider-catalog.png')});
   assert.deepEqual(errors,[]);assert.equal(fixture.calls.length,0);console.log(JSON.stringify({passed:true,cases:['catalog','search','create','masked-key','bind','card-edit-and-save','endpoint-change-guard','save-only-unbound','incompatible-visible','targeted-claude-create','save-and-apply','bound-edit','placeholder-rejected','partial-apply-failure','apix-save-apply-and-edit','existing-chat-follows-default','confirmed-connection-test-feedback','desktop-layout','mobile-layout'],modelCalls:0,screenshots:out}));

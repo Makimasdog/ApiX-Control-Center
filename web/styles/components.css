@@ -199,3 +199,18 @@ dialog.is-closing::backdrop {
 @media (max-width: 767px) {
   .assistant-header-actions .tool-options .text-action { min-height: 44px; }
 }
+
+/* ---------- 5. 供应商默认卡片高亮 ---------- */
+.provider-identity-head {
+  display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; min-width: 0;
+}
+.provider-card.is-default {
+  background: var(--accent-subtle);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.provider-default-badge {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+  font-weight: 600;
+}

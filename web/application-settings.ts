@@ -1,9 +1,11 @@
 import {html} from './html.js';
 import {providerCenter} from './provider-center.js';
+import {toast} from './ui.js';
 
 export type SettingsSectionId='providers'|'routing'|'execution'|'scheduling';
 export type ThemePreference='system'|'dark'|'light';
 const THEME_STORAGE_KEY='apix.theme';
+const themeLabels:Record<ThemePreference,string>={system:'跟随系统主题',dark:'深色主题',light:'浅色主题'};
 function normalizeTheme(value:unknown):ThemePreference{
   return value==='dark'||value==='light'?value:'system';
 }
@@ -24,6 +26,7 @@ function bindThemeControl(){
     const next=normalizeTheme(select.value);
     localStorage.setItem(THEME_STORAGE_KEY,next);
     applyThemePreference(next);
+    toast(`已切换为${themeLabels[next]}，立即生效`);
   });
 }
 if(typeof document!=='undefined'&&typeof localStorage!=='undefined')bindThemeControl();
