@@ -25,6 +25,7 @@ import {modelUsage,modelUsageDetails,unknownUsage,type ModelUsage,type ModelAtte
 import {prepareModelRequest,type PreparedModelRequest,type ModelSettings} from './model-request.js';
 import {createPromptDiagnostics,emptyTransport,type DiagnosticScope,type PromptDescriptor,type RequestDiagnostic} from './prompt-diagnostics.js';
 export {directModelSettings,type ModelSettings} from './model-request.js';
+import {sseDecoder} from './sse-decoder.js';
 const defaultDiagnostics=createPromptDiagnostics();
 
 /**
@@ -50,7 +51,7 @@ const parts=(value:unknown,type='text'):string=>Array.isArray(value)?value.filte
  * @param data - 服务响应数据
  */
 function serviceFailure(data:Json):Error {
-  const code=String(data.error?.code??data.error?.type??data.response?.error?.code??'');
+  const code=String(data.error?.code??data.error?.type??data.response?.error?.code??data.code??'');
   const fault=classifyFault(null,{kind:'model',serviceCode:code});
   return new FaultError(fault.category==='quota'?'模型服务额度不足 (insufficient_quota)':fault.category==='rate_limit'?'模型服务触发速率限制 (rate_limit_error)':'模型未返回可用答复（服务返回错误或未完成）',fault);
 }
@@ -98,6 +99,9 @@ export async function inferModel(saved:ModelSettings,prompt:string,onDelta?:(del
   try{for(let attempt=1;;attempt++){
     const started=Date.now();let usage=unknownUsage(),usageComplete=false,status:ModelAttempt['status']='failed',primary:unknown,networkReady=false;
     const transportObservation=emptyTransport();
+    // A listener (including the ledger hook) can itself throw a retryable FaultError.
+    let delivered=false;
+    const deliver=onDelta?(part:string)=>{if(part)delivered=true;onDelta(part);}:undefined;
     // 登记失败时直接停止，确保请求不会在缺少账本记录的情况下发往供应商。
     options.onAttemptStart?.(attempt);
     try{
@@ -114,13 +118,13 @@ export async function inferModel(saved:ModelSettings,prompt:string,onDelta?:(del
         if(remaining<=0)throw new Error('模型请求准备或记账已超过总时限；没有启动网络请求');
         if(options.signal?.aborted)throw new Error('模型请求已停止');
         networkReady=true;
-        const result=await inferAttempt(prepared,onDelta,{...options,timeoutMs:remaining,onUsage:(value,complete)=>{usage=value;usageComplete=complete;}},transportObservation,()=>{if(diagnostic){tracker.headers(diagnostic);eligible=diagnostic;}});status='completed';return result;
+        const result=await inferAttempt(prepared,deliver,{...options,timeoutMs:remaining,onUsage:(value,complete)=>{usage=value;usageComplete=complete;}},transportObservation,()=>{if(diagnostic){tracker.headers(diagnostic);eligible=diagnostic;}});status='completed';return result;
       }
       catch(error){primary=error;throw error;}
       // 清理未知是更高优先级的安全事实；记账再次失败时补充说明，不覆盖原来的清理错误。
       finally{try{options.onAttempt?.({attempt,status,durationMs:Date.now()-started,usage,usageDetails:modelUsageDetails(usage),usageComplete,transportObservation});}catch(error){if(primary instanceof ModelCleanupUnknownError)primary.message+='；Token 用量记录未确认';else throw error;}}
     }catch(error){
-    if(!networkReady||!(error instanceof FaultError)||!error.fault.retryable||attempt>=attempts||options.signal?.aborted)throw error;
+    if(delivered||!networkReady||!(error instanceof FaultError)||!error.fault.retryable||attempt>=attempts||options.signal?.aborted)throw error;
     const delayMs=Math.ceil(retryDelay(attempt,error.retryAfterMs));if(!Number.isFinite(delayMs)||Date.now()+delayMs>=deadline)throw error;
     options.onRetry?.({attempt:attempt+1,delayMs,fault:error.fault});
     try{await sleep(delayMs,undefined,{signal:options.signal});}catch{throw new Error('模型退避等待已停止');}
@@ -148,30 +152,80 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
   let finish!:(error?:unknown,value?:string)=>void;
   const abort=()=>finish(new Error(`模型请求已停止（${phase}）`));
   try{
-    let bytes=0,raw='',answer='',pending='',complete=false,terminal=false;const decoder=new TextDecoder();
+    let bytes=0,raw='',answer='',complete=false;const decoder=new TextDecoder();
     let usage=unknownUsage(),usageSeen=false;
     // 中途保留已观测值；只有成功终端事件且输入、输出均已知，才标记用量完整。
     const observe=(value:unknown,final=false)=>{if(value&&typeof value==='object'&&!Array.isArray(value)){usage=modelUsage(api,value as Json,usage);usageSeen=true;}if(usageSeen)options.onUsage?.(usage,final&&usage.inputTokens!==null&&usage.outputTokens!==null);};
-    const append=(value:unknown)=>{if(typeof value!=='string')return;answer+=value;if(answer.length>100000)throw new Error('模型输出超过 100000 字符');onDelta?.(value);};
-    const event=(frame:string)=>{
-      const payload=frame.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\n');if(!payload)return;
-      if(payload==='[DONE]'){if(api!=='openai-completions'||!complete)throw new Error('模型流结束标记不符合协议');observe(null,true);terminal=true;observation.terminal=true;return;}
+    const append=(value:unknown)=>{
+      if(value==null||value==='')return;
+      if(typeof value!=='string')throw new Error('模型流文本格式无效');
+      if(answer.length+value.length>100000)throw new Error('模型输出超过 100000 字符');
+      answer+=value;onDelta?.(value);
+    };
+    const terminal=()=>{
+      if(!settled){observe(null,true);observation.terminal=true;phase='protocol';finish(undefined,answer);}
+      return true;
+    };
+    let blockIndex:unknown,blockType:unknown;
+    const responseItems=new Map<number,{id:unknown;publicText:boolean}>();
+    const event=(name:string,payload:string):boolean=>{
+      const named=name==='message'?'':name;
+      if(payload==='[DONE]'){
+        if(named||api!=='openai-completions'||!complete)throw new Error('模型流结束标记不符合协议');
+        return terminal();
+      }
+      if(!payload&&!named)return false;
       const data=JSON.parse(payload) as Json;
       if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('模型流事件格式无效');
-      observe(api==='openai-responses'?data.response?.usage:api==='anthropic-messages'&&data.type==='message_start'?data.message?.usage:data.usage);
-      if(data.error||['error','response.failed','response.incomplete'].includes(data.type))throw serviceFailure(data);
+      const type=data.type??named;
+      observe(api==='openai-responses'?data.response?.usage:api==='anthropic-messages'&&type==='message_start'?data.message?.usage:data.usage);
+      if(data.error||named==='error'||['error','response.failed','response.incomplete','response.cancelled'].includes(type))throw serviceFailure(data);
+      if(named&&named!==type)throw new Error('模型流事件类型不一致');
       if(api==='openai-completions'){
-        const c=data.choices?.[0];if(!c)return;if(c.index!==undefined&&c.index!==0)return;
-        append(c.delta?.content);if(c.finish_reason){if(c.finish_reason!=='stop')throw new Error('模型流被截断或包含未提供的工具');complete=true;}
+        const c=data.choices?.[0];if(!c||c.index!==undefined&&c.index!==0)return false;
+        // 兼容网关在正文帧上附带的非正文元数据。只读取 content，独立工具帧与工具结束原因均拒绝。
+        const toolOnly=(c.delta?.tool_calls?.length||c.delta?.function_call)&&!c.delta?.content;
+        if(complete||toolOnly||c.finish_reason!=null&&c.finish_reason!=='stop')throw new Error('模型流被截断或包含未提供的工具');
+        if(c.delta?.role!=null&&c.delta.role!=='assistant')throw new Error('模型流角色无效');
+        append(c.delta?.content);complete=c.finish_reason==='stop';
       }else if(api==='openai-responses'){
-        if(data.type==='response.output_text.delta')append(data.delta);
-        if(data.type==='response.completed'){const full=finalText(data.response,api);if(!answer)append(full);else if(full!==answer)throw new Error('模型流与最终文本不一致');observe(null,true);complete=true;terminal=true;observation.terminal=true;}
+        if(type==='response.output_item.added'){
+          const item=data.item;
+          responseItems.set(data.output_index,{id:item?.id,publicText:item?.type==='message'&&item.role==='assistant'});
+        }
+        if(type==='response.output_text.delta'){
+          // Minimal streams can omit item events. Once declared, only assistant messages own text.
+          const item=responseItems.get(data.output_index);
+          if(responseItems.size&&(!item?.publicText||item.id!=null&&data.item_id!=null&&item.id!==data.item_id))throw new Error('模型流正文与输出项不一致');
+          append(data.delta);
+        }
+        if(type==='response.completed'){
+          const full=finalText(data.response,api);
+          if(!answer)append(full);else if(full!==answer)throw new Error('模型流与最终文本不一致');
+          return terminal();
+        }
       }else{
-        if(data.type==='content_block_start'&&data.content_block?.type==='text')append(data.content_block.text);
-        if(data.type==='content_block_delta'&&data.delta?.type==='text_delta')append(data.delta.text);
-        if(data.type==='message_delta'&&data.delta?.stop_reason){if(!['end_turn','stop_sequence'].includes(data.delta.stop_reason))throw new Error('模型消息流未完整结束');complete=true;}
-        if(data.type==='message_stop'){if(!complete)throw new Error('模型消息流缺少停止原因');observe(null,true);terminal=true;observation.terminal=true;}
+        if(complete&&(type==='content_block_start'||type==='content_block_delta'||type==='message_delta'))throw new Error('模型消息停止后仍有增量');
+        if(type==='content_block_start'){
+          blockIndex=data.index;blockType=data.content_block?.type;
+          if(blockType==='text')append(data.content_block.text);
+        }
+        if(type==='content_block_delta'&&data.delta?.type==='text_delta'){
+          // Some compatible endpoints omit start events. Respect block metadata when present.
+          if(blockType!==undefined&&(blockType!=='text'||blockIndex!==data.index))throw new Error('模型消息内容块不一致');
+          append(data.delta.text);
+        }
+        if(type==='content_block_stop'){blockType='closed';}
+        if(type==='message_delta'&&data.delta?.stop_reason!=null){
+          if(!['end_turn','stop_sequence'].includes(data.delta.stop_reason))throw new Error('模型消息流未完整结束');
+          complete=true;
+        }
+        if(type==='message_stop'){
+          if(!complete)throw new Error('模型消息流缺少停止原因');
+          return terminal();
+        }
       }
+      return settled;
     };
     return await new Promise<string>((resolve,reject)=>{
       finish=(error,value)=>{
@@ -201,26 +255,17 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
             };
             incoming.on('data',(chunk:Buffer)=>{if(Buffer.byteLength(errorBody)+chunk.length>16000){rejected();return;}errorBody+=chunk.toString('utf8');});incoming.on('end',rejected);return;
           }
-          phase='body';const sse=incoming.headers['content-type']?.includes('text/event-stream');
+          phase='body';
+          const sse=incoming.headers['content-type']?.split(';')[0]?.trim().toLowerCase()==='text/event-stream'?sseDecoder(event):undefined;
           incoming.on('data',(value:Buffer)=>guarded(()=>{
             bytes+=value.byteLength;if(bytes>2*1024*1024)throw new Error('模型响应超过 2 MiB');
-            const chunk=decoder.decode(value,{stream:true});
-            if(!sse){raw+=chunk;return;}
-            pending=(pending+chunk).replace(/\r\n/g,'\n');let end;
-            while(!settled&&(end=pending.indexOf('\n\n'))>=0){
-              event(pending.slice(0,end));pending=pending.slice(end+2);
-              if(complete&&terminal){phase='protocol';finish(undefined,answer);}
-            }
+            if(sse)sse(value);else raw+=decoder.decode(value,{stream:true});
           }));
           incoming.on('end',()=>guarded(()=>{
-            const tail=decoder.decode();
-            if(sse){
-              // SSE events require a blank line; EOF must not promote a partial terminal frame.
-              if(!complete||!terminal)throw new Error('模型流中断，未收到完整结束标记');
-            }else{
-              const data=JSON.parse(raw+tail) as Json;observe(data.usage);answer=finalText(data,api);observation.terminal=true;observe(null,true);
-              if(answer.length>100000)throw new Error('模型输出超过 100000 字符');onDelta?.(answer);
-            }
+            // Terminal events settle immediately. EOF never dispatches an unfinished frame.
+            if(sse)throw new Error('模型流中断，未收到完整结束标记');
+            const data=JSON.parse(raw+decoder.decode()) as Json;observe(data.usage);answer=finalText(data,api);observation.terminal=true;observe(null,true);
+            if(answer.length>100000)throw new Error('模型输出超过 100000 字符');onDelta?.(answer);
             phase='protocol';finish(undefined,answer);
           }));
           incoming.on('close',()=>{if(!incoming.complete)failed();});

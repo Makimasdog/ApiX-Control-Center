@@ -1162,9 +1162,9 @@ async function inferManager(prompt,onDelta,context,usageScope=context) {
   try{return await inferModel(settings,prompt,onDelta,{signal:controller.signal,
     promptDescriptor:context?.promptDescriptor,
     ...(diagnosticsEnabled?{diagnostics:{get scope(){try{return diagnosticScope??=tokenUsage.diagnosticScope(context.projectId,context.sessionId,purpose,settings,row("SELECT version FROM conversation_models WHERE kind='assistant' AND session_id=?",context.sessionId)?.version,context.promptDescriptor?.layout??'opaque-v1');}catch{throw new InferenceAccountingError('最终请求诊断范围未确认；没有启动本次网络请求');}},usageId:()=>usageId},onRequestPrepared:(attempt,value)=>{try{tokenUsage.attachDiagnostic(usageId,attempt,value);}catch{throw new InferenceAccountingError('最终请求诊断保存失败；没有启动本次网络请求');}}}:{}),
-    onAttemptStart:attempt=>{try{if(usageScope)usageId=tokenUsage.start({invocationId,attempt,projectId:usageScope.projectId,sessionId:usageScope.sessionId,taskId:frozenTaskId,purpose,provider:settings.provider,model:settings.model,apiType:settings.apiType,estimatedPromptTokens:estimateTokens(prompt)});}catch{throw new InferenceAccountingError('Token 用量账本请求登记失败；没有启动本次请求');}},
+    onAttemptStart:attempt=>{if(attempt>1&&context?.sessionId&&context.purpose==='assistant_loop')assistant.streamPhase(context.sessionId,'generating');try{if(usageScope)usageId=tokenUsage.start({invocationId,attempt,projectId:usageScope.projectId,sessionId:usageScope.sessionId,taskId:frozenTaskId,purpose,provider:settings.provider,model:settings.model,apiType:settings.apiType,estimatedPromptTokens:estimateTokens(prompt)});}catch{throw new InferenceAccountingError('Token 用量账本请求登记失败；没有启动本次请求');}},
     onAttempt:value=>{try{if(usageId)tokenUsage.finish(usageId,value);}catch{throw new InferenceAccountingError('Token 用量账本最终记录失败，请核对后恢复');}},
-    onRetry:info=>{if(context?.sessionId){const table=context.purpose==='assistant_loop'?'assistant_events':null;if(table)db.prepare("INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,'system','model_retry',?,?)").run(context.sessionId,JSON.stringify(info),now());else memory.append(context.projectId,context.sessionId,'model.retry',info);}}});}
+    onRetry:info=>{if(context?.sessionId){const table=context.purpose==='assistant_loop'?'assistant_events':null;if(table){db.prepare("INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,'system','model_retry',?,?)").run(context.sessionId,JSON.stringify(info),now());assistant.streamPhase(context.sessionId,'retrying');}else memory.append(context.projectId,context.sessionId,'model.retry',info);}}});}
   catch(error){throw managerInferenceError(error,revoked);}
   finally{if(watch)clearInterval(watch);context?.signal?.removeEventListener('abort',abort);}
 }
@@ -1422,9 +1422,9 @@ runtimeController.setHooks({
   acpProvider:id=>acpProviders.get(id)
 });
 for (const task of recoveredTasks) coordinator.recordTask(task.id, 'runtime.recovery', {status:'unknown',reason:'服务重启，无法重新接管原进程'});
-export const listCoordinationSessions = coordinator.listSessions;
-export const coordinationSessionDetails = coordinator.sessionDetails;
+export const { listSessions: listCoordinationSessions, sessionDetails: coordinationSessionDetails } = coordinator;
 export const coordinationCollaborationActivity = coordinator.collaborationActivity;
+export const interactiveCommand = runtimeAdapters.interactive;
 export function terminalDirectory(id) {
   const project = assistantProject(id);
   if (permissions.get(id).mode !== 'full_access') throw new Error('需要项目完全访问权限');
@@ -1556,7 +1556,7 @@ export const mcpServers=projectId=>({servers:mcp.configs(projectId),tools:mcp.ca
 export const saveMcpServer=(projectId,input)=>mcp.save(projectId,input);
 export const discoverMcpTools=projectId=>mcp.discover(projectId);
 export const closeMcpConnections=()=>mcp.close();
-const conversationModels=createConversationModels(store,()=>coordinator.getSettings());
+const conversationModels=createConversationModels(store,()=>coordinator.getSettings(),id=>agentProviders.selectable(id));
 const assistantCommands=createAssistantCommands({...store,root:projectId=>assistantProject(projectId).path,env:()=>workerEnvironment(process.env,'assistant-tool',managerApiKeys()),protectedValues:()=>managerApiKeys().map(key=>process.env[key]).filter(Boolean),policy:projectId=>permissions.get(projectId)});
 const npmValidation=createNpmValidation({...store,directory:join(dataDir,'npm-validation'),root:projectId=>assistantProject(projectId).path,command:(s,args,signal,context)=>assistantCommands.execute(s,'npm_validation',args,signal,context)});
 const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path,join(dataDir,'assistant-undo'));
@@ -1797,6 +1797,7 @@ setInterval(()=>{void assistant.tick().catch(()=>process.stderr.write('Assistant
 // 以下导出函数供 server.mjs 调用，实现 HTTP API
 export const createAssistantSession=assistant.create;
 export const assistantSession=assistant.details;
+export const assistantTurnStream=assistant.turnStream;
 export const assistantSessions=assistant.list;
 export const desktopWorkerRequests=assistant.desktopWorkerRequests;
 export const assistantMessage=assistant.message;
@@ -2008,6 +2009,8 @@ function repairEmployee(projectId,taskId){
 export function saveEmployeeCapability(id,input){agentProviders.assertModel(id,input.model??'');return scheduling.saveProfile(id,input);}
 export const listAgentProviders=agentProviders.list;
 export const saveAgentProvider=agentProviders.save;
+// 读取供应商模型目录并保存：新连接或刷新已保存连接，客户端不指定供应商 ID
+export const discoverAgentProvider=agentProviders.discover;
 export const bindAgentProvider=agentProviders.bind;
 export const adoptAgentProvider=agentProviders.adopt;
 // 从 .env 导入：只回传变量名，不把密钥发到前端
@@ -2116,7 +2119,9 @@ function modelConversation(kind,id){
   if(kind==='assistant'){const busy=assistant.isBusy(id);return {...row('SELECT status FROM assistant_sessions WHERE id=?',id),busy};}
   return coordinator.sessionDetails(id);
 }
-export function conversationModel(kind,id){modelConversation(kind,id);return conversationModels.get(kind,id);}
+export function conversationModel(kind,id){modelConversation(kind,id);const config=conversationModels.get(kind,id);
+  // 助手会话支持把本会话切到服务端已保存的供应商；协调会话仍只跟随应用配置或手动模型。
+  return kind==='assistant'?{...config,supportsProviderSelection:true}:config;}
 export function saveConversationModel(kind,id,input){
   const session=modelConversation(kind,id);
   if(session.busy||['running','waiting_agents','waiting_user'].includes(session.status)||session.tasks?.some(t=>['running','queued','stopping'].includes(t.status)))throw new Error('请先停止或完成当前工作，再更改对话模型');

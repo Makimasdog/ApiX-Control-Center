@@ -1,4 +1,16 @@
 import {html} from './html.js';
+
+export type SessionTodo={content:string;status:'pending'|'in_progress'|'completed';priority:'high'|'medium'|'low'};
+export function todoMarkup(items:SessionTodo[]){
+  if(!items.length)return '';
+  const done=items.filter(t=>t.status==='completed').length;
+  const active=items.filter(t=>t.status==='in_progress');
+  const focus=active.length>1?active.length+' 项进行中':active[0]?.content??(done===items.length?'全部已勾选':'待开始');
+  const labels={pending:'待办',in_progress:'进行中',completed:'已完成'};
+  const priorities={high:'高',medium:'中',low:'低'};
+  return html`<summary><b>任务计划 ${done}/${items.length}</b><span>${focus}</span></summary><ol>`+
+    items.map(t=>html`<li data-status="${t.status}"><strong>${labels[t.status]}</strong><span>${t.content}</span><small>${priorities[t.priority]}优先级</small></li>`).join('')+'</ol>';
+}
 import {attachmentCards} from './assistant-media.js';
 import type {CollaborationSpeech} from './collaboration-scene.js';
 export {escapeHtml as escapeAssistant} from './html.js';

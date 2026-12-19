@@ -10,7 +10,7 @@ import {html} from './html.js';
 import {deliveryView} from './delivery-view.js';
 import {conversationModelPicker} from './conversation-model.js';
 import {mountTranscript} from './assistant-transcript.js';
-import {approvalLabel,toolResultSucceeded} from './assistant-view.js';
+import {approvalLabel,toolResultSucceeded,todoMarkup,type SessionTodo} from './assistant-view.js';
 import {mountCollaborationScene,type CollaborationActivity,type CollaborationSpeech} from './collaboration-scene.js';
 import {mountProjectFiles} from './project-files.js';
 import {closeDialog,errorState,installDialogMotion,retryButton,skeletonList,toast,usageBar} from './ui.js';
@@ -20,9 +20,16 @@ type Bot={id:string;name:string;purpose:string;template:string;status:string;hom
 type BotCatalog={bots:Bot[];templates:{id:string;label:string;description:string}[];defaultBotId:string};
 const workModes={solo:'ApiX 独立完成，不委派',manager:'ApiX 拆分任务，团队执行',hybrid:'ApiX 按需独立完成或委派'};
 type WorkMode=keyof typeof workModes;
-type Session={workMode?:WorkMode;bot_id?:string|null;bot?:{id:string;name:string;purpose?:string;template?:string;status?:string}|null;completionReview?:string|null;modelConfigurationBlocked?:boolean;childAttention?:ChildAttention|null;promptStrategy?:'legacy'|'stable-prefix-v1';promptSettingsVersion?:number;generation?:string|null;message_channel?:'wechat'|'telegram'|'discord'|null;optimizationMode?:'standard'|'saving';task_id?:string|null;limits?:{maxCalls:number};review?:any;capabilities?:{managedCommands:{available:boolean;reason:string|null}};verificationStatus?:string;acceptanceStatus?:string;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;child_session_id:string|null;busy:boolean;pending:Pending|null;workerInteractions?:RuntimeInteraction[];previousEventId:number|null;events:{id:number;role:string;kind:string;body:Record<string,unknown>}[];notes:{title:string;content:string;source:string;version:number;kind:string;status:string}[];policy:{mode:string;version:number};policySource?:{source:string;at?:string|null;actor?:string|null;previousMode?:string|null;note?:string}|null};
+type Session={todos?:SessionTodo[];workMode?:WorkMode;bot_id?:string|null;bot?:{id:string;name:string;purpose?:string;template?:string;status?:string}|null;completionReview?:string|null;modelConfigurationBlocked?:boolean;childAttention?:ChildAttention|null;promptStrategy?:'legacy'|'stable-prefix-v1';promptSettingsVersion?:number;generation?:string|null;message_channel?:'wechat'|'telegram'|'discord'|null;optimizationMode?:'standard'|'saving';task_id?:string|null;limits?:{maxCalls:number};review?:any;capabilities?:{managedCommands:{available:boolean;reason:string|null}};verificationStatus?:string;acceptanceStatus?:string;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;child_session_id:string|null;busy:boolean;pending:Pending|null;workerInteractions?:RuntimeInteraction[];previousEventId:number|null;events:{id:number;role:string;kind:string;body:Record<string,unknown>}[];notes:{title:string;content:string;source:string;version:number;kind:string;status:string}[];policy:{mode:string;version:number};policySource?:{source:string;at?:string|null;actor?:string|null;previousMode?:string|null;note?:string}|null};
 const root=document.querySelector<HTMLElement>('#page-assistant')!;
-root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-main"><header class="assistant-header"><div class="assistant-header-context"><button id="assistant-menu" type="button" class="icon-button" aria-label="打开导航" aria-expanded="false" aria-controls="main-navigation"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button><button id="workspace-back" type="button" aria-label="返回上一个标签" title="返回上一个标签"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button><div id="workspace-tabs" role="tablist" aria-label="打开的会话和文件、终端"></div><button id="assistant-new" type="button" aria-label="新对话" title="新对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button></div><div class="assistant-header-actions"><button id="workspace-terminal" type="button" aria-label="新建本机终端" title="新建本机终端 (Ctrl+&#96;)" aria-keyshortcuts="Control+&#96;"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg></button><button id="assistant-bot" class="text-action" aria-haspopup="dialog" aria-expanded="false" aria-label="智能体 · ApiX 助手" title="当前智能体"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg><span class="action-label">智能体 · ApiX 助手</span></button>
+root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-main"><header class="assistant-header"><div class="assistant-header-context"><button id="assistant-menu" type="button" class="icon-button" aria-label="打开导航" aria-expanded="false" aria-controls="main-navigation"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button><button id="workspace-back" type="button" aria-label="返回上一个标签" title="返回上一个标签"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button><div id="workspace-tabs" role="tablist" aria-label="打开的会话和文件、终端"></div><button id="assistant-new" type="button" aria-label="新对话" title="新对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button></div><div class="assistant-header-actions"><button id="workspace-terminal" type="button" aria-label="新建本机终端" title="新建本机终端 (Ctrl+&#96;)" aria-keyshortcuts="Control+&#96;"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg></button><button id="assistant-bot" type="button" class="text-action" aria-controls="bot-quick" aria-expanded="false" aria-label="智能体 · ApiX 助手" title="当前智能体"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg><span class="action-label">智能体 · ApiX 助手</span></button>
+  <div id="bot-quick" popover="auto" role="group" aria-label="智能体快捷操作">
+    <strong id="bot-quick-current"></strong>
+    <div id="bot-quick-list" role="group" aria-label="切换智能体"></div>
+    <button type="button" id="bot-quick-new">新建对话</button>
+    <button type="button" id="workspace-cli" aria-haspopup="dialog">选择 CLI Agent</button>
+    <div id="bot-quick-status" role="status"></div>
+  </div>
   <details id="assistant-tools"><summary class="text-action" aria-label="对话工具"><svg class="icon" aria-hidden="true"><use href="#icon-dots"/></svg><span class="action-label">工具</span></summary>
     <div class="tool-options"><button id="assistant-items" class="text-action" aria-haspopup="dialog" aria-label="工作项" title="当前智能体的工作项"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span class="action-label">工作项</span></button>
   <button id="assistant-bot-ops" class="text-action" aria-haspopup="dialog" aria-label="消息与自动化" title="智能体消息、等待回复与自动化"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span class="action-label">消息与自动化</span></button>
@@ -32,7 +39,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-files-toggle" class="text-action" aria-expanded="false" aria-controls="assistant-files-pane" aria-label="文件" title="文件"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="action-label">文件</span></button>
   <button id="assistant-advanced" class="text-action" hidden aria-label="协作进度" title="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="action-label">协作进度</span></button>
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
-  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-work-mode">
+  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-work-mode">
   <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
     <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
   </select></label>
@@ -63,7 +70,17 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
     <button type="button" data-tool="assistant-items">工作项</button>
     <button type="button" data-tool="assistant-bot-ops">消息与自动化</button>
     <button type="button" data-tool="assistant-personal-memory">个人记忆</button>
-  </div><div id="bot-list" class="bot-list" aria-busy="true">正在读取智能体…</div><form id="bot-create" class="stacked-form"><h3>从模板新建</h3><label>名称<input name="name" maxlength="40" required autocomplete="off"></label><label>用途<input name="purpose" maxlength="200" placeholder="这个智能体负责什么" autocomplete="off"></label><label>模板<select name="template" required></select></label><button type="submit" class="outline-button">创建智能体</button></form><p id="bot-status" role="status"></p></dialog>`;
+    <button type="button" data-tool="team-roles-open">团队角色提示词与项目权限</button>
+  </div><div id="bot-list" class="bot-list" aria-busy="true">正在读取智能体…</div>
+  <form id="bot-edit" class="stacked-form" hidden>
+    <h3>编辑智能体</h3>
+    <label>名称<input name="name" maxlength="40" required autocomplete="off"></label>
+    <label>用途<input name="purpose" maxlength="200" autocomplete="off"></label>
+    <label>模型绑定（JSON，留空清除）<textarea name="modelBinding" rows="3" maxlength="4000" spellcheck="false"></textarea></label>
+    <div class="bot-shortcuts"><button type="submit">保存修改</button><button type="button" id="bot-edit-cancel">取消</button><button type="button" id="bot-delete">删除智能体</button></div>
+    <p role="status"></p>
+  </form>
+  <form id="bot-create" class="stacked-form"><h3>从模板新建</h3><label>名称<input name="name" maxlength="40" required autocomplete="off"></label><label>用途<input name="purpose" maxlength="200" placeholder="这个智能体负责什么" autocomplete="off"></label><label>模板<select name="template" required></select></label><button type="submit" class="outline-button">创建智能体</button></form><p id="bot-status" role="status"></p></dialog>`;
 const $=<T extends HTMLElement>(selector:string)=>root.querySelector<T>(selector)!;
 const collaborationHost=document.createElement('div');
 collaborationHost.className='collaboration-scene';
@@ -280,19 +297,23 @@ let activeBotId='',botsReady=false,botBusy=false,botListSignature='';
 const defaultDisplayName='ApiX 助手';
 function botName(id?:string|null){
   const bot=botCatalog.bots.find(item=>item.id===(id||botCatalog.defaultBotId));
+  if(!bot&&botsReady&&id&&current?.bot?.id===id)return current.bot.name+'（已归档）';
   if(!bot)return botsReady?'未知智能体':'正在读取…';
   return bot.id===botCatalog.defaultBotId && bot.name==='ApiX'?defaultDisplayName:bot.name;
 }
 function botTemplateLabel(id:string){return id==='default'?'默认':botCatalog.templates.find(template=>template.id===id)?.label??id;}
+const quick=$('#bot-quick'),quickTrigger=$('#assistant-bot'),quickList=$('#bot-quick-list');
+const quickStatus=$('#bot-quick-status');
+let catalogRequest=0;
 function renderBotHeader(id?:string|null){
   const name=botName(id??activeBotId),button=$<HTMLButtonElement>('#assistant-bot'),label=button.querySelector<HTMLElement>('.action-label');
+  $('#bot-quick-current').textContent=(current?'当前对话 · ':'新对话 · ')+name;
   if(label)label.textContent='智能体 · '+name;
   button.setAttribute('aria-label','当前智能体：'+name);
   button.title=`当前智能体：${name}。点击查看、切换或新建。`;
 }
 function renderBotCurrent(){
-  const saved=current?.bot_id?botCatalog.bots.find(bot=>bot.id===current!.bot_id):undefined;
-  $('#bot-current').textContent=saved?`当前对话：${botName(saved.id)}`:current?`当前对话：${botName()}`:`尚未选择对话；新对话将使用 ${botName(activeBotId)}`;
+  $('#bot-current').textContent=current?`当前对话：${botName(current.bot_id)}`:`尚未选择对话；新对话将使用 ${botName(activeBotId)}`;
 }
 function renderBotList(force=false){
   if(!botsReady)return;
@@ -301,73 +322,165 @@ function renderBotList(force=false){
   if(!force&&signature===botListSignature)return;
   botListSignature=signature;
   list.setAttribute('aria-busy','false');
+  const quickFocus=quickList.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.botId:undefined;
+  quickList.innerHTML=botCatalog.bots.map(bot=>html`<button type="button" data-bot-id="${bot.id}" aria-pressed="${bot.id===selected}">${botName(bot.id)}</button>`).join('')||'没有可用智能体';
+  if(quickFocus)(quickList.querySelector<HTMLElement>(`[data-bot-id="${quickFocus}"]`)??$('#bot-quick-new')).focus();
   const focused=list.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.botId:undefined;
   if(!botCatalog.bots.length){list.innerHTML='<p class="bot-empty">还没有可用智能体。用下方模板创建一个。</p>';return;}
-  list.innerHTML=botCatalog.bots.map(bot=>html`<button type="button" class="bot-option${bot.id===selected?' is-current':''}" data-bot-id="${bot.id}" aria-pressed="${bot.id===selected}"><strong>${botName(bot.id)}</strong><small>${bot.purpose||'未填写用途'}</small><small>${botTemplateLabel(bot.template)}</small></button>`).join('');
+  list.innerHTML=botCatalog.bots.map(bot=>html`<div class="bot-row"><button type="button" class="bot-option${bot.id===selected?' is-current':''}" data-bot-id="${bot.id}" aria-pressed="${bot.id===selected}"><strong>${botName(bot.id)}</strong><small>${bot.purpose||'未填写用途'}</small><small>${botTemplateLabel(bot.template)}</small></button><button type="button" data-bot-edit="${bot.id}" aria-label="编辑 ${botName(bot.id)}">编辑</button></div>`).join('');
   // 轮询或切换会重建列表；把键盘焦点留在同一个智能体上。
   if(focused)list.querySelector<HTMLElement>(`[data-bot-id="${focused}"]`)?.focus();
 }
 async function loadBots(force=false){
   if(botsReady&&!force)return;
+  const request=++catalogRequest;
   const list=$('#bot-list');
+  if(!botsReady)quickList.textContent='正在读取智能体…';
   list.setAttribute('aria-busy','true');
   if(!botCatalog.bots.length)list.innerHTML=skeletonList(2,'正在读取智能体');
   try{
     const value=await api<BotCatalog>('/api/bots');
+    if(request!==catalogRequest)return;
     botCatalog=value;
     if(!activeBotId||!value.bots.some(bot=>bot.id===activeBotId))activeBotId=value.defaultBotId;
     botsReady=true;
     $('#bot-create [name=template]').replaceChildren(...value.templates.map(template=>new Option(template.label,template.id)));
     renderBotList(true);renderBotCurrent();renderBotHeader(current?.bot_id??activeBotId);
   }catch(e){
+    if(request!==catalogRequest)return;
     botsReady=false;
+    quickList.innerHTML='<button type="button" data-retry>读取失败，重新读取</button>';
+    quickStatus.textContent=e instanceof Error?e.message:String(e);
     list.setAttribute('aria-busy','false');
     list.innerHTML=errorState('读取智能体失败',e instanceof Error?e.message:String(e),retryButton('重新读取'));
   }
 }
-async function switchBot(id:string){
-  if(botBusy)return;
+async function switchBot(id:string,status=$('#bot-status')){
+  if(botBusy){status.textContent='请等待当前操作完成';return;}
   const bot=botCatalog.bots.find(item=>item.id===id);
-  if(!bot){$('#bot-status').textContent='智能体不存在或已归档';return;}
-  if(!current){activeBotId=id;renderBotList();renderBotCurrent();renderBotHeader(id);$('#bot-status').textContent=`新对话将使用 ${botName(bot.id)}`;return;}
-  if(current.bot_id===id){$('#bot-status').textContent=`当前对话已在使用 ${botName(bot.id)}`;return;}
-  if(current.busy||['running','waiting_agents','waiting_user'].includes(current.status)){$('#bot-status').textContent='当前对话正在执行，结束后再切换。';return;}
+  if(!bot){status.textContent='智能体不存在或已归档';return;}
+  if(!current){activeBotId=id;renderBotList();renderBotCurrent();renderBotHeader(id);status.textContent=`新对话将使用 ${botName(bot.id)}`;return true;}
+  if(current.bot_id===id){status.textContent=`当前对话已在使用 ${botName(bot.id)}`;return true;}
+  if(current.busy||['running','waiting_agents','waiting_user'].includes(current.status)){status.textContent='当前对话正在执行，结束后再切换。';return;}
   botBusy=true;
   const saved=current;
-  $('#bot-status').textContent='正在切换…';
+  status.textContent='正在切换…';
   try{
     const next=await api<Session>('/api/assistant/sessions/'+encodeURIComponent(saved.id)+'/bot',{version:saved.version,botId:id});
+    if(current?.id!==saved.id){status.textContent='已切换对话';return;}
     activeBotId=id;
-    if(current?.id===saved.id)applyCurrent(next);
+    applyCurrent(next);
     renderBotList();renderBotCurrent();renderBotHeader(id);
-    $('#bot-status').textContent=`当前对话已切换到 ${botName(bot.id)}`;
-  }catch(e){$('#bot-status').textContent=e instanceof Error?e.message:String(e);}
+    status.textContent=`当前对话已切换到 ${botName(bot.id)}`;
+    return true;
+  }catch(e){
+    status.textContent=e instanceof Error?e.message:String(e);
+    if(!status.getClientRects().length)toast(status.textContent);
+  }
   finally{botBusy=false;}
 }
 const botDialog=$<HTMLDialogElement>('#bot-dialog');
 installDialogMotion(botDialog);
 botDialog.querySelector('[data-close]')!.addEventListener('click',()=>closeDialog(botDialog));
+function positionQuick(){
+  const rect=quickTrigger.getBoundingClientRect();
+  quick.style.top=rect.bottom+6+'px';
+  quick.style.right=Math.max(8,Math.min(innerWidth-quick.offsetWidth-8,innerWidth-rect.right))+'px';
+}
+quickTrigger.setAttribute('popovertarget','bot-quick');
+quick.addEventListener('beforetoggle',event=>{
+  const opening=(event as ToggleEvent).newState==='open';
+  quickTrigger.setAttribute('aria-expanded',String(opening));
+  if(!opening){window.removeEventListener('resize',positionQuick);return;}
+  quickStatus.textContent='';
+  renderBotHeader(current?.bot_id??activeBotId);renderBotList();
+  void loadBots(true);
+  window.addEventListener('resize',positionQuick);
+});
+quick.addEventListener('toggle',()=>{
+  if(!quick.matches(':popover-open'))return;
+  positionQuick();
+  (quickList.querySelector<HTMLElement>('[aria-pressed=true]')??quick.querySelector('button'))?.focus();
+});
+function closeQuick(){quick.hidePopover();quickTrigger.focus();}
+quick.addEventListener('keydown',event=>{
+  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeQuick();}
+});
+quickList.addEventListener('click',event=>{
+  const button=(event.target as Element).closest('button');
+  if(button?.hasAttribute('data-retry')){quickStatus.textContent='';void loadBots(true);return;}
+  if(button?.dataset.botId)void switchBot(button.dataset.botId,quickStatus).then(ok=>{
+    if(ok&&quick.matches(':popover-open'))closeQuick();
+  });
+});
+$('#workspace-cli').addEventListener('click',closeQuick,true);
+$('#bot-quick-new').addEventListener('click',()=>{
+  if(posting||botBusy){quickStatus.textContent='请等待当前操作完成';return;}
+  closeQuick();$('#assistant-new').click();
+});
 document.querySelector('#bot-open')!.addEventListener('click',()=>{
-  if(!root.classList.contains('active-page'))document.querySelector<HTMLButtonElement>('[data-mode-jump=assistant]')!.click();
-  $('#assistant-bot').click();
+  if(botDialog.open)return;
+  if(!root.classList.contains('active-page'))document.querySelector<HTMLButtonElement>('[data-mode-jump=assistant]')?.click();
+  $('#bot-status').textContent='';
+  renderBotCurrent();renderBotList();
+  botDialog.showModal();
+  void loadBots(true);
 });
 botDialog.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach(button=>{
   button.addEventListener('click',()=>{
     botDialog.close();
-    $('#'+button.dataset.tool).click();
+    document.getElementById(button.dataset.tool!)?.click();
   });
 });
-$('#assistant-bot').addEventListener('click',()=>{
-  const dialog=botDialog;
-  if(dialog.open)return;
-  $('#bot-status').textContent='';
-  renderBotCurrent();renderBotList();
-  $('#assistant-bot').setAttribute('aria-expanded','true');
-  dialog.showModal();
-  void loadBots(true);
+const botEdit=$<HTMLFormElement>('#bot-edit'),editStatus=$('#bot-edit [role=status]');
+const deleteBot=$<HTMLButtonElement>('#bot-delete');
+botDialog.addEventListener('close',()=>{botEdit.hidden=true;});
+$('#bot-edit-cancel').onclick=()=>{
+  botEdit.hidden=true;
+  botDialog.querySelector<HTMLElement>(`[data-bot-edit="${botEdit.dataset.id}"]`)?.focus();
+};
+$('#bot-list').addEventListener('click',event=>{
+  const button=(event.target as Element).closest('button');
+  if(!button)return;
+  if(button.hasAttribute('data-retry')){void loadBots(true);return;}
+  if(button.dataset.botId){void switchBot(button.dataset.botId);return;}
+  const bot=botCatalog.bots.find(item=>item.id===button.dataset.botEdit);
+  if(!bot||botBusy)return;
+  botEdit.dataset.id=bot.id;
+  const name=$<HTMLInputElement>('#bot-edit [name=name]');
+  name.value=bot.name;
+  $<HTMLInputElement>('#bot-edit [name=purpose]').value=bot.purpose;
+  $<HTMLTextAreaElement>('#bot-edit [name=modelBinding]').value=bot.model_binding??'';
+  deleteBot.disabled=bot.id===botCatalog.defaultBotId||bot.template==='default';
+  editStatus.textContent=deleteBot.disabled?'默认智能体不能删除。':'';
+  botEdit.hidden=false;
+  name.focus();
 });
-$('#bot-dialog').addEventListener('close',()=>{ $('#assistant-bot').setAttribute('aria-expanded','false');$('#bot-status').textContent=''; });
-$('#bot-list').addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLElement>('[data-bot-id]');if(button?.dataset.botId){void switchBot(button.dataset.botId);return;}if((event.target as Element).closest('[data-retry]'))void loadBots(true);});
+async function saveBot(remove:boolean){
+  const bot=botCatalog.bots.find(item=>item.id===botEdit.dataset.id);
+  if(botBusy)return;
+  if(!bot){editStatus.textContent='智能体不存在或已归档';return;}
+  const data=new FormData(botEdit),name=String(data.get('name')).trim();
+  const modelBinding=String(data.get('modelBinding')).trim()||null;
+  if(remove){
+    if(bot.template==='default'||bot.id===botCatalog.defaultBotId)return;
+    if(!window.confirm(`确认删除智能体「${bot.name}」？它将被归档并从可选列表移除，历史对话保留。`))return;
+  }else{
+    if(!name||name===defaultDisplayName){editStatus.textContent='请填写有效且不重复的名称。';return;}
+    if(modelBinding)try{JSON.parse(modelBinding);}catch{editStatus.textContent='模型绑定应为有效 JSON。';$('#bot-edit [name=modelBinding]').focus();return;}
+  }
+  botBusy=true;botEdit.inert=true;editStatus.textContent=remove?'正在归档…':'正在保存…';
+  try{
+    await api('/api/bots/'+encodeURIComponent(bot.id)+(remove?'/delete':''),remove?{}:{name,purpose:String(data.get('purpose')).trim(),modelBinding});
+    await loadBots(true);
+    botEdit.hidden=true;
+    toast(remove?'智能体已归档':'智能体已更新');
+    if(botDialog.open)(botDialog.querySelector<HTMLElement>(`[data-bot-edit="${bot.id}"]`)??$('#bot-dialog [data-close]')).focus();
+  }catch(e){editStatus.textContent=e instanceof Error?e.message:String(e);if(botEdit.hidden)toast(editStatus.textContent);}
+  finally{botBusy=false;botEdit.inert=false;}
+}
+botEdit.onsubmit=event=>{event.preventDefault();void saveBot(false);};
+deleteBot.onclick=()=>void saveBot(true);
 $('#bot-create').addEventListener('submit',event=>{
   event.preventDefault();
   if(botBusy)return;
@@ -450,7 +563,18 @@ async function showChanges(){
     box.innerHTML=view.files.map(file=>html`<p class="assistant-change-row" data-change="${file.status}"><code>${file.path}</code> · ${file.status==='conflict'?'改动后又被修改，不自动还原':file.status==='already'?'已在本轮之前的状态':file.beforeSha256?(file.snapshotAvailable===false?'缺少原始快照':'可还原到本轮之前'):'本会话新建，撤销会删除'}</p>`).join('')+(view.truncated?'<p class="assistant-evidence-warning">只列出最近 50 个文件。</p>':'')+(view.undoable?html`<button type="button" class="outline-button" data-undo-changes="${id}">撤销本会话改动（${view.restorable} 个文件）</button>`:html`<p class="coord-muted">没有可自动还原的文件。</p>`);
   }catch(value){if(current?.id===id)box.textContent=value instanceof Error?value.message:String(value);}
 }
+let todoSignature='[]';
+function renderTodos(items:SessionTodo[]=[],reset=false){
+  const panel=$<HTMLDetailsElement>('#assistant-todos');
+  if(reset||!items.length)panel.open=false;
+  const signature=JSON.stringify(items);
+  if(signature===todoSignature)return;
+  panel.innerHTML=todoMarkup(items);
+  panel.hidden=!items.length;
+  todoSignature=signature;
+}
 function render(s:Session){
+  renderTodos(s.todos,current?.id!==s.id);
   if(current?.id!==s.id||current?.task_id!==s.task_id){
     const form=$<HTMLFormElement>('#assistant-task-form');
     form.reset();
@@ -476,7 +600,7 @@ function render(s:Session){
   if(active&&current?.id!==s.id)document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:s.id,kind:'assistant'}}));
   if(current?.id!==s.id||current?.promptStrategy!==s.promptStrategy){$('#assistant-prompt-strategy').hidden=s.promptSettingsVersion===undefined;$<HTMLSelectElement>('#assistant-optimization [name=promptStrategy]').value=s.promptStrategy??'legacy';}if(current?.id!==s.id){$('#assistant-usage').textContent='点击刷新任务用量查看当前任务。';$('#assistant-optimization-status').textContent='';$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=s.optimizationMode??'standard';}if(current?.optimizationMode!==s.optimizationMode)$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=s.optimizationMode??'standard';if(current&&current.id!==s.id){olderEvents=[];olderCursor=undefined;notesSignature='';}
   if(modeProject!==s.project_id){modeProject=s.project_id;}if(!modeDirty){executionMode.value=s.policy.mode;showExecutionRisk();}renderPolicySource(s);
-  if(current?.task_id!==s.task_id)$('#assistant-usage').textContent='任务已切换，请刷新任务用量。';current=s;threadId=s.id;if(s.bot_id)activeBotId=s.bot_id;renderBotHeader(s.bot_id??activeBotId);if($<HTMLDialogElement>('#bot-dialog').open){renderBotCurrent();renderBotList();}root.classList.toggle('assistant-external-session',Boolean(s.message_channel));$('#assistant-channel-hint').hidden=!s.message_channel;localStorage.setItem('apix.assistant.'+projectId,s.id);setStatus(({idle:'等待消息',running:'正在执行',waiting_user:'需要你的决定',waiting_agents:'等待子流程结果',completed:'本轮完成',attention:'需要检查',stopped:'已停止'} as Record<string,string>)[s.status]??s.status,s.status);
+  if(current?.task_id!==s.task_id)$('#assistant-usage').textContent='任务已切换，请刷新任务用量。';current=s;threadId=s.id;if(s.bot_id&&(!botsReady||botCatalog.bots.some(bot=>bot.id===s.bot_id)))activeBotId=s.bot_id;renderBotHeader(s.bot_id??activeBotId);if(botDialog.open||quick.matches(':popover-open')){renderBotCurrent();renderBotList();}root.classList.toggle('assistant-external-session',Boolean(s.message_channel));$('#assistant-channel-hint').hidden=!s.message_channel;localStorage.setItem('apix.assistant.'+projectId,s.id);setStatus(({idle:'等待消息',running:'正在执行',waiting_user:'需要你的决定',waiting_agents:'等待子流程结果',completed:'本轮完成',attention:'需要检查',stopped:'已停止'} as Record<string,string>)[s.status]??s.status,s.status);
   updateWorkMode();
   $('#assistant-project').textContent=s.title?.trim()||'主对话';
   $('#assistant-inspect-status').textContent=`${({verified:s.acceptanceStatus==='accepted'?'可信检查通过 · 当前交付已验收':'可信检查通过 · 尚未正式验收',needs_review:'未验证 · 待审查',unverified:'尚缺可信检查',failed:'可信检查失败',unknown:'检查结果未知',not_required:'本轮无需代码验证'} as Record<string,string>)[s.verificationStatus??'']??'未验证'} · 本轮 ${s.steps}/${s.limits?.maxCalls??24} 步 · ${s.policy.mode==='full_access'?'项目完全访问':s.policy.mode==='read_only'?'只读':'按次批准'}`;
@@ -707,6 +831,7 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
   const note=target.closest<HTMLElement>('[data-delete-note]');if(note&&current)void api<Session>('/api/assistant/sessions/'+current.id+'/memory',{title:note.dataset.deleteNote,version:Number(note.dataset.version),delete:true}).then(applyCurrent).catch(error);
 });
 function clearSession(){
+  renderTodos();
   $('.assistant-team').classList.remove('has-plan');
   $('.assistant-team-note').textContent='主会话统筹目标，角色过程与成果在此汇合。';
   destination=undefined;setThinking(false);transcript.reset();root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;attachments.value='';updateAttachments();$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派角色任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派角色任务。向 ApiX 描述目标后，可在这里跟进参与协作的角色。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').replaceChildren();$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();$('#assistant-context-pill').hidden=true;filesController.setChangeCount(0);}

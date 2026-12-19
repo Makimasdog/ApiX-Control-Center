@@ -15,7 +15,7 @@ import type {ToolDefinition} from './tool-registry.js';
 import {estimateTokens} from './assistant-context.js';
 
 // 常用编码与验收工具常驻完整参数，避免正常工作流为发现基础工具额外调用模型。
-const core=new Set(['search_tools','read_file','search_files','list_files','edit_file','get_diff','read_output','read_context','run_command','verify','run_check','diagnose_project','configure_verification']);
+const core=new Set(['read_todos','write_todos','search_tools','read_file','search_files','list_files','edit_file','get_diff','read_output','read_context','run_command','verify','run_check','diagnose_project','configure_verification']);
 /** 仅精简发给模型的目录；工具注册、参数校验、授权与审批继续由宿主负责。 */
 export function optimizedCatalog(tools:ToolDefinition[],saving:boolean,discovered:string[]){
   if(!saving)return {tools,deferred:[],estimatedReductionTokens:0};

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  terminalDirectory, knowledgeBase, toolGovernance, toolProgress, invokeAgentTool, authenticateAgent, agentTeam,
+  interactiveCommand, terminalDirectory, knowledgeBase, toolGovernance, toolProgress, invokeAgentTool, authenticateAgent, agentTeam,
   superviseWorkerMessage, receiveAgentMessages, sendAgentMessage, handleAgentMessage,
   closeAgentRuntimes, closeMcpConnections, assistantChannels, assistantGateway, botAutomations,
 } from './control-plane.mjs';
@@ -28,7 +28,7 @@ const server = createServer(handler).listen(port, "127.0.0.1", () => {
   if(standalone)assistantChannels.start(process.env.APIX_MESSAGE_CHANNELS??'');
   process.stdout.write(`ApiX Web: http://127.0.0.1:${port}\n`);
 });
-const stopTerminals = attachWorkspaceTerminal(server,port,ownerAccess,terminalDirectory);
+const stopTerminals = attachWorkspaceTerminal(server,port,ownerAccess,terminalDirectory,interactiveCommand);
 // ===== 优雅退出 =====
 // SIGINT（Ctrl+C）或 SIGTERM 信号触发：
 // 1. 同时关闭外部 MCP 连接与新后端运行，保留旧 CLI 的恢复语义
