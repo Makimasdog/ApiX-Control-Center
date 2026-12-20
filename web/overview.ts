@@ -29,17 +29,33 @@ let assistantActions:AssistantAction[]=[];
 let recentSessions:RecentSession[]=[];
 let recentError=false;
 let actionsLoaded=false,actionErrors:string[]=[];
+let retrying=false;
+let highlightTimer:number|undefined;
 root.innerHTML=html`<div class="overview-header"><div><div class="eyebrow">APIX · COMMAND CENTER</div><h1>管理总览</h1><p>查看目标、角色与任务的真实进展，再决定下一步。</p></div><div class="overview-header-actions"><label>当前项目<select id="overview-project" aria-label="总览项目"></select></label><button id="overview-gateway" class="outline-button" aria-haspopup="dialog" disabled>主动提醒</button><button class="primary-button" data-overview-nav="assistant">提出新任务</button></div></div>
 <div id="overview-empty" class="surface-card overview-empty" hidden><h2>先添加项目</h2><p>ApiX 将在这里汇总该项目的目标、任务和角色状态。</p><button class="outline-button" data-overview-nav="projects">添加项目</button></div>
-<div id="overview-content"><section class="overview-metrics" aria-label="项目概况"><article class="surface-card"><span>目标</span><strong id="overview-goal-count">0</strong><small>当前项目</small></article><article class="surface-card"><span>正在执行</span><strong id="overview-active-count">0</strong><small>真实运行任务</small></article><article class="surface-card"><span>等待你处理</span><strong id="overview-action-count">0</strong><small>澄清、确认、审批与验收</small></article><article class="surface-card"><span>参与角色</span><strong id="overview-employee-count">0</strong><small>当前项目计划</small></article></section>
-<div class="overview-grid"><section class="surface-card overview-attention"><div class="overview-section-head"><div><h2>ApiX 等待你的决定</h2><p>显示需要继续澄清、确认、审批、验收或处理阻塞的事项。</p></div><span id="overview-attention-count" class="coord-pill">0 项</span></div><div id="overview-action-list"></div></section><section class="surface-card overview-team"><div class="overview-section-head"><div><h2>角色动态</h2><p>基于任务和 Run 状态；点击角色查看履历。</p></div><button class="text-action" data-overview-nav="missions">查看运行记录</button></div><div id="overview-team-list"></div></section></div>
+<div id="overview-content"><section class="overview-metrics" aria-label="项目概况"><article class="surface-card"><span>目标</span><strong id="overview-goal-count">0</strong><small>当前项目</small></article><button type="button" class="surface-card overview-metric-action" data-overview-jump="board"><span>正在执行</span><strong id="overview-active-count">0</strong><small>真实运行任务</small></button><button type="button" class="surface-card overview-metric-action" data-overview-jump="attention"><span>等待你处理</span><strong id="overview-action-count">0</strong><small>澄清、确认、审批与验收</small></button><button type="button" class="surface-card overview-metric-action" data-overview-jump="team"><span>参与角色</span><strong id="overview-employee-count">0</strong><small>当前项目计划</small></button></section>
+<div class="overview-grid"><section class="surface-card overview-attention" data-overview-section="attention"><div class="overview-section-head"><div><h2>ApiX 等待你的决定</h2><p>显示需要继续澄清、确认、审批、验收或处理阻塞的事项。</p></div><span id="overview-attention-count" class="coord-pill">0 项</span></div><div id="overview-action-list"></div></section><section class="surface-card overview-team" data-overview-section="team"><div class="overview-section-head"><div><h2>角色动态</h2><p>基于任务和 Run 状态；点击角色查看履历。</p></div><button class="text-action" data-overview-nav="missions">查看运行记录</button></div><div id="overview-team-list"></div></section></div>
 <section class="surface-card overview-board-section"><div class="overview-section-head"><h2>继续上次工作</h2></div><div id="overview-recent"></div></section>
-<section class="surface-card overview-board-section"><div class="overview-section-head"><div><h2>任务流转</h2><p>查看 外部直聊与协作计划中的任务，按实际运行与验收状态更新。</p></div><span id="overview-board-count" class="coord-pill">0 个任务</span></div><div class="overview-filters"><label>查找任务<input id="overview-search" type="search" placeholder="按任务内容筛选"></label><label>角色<select id="overview-employee-filter"><option value="">全部角色</option></select></label></div><div id="overview-board" class="overview-board"></div></section>
+<section class="surface-card overview-board-section" data-overview-section="board"><div class="overview-section-head"><div><h2>任务流转</h2><p>查看 外部直聊与协作计划中的任务，按实际运行与验收状态更新。</p></div><span id="overview-board-count" class="coord-pill">0 个任务</span></div><div class="overview-filters"><label>查找任务<input id="overview-search" type="search" placeholder="按任务内容筛选"></label><label>角色<select id="overview-employee-filter"><option value="">全部角色</option></select></label></div><div id="overview-board" class="overview-board"></div></section>
 <p id="overview-updated" class="overview-updated" aria-live="polite"></p></div>`;
 mountGateway(root,()=>projectId);
 function goalFor(task:Task){return goals.find(goal=>goal.plan_id===task.plan_id);}
 function employeeFor(task:Task){return snapshot.employees.find(employee=>employee.id===task.employee_id);}
 function projectTasks(){return snapshot.tasks.filter(task=>task.project_id===projectId&&(task.conversation_id||(task.plan_id&&goalFor(task))));}
+function retryButton(){
+  return retrying
+    ?html`<button type="button" class="outline-button overview-retry-button" data-overview-retry disabled>正在重试…</button>`
+    :html`<button type="button" class="outline-button overview-retry-button" data-overview-retry>立即重试</button>`;
+}
+function jumpToSection(key:string){
+  const section=root.querySelector<HTMLElement>(`[data-overview-section="${key}"]`);
+  if(!section)return;
+  if(highlightTimer!==undefined)window.clearTimeout(highlightTimer);
+  for(const el of root.querySelectorAll('.is-overview-highlighted'))el.classList.remove('is-overview-highlighted');
+  section.scrollIntoView({behavior:'smooth',block:'center'});
+  section.classList.add('is-overview-highlighted');
+  highlightTimer=window.setTimeout(()=>{section.classList.remove('is-overview-highlighted');highlightTimer=undefined;},1800);
+}
 function render(){
   const selected=snapshot.projects.find(project=>project.id===projectId);
   $('#overview-empty').hidden=!!selected;$('#overview-content').hidden=!selected;
@@ -53,7 +69,9 @@ function render(){
     const review=assistantActions.some(action=>action.id===session.id&&action.action==='review');
     return html`<button type="button" class="overview-action" data-overview-assistant="${session.id}" data-overview-action="${review?'review':''}"><span aria-hidden="true">↗</span><span><strong>${session.title}</strong><small>${review?'代码交付等待审阅':sessionLabels[session.status]??session.status}</small></span><span>${review?'查看交付':'打开对话'}</span></button>`;
   }).join('');
-  setMarkup('#overview-recent',recentRows||html`<p>${recentError?'最近对话读取失败':actionsLoaded?'当前项目还没有对话':'正在读取最近对话…'}</p>`);
+  setMarkup('#overview-recent',recentRows||(recentError
+    ?html`<div class="overview-error-row" role="status"><span>最近对话读取失败</span>`+retryButton()+html`</div>`
+    :html`<p>${actionsLoaded?'当前项目还没有对话':'正在读取最近对话…'}</p>`));
   const active=tasks.filter(task=>['running','stopping'].includes(task.status));
   const employeeIds=new Set(tasks.map(task=>task.employee_id));
   const goalActions=actionErrors.includes('协作待办')?[]:goals.filter(goal=>goalActionLabels[goal.discussionIssue??goal.derivedStatus]);
@@ -66,7 +84,7 @@ function render(){
   const actionRows=assistantActions.map(({id,title,action,interactionId,employee})=>html`<button type="button" class="overview-action" data-overview-assistant="${id}" data-overview-action="${action}" data-overview-interaction="${interactionId??''}"><span class="overview-action-dot"></span><span><strong>${title}</strong><small>${employee?employee+' · ':''}${assistantActionLabels[action]}</small></span><span aria-hidden="true">→</span></button>`).join('')
     +goalActions.map(goal=>html`<button type="button" class="overview-action" data-overview-goal="${goal.id}"><span class="overview-action-dot"></span><span><strong>${goal.title}</strong><small>${goalActionLabels[goal.discussionIssue??goal.derivedStatus]}</small></span><span aria-hidden="true">→</span></button>`).join('');
   setMarkup('#overview-action-list',actionRows+(actionErrors.length
-    ?html`<p class="overview-placeholder" role="status">${actionErrors.join('、')}读取失败，正在重试。</p>`
+    ?html`<div class="overview-error-row" role="status"><span>${actionErrors.join('、')}读取失败。</span>`+retryButton()+html`</div>`
     :actionRows?'':`<p class="overview-placeholder">${actionsLoaded?'当前没有等待你处理的事项。':'正在读取待办事项…'}</p>`));
   const team=snapshot.employees.filter(employee=>employee.enabled && (employeeIds.has(employee.id)||active.some(task=>task.employee_id===employee.id)));
   setMarkup('#overview-team-list',team.length?team.map(employee=>{const assigned=tasks.filter(task=>task.employee_id===employee.id);const running=assigned.filter(task=>['running','stopping'].includes(task.status));return html`<button class="overview-person" data-open-employee="${employee.id}"><span class="overview-person-mark">${employee.name.slice(0,1)}</span><span><strong>${employee.name}</strong><small>${employee.runtime}${running.length?` · ${running.length} 项执行中`:''}</small></span><span class="overview-person-state ${running.length?'working':''}">${running.length?'工作中':'待命'}</span></button>`;}).join(''):'<p class="overview-placeholder">项目尚未安排角色。创建目标并确认计划后会显示团队动态。</p>');
@@ -89,9 +107,9 @@ async function readList<T>(url:string):Promise<T[]>{
   return response.json();
 }
 async function update(){const selected=projectId;const version=++loadVersion;
-  if(selected!==goalsProjectId){goals=[];assistantActions=[];recentSessions=[];recentError=false;actionsLoaded=false;actionErrors=[];goalsProjectId=selected;}
+  if(selected!==goalsProjectId){goals=[];assistantActions=[];recentSessions=[];recentError=false;actionsLoaded=false;actionErrors=[];goalsProjectId=selected;retrying=false;}
   render();
-  if(!selected)return;
+  if(!selected){retrying=false;return;}
   const query=`projectId=${encodeURIComponent(selected)}`;
   const [coordination,assistant,recent]=await Promise.allSettled([
     readList<Goal>(`/api/coordination/sessions?${query}&summary=1`),
@@ -99,6 +117,7 @@ async function update(){const selected=projectId;const version=++loadVersion;
     readList<RecentSession>(`/api/assistant/sessions?${query}`),
   ]);
   if(version!==loadVersion||selected!==projectId)return;
+  retrying=false;
   recentError=recent.status==='rejected';
   recentSessions=recent.status==='fulfilled'?recent.value.slice(0,3):[];
   actionErrors=[];
@@ -121,7 +140,14 @@ document.addEventListener('apix:page',((event:CustomEvent<string>)=>{
 $('#overview-project').addEventListener('change',event=>document.dispatchEvent(new CustomEvent('apix:select-project',{detail:(event.target as HTMLSelectElement).value})));
 $('#overview-search').addEventListener('input',()=>renderBoard(projectTasks()));
 $('#overview-employee-filter').addEventListener('change',()=>renderBoard(projectTasks()));
-root.addEventListener('click',event=>{const target=(event.target as Element).closest<HTMLElement>('[data-overview-goal],[data-overview-task],[data-overview-assistant],[data-overview-nav]');if(!target)return;
+root.addEventListener('click',event=>{const target=(event.target as Element).closest<HTMLElement>('[data-overview-goal],[data-overview-task],[data-overview-assistant],[data-overview-nav],[data-overview-jump],[data-overview-retry]');if(!target)return;
+  if(target.dataset.overviewJump){jumpToSection(target.dataset.overviewJump);return;}
+  if(target.hasAttribute('data-overview-retry')){
+    if(retrying)return;
+    retrying=true;
+    void update();
+    return;
+  }
   if(target.dataset.overviewTask)document.dispatchEvent(new CustomEvent('apix:open-task',{detail:target.dataset.overviewTask}));
   if(target.dataset.overviewGoal)document.dispatchEvent(new CustomEvent('apix:open-goal',{detail:target.dataset.overviewGoal}));
   if(target.dataset.overviewAssistant){
