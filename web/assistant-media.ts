@@ -31,3 +31,29 @@ export async function readAttachments(files: File[]) {
     reader.readAsDataURL(file);
   })));
 }
+
+export function formatAttachmentSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function extractClipboardImages(data: DataTransfer | null, nextIndex: () => number) {
+  if (!data) return [];
+  const raw: File[] = [];
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+    const file = item.getAsFile();
+    if (file) raw.push(file);
+  }
+  if (!raw.length) {
+    for (const file of Array.from(data.files ?? [])) {
+      if (file.type.startsWith('image/')) raw.push(file);
+    }
+  }
+  return raw.map(file => {
+    if (file.name && file.name !== 'image.png') return file;
+    const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '') || 'png';
+    return new File([file], `截图-${nextIndex()}.${ext}`, {type: file.type, lastModified: file.lastModified});
+  });
+}
