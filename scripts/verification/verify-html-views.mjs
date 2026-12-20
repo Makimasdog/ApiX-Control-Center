@@ -182,6 +182,34 @@ try{
   assert.equal(await page.locator('#overview-board .overview-task').count(),1);
   checks.push('history filters, employee progress and overview cards preserve escaped text and existing controls');
 
+  await page.locator('[data-overview-jump="attention"]').click();
+  assert.equal(await page.locator('[data-overview-section="attention"].is-overview-highlighted').count(),1);
+  await page.locator('[data-overview-jump="team"]').click();
+  assert.equal(await page.locator('[data-overview-section="team"].is-overview-highlighted').count(),1);
+  assert.equal(await page.locator('[data-overview-section="attention"].is-overview-highlighted').count(),0);
+  await page.locator('[data-overview-jump="board"]').focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('[data-overview-section="board"].is-overview-highlighted').count(),1);
+  await page.waitForFunction(()=>document.querySelectorAll('.is-overview-highlighted').length===0,{timeout:3500});
+
+  let failOverview=true;
+  await page.unroute('**/api/coordination/sessions?*');
+  await page.unroute('**/api/assistant/sessions?*view=attention');
+  await page.route('**/api/coordination/sessions?*',route=>failOverview?route.fulfill({status:500,body:'err'}):route.fulfill({json:renderers.goals}));
+  await page.route('**/api/assistant/sessions?*view=attention',route=>failOverview?route.fulfill({status:500,body:'err'}):route.fulfill({json:[{id:payload,title:payload,action:'answer'}]}));
+  await page.route('**/api/assistant/sessions?*',route=>route.request().url().includes('view=attention')?route.fallback():(failOverview?route.fulfill({status:500,body:'err'}):route.fulfill({json:[{id:'s1',title:'Recent',status:'idle'}]})));
+  await page.evaluate(()=>document.dispatchEvent(new CustomEvent('apix:page',{detail:'overview'})));
+  await page.locator('#overview-action-list [data-overview-retry]').waitFor();
+  await page.locator('#overview-recent [data-overview-retry]').waitFor();
+  assert.equal(await page.locator('#overview-action-list strong').count(),0);
+  failOverview=false;
+  await page.locator('#overview-action-list [data-overview-retry]').click();
+  await page.locator('#overview-action-list [data-overview-assistant]').waitFor();
+  assert.equal(await page.locator('#overview-action-list [data-overview-retry]').count(),0);
+  assert.equal(await page.locator('#overview-recent [data-overview-retry]').count(),0);
+  assert.deepEqual(await page.locator('#overview-action-list strong').allInnerTexts(),[payload,payload]);
+  checks.push('overview KPI jump highlights and retry buttons recover after read failure');
+
   assert.equal(await page.locator('img, [onerror]').count(),0);
   assert.equal(await page.evaluate(()=>window.p9Injected),undefined);
   assert.deepEqual(errors,[]);
