@@ -103,15 +103,24 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   dialog.id='agent-center';
   dialog.setAttribute('aria-labelledby','center-title');
   dialog.innerHTML=`<header><strong id="center-title">跨项目 任务中心</strong><button class="text-action" data-refresh>刷新</button><button class="text-action" data-close>关闭</button></header>
+    <div class="center-filters"><select data-center-project aria-label="按项目筛选"><option value="">全部项目</option></select><input type="search" data-center-search placeholder="搜索标题或摘要" aria-label="搜索任务或消息"><button type="button" class="outline-button" data-read-all hidden>全部已读</button></div>
     <nav aria-label="中心视图"></nav><small role="status"></small><section aria-label="中心列表"></section><div class="toast" role="alert"></div>`;
   document.body.append(dialog);
+  const filters=dialog.querySelector<HTMLDivElement>('.center-filters')!;
+  const projectSelect=dialog.querySelector<HTMLSelectElement>('[data-center-project]')!;
+  const searchInput=dialog.querySelector<HTMLInputElement>('[data-center-search]')!;
+  const readAllButton=dialog.querySelector<HTMLButtonElement>('[data-read-all]')!;
   const nav=dialog.querySelector('nav')!,list=dialog.querySelector('section')!,status=dialog.querySelector('small')!;
   let snapshot:Snapshot|undefined,tab=0,rows:Row[]=[],signature='',scope='',version=0,updated=0;
+  let projectFilter='',searchQuery='',readAllBusy=false,readNotice='';
   let inboxes=new Map<string,Awaited<ReturnType<typeof projectInbox>>>();
   function render(){
     if(!snapshot){
       label.textContent='任务中心 · 状态未知';
       delete trigger.dataset.pending;
+      filters.hidden=true;
+      projectSelect.replaceChildren(new Option('全部项目',''));
+      readAllButton.hidden=true;
       list.replaceChildren();nav.replaceChildren();signature='';rows=[];
       status.textContent='快照不可用，正在重试';return;
     }
@@ -122,24 +131,43 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     else trigger.dataset.pending=String(total);
     label.textContent=total?`任务中心 · 待处理 ${total}${incomplete?' +':''}`:incomplete?'任务中心 · 部分数据':'任务中心';
     if(!dialog.open)return;
+    filters.hidden=false;
+    const nextProjects=html`<option value="">全部项目</option>`+[...projects].map(([id,name])=>html`<option value="${id}">${name}</option>`).join('');
+    if(projectSelect.dataset.sig!==nextProjects){
+      projectSelect.dataset.sig=nextProjects;
+      projectSelect.innerHTML=nextProjects;
+    }
+    if(projectFilter&&!projects.has(projectFilter))projectFilter='';
+    if(projectSelect.value!==projectFilter)projectSelect.value=projectFilter;
     const tabs=[running?`运行状态 · 执行中 ${running}`:'运行状态',pending?`审批与待办 ${pending}`:'审批与待办',unread?`消息 · 未读 ${unread}`:'消息'].map((label,i)=>html`<button class="${tab===i?'primary-button':'outline-button'}" aria-pressed="${tab===i}" data-tab="${i}" data-count="${[running,pending,unread][i]}">${label}</button>`).join('');
     if(nav.innerHTML!==tabs){
       const focused=nav.contains(document.activeElement);
       nav.innerHTML=tabs;
       if(focused)nav.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus();
     }
-    status.textContent=incomplete?'部分待办或提醒尚不可用，计数仅含已加载项':`自动刷新 · ${projects.size} 个项目`;
-    rows=lists[tab]!;
-    const next=JSON.stringify([tab,rows,[...projects]]);
+    const allRows=lists[tab]!;
+    const query=searchQuery.trim().toLowerCase();
+    rows=allRows.filter(row=>{
+      if(projectFilter&&row.project!==projectFilter)return false;
+      if(!query)return true;
+      return row.title.toLowerCase().includes(query)||row.summary.toLowerCase().includes(query);
+    });
+    const hasUnreadVisible=tab===2&&rows.some(row=>Boolean(row.read));
+    readAllButton.hidden=!(tab===2&&(readAllBusy||hasUnreadVisible));
+    readAllButton.disabled=readAllBusy||!hasUnreadVisible;
+    readAllButton.textContent=readAllBusy?'标记中...':'全部已读';
+    status.textContent=readNotice||(incomplete?'部分待办或提醒尚不可用，计数仅含已加载项':`自动刷新 · ${projects.size} 个项目`);
+    const next=JSON.stringify([tab,projectFilter,query,rows,[...projects]]);
     if(signature===next)return;
     signature=next;
+    const emptyText=allRows.length?'无匹配事项':['暂无任务','暂无待处理事项','暂无消息'][tab]!;
     list.innerHTML=rows.map((row,i)=>{
       const approval=row.plan?html`<button class="primary-button" data-plan-approve="${row.approval}">审查步骤</button>`:html`<button class="primary-button" data-approve="${row.approval}">审查并启动</button>`;
       return html`<article><strong>${projects.get(row.project)}</strong> · <small>${row.summary}${tab===2?(row.read?' · 未读':' · 已读'):''}</small><p>${row.title}</p><footer>`
         +(row.approval?approval+html`<button class="outline-button" data-reject="${row.approval}">拒绝</button>`:'')
         +(row.read?html`<button class="outline-button" data-read="${i}">标为已读</button>`:'')
         +html`<button class="text-action" data-jump="${i}">${'page' in row.target?'打开项目':'查看详情'}</button></footer></article>`;
-    }).join('')||html`<p>${['暂无任务','暂无待处理事项','暂无消息'][tab]}</p>`;
+    }).join('')||html`<p>${emptyText}</p>`;
   }
   async function load(){
     if(!snapshot)return;
@@ -149,6 +177,8 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     if(current!==version)return;
     inboxes=new Map(results);render();
   }
+  projectSelect.addEventListener('change',()=>{projectFilter=projectSelect.value;readNotice='';list.scrollTop=0;render();});
+  searchInput.addEventListener('input',()=>{searchQuery=searchInput.value;readNotice='';list.scrollTop=0;render();});
   document.addEventListener('apix:snapshot',((event:CustomEvent<{data:Snapshot}>)=>{
     const changed=snapshot?.tasks!==event.detail.data.tasks;
     snapshot=event.detail.data;
@@ -159,20 +189,45 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   }) as EventListener);
   window.addEventListener('storage',event=>{if(event.key?.startsWith('apix.agentRead.'))render();});
   document.addEventListener('apix:snapshot-error',()=>{version++;snapshot=undefined;scope='';inboxes.clear();render();});
-  trigger.onclick=()=>{dialog.showModal();render();void refresh();void load();};
+  trigger.onclick=()=>{readNotice='';dialog.showModal();render();void refresh();void load();};
   dialog.addEventListener('click',async event=>{
     const button=(event.target as Element).closest('button');
     if(!button)return;
     const d=button.dataset;
     if('close' in d)dialog.close();
     if('refresh' in d){
+      readNotice='';
       button.disabled=true;
       try{if(await refresh())await load();}finally{button.disabled=false;}
     }
-    if(d.tab){tab=Number(d.tab);list.scrollTop=0;render();}
+    if(d.tab){readNotice='';tab=Number(d.tab);list.scrollTop=0;render();}
     if(d.jump){const row=rows[Number(d.jump)]!;dialog.close();jump(row.project,row.target);}
+    if('readAll' in d){
+      if(readAllBusy)return;
+      const targets=rows.filter(row=>row.read);
+      if(!targets.length)return;
+      readAllBusy=true;readNotice='';
+      readAllButton.disabled=true;readAllButton.textContent='标记中...';
+      let ok=0,failed=0;
+      try{
+        for(const row of targets){
+          const key=row.read!;
+          try{
+            if(key.startsWith('apix.agentRead.'))localStorage.setItem(key,'1');
+            else await api(`${gatewayPath(row.project)}/runs/${encodeURIComponent(key)}/read`,{});
+            ok++;
+          }catch{failed++;}
+        }
+        readNotice=failed?`已标记 ${ok} 条，${failed} 条失败`:`已标记 ${ok} 条`;
+        await load();
+      }finally{
+        readAllBusy=false;
+        render();
+      }
+    }
     if(d.read){
       const row=rows[Number(d.read)]!,key=row.read!;
+      readNotice='';
       button.disabled=true;
       try{
         if(key.startsWith('apix.agentRead.'))localStorage.setItem(key,'1');
