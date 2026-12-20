@@ -214,3 +214,44 @@ dialog.is-closing::backdrop {
   color: var(--accent);
   font-weight: 600;
 }
+
+/* ---------- 6. Agent 中心筛选工具行 ---------- */
+.center-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  margin-bottom: var(--s-2);
+}
+.center-filters select,
+.center-filters input[type="search"] {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: var(--fs-caption);
+}
+.center-filters select {
+  flex: 0 1 180px;
+  min-width: 120px;
+}
+.center-filters input[type="search"] {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.center-filters [data-read-all] {
+  min-height: 36px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .center-filters select,
+  .center-filters input[type="search"] {
+    flex: 1 1 100%;
+  }
+  .center-filters [data-read-all] {
+    margin-left: 0;
+  }
+}
