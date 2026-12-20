@@ -1078,6 +1078,44 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
   background: var(--code-bg); border: 1px solid var(--border);
   font-family: var(--font-mono); font-size: 0.9em; color: var(--text-primary);
 }
+.chat-content .md-code-block {
+  margin: var(--s-2) 0; border: 1px solid var(--border); border-radius: var(--r-control);
+  background: var(--code-bg); overflow: hidden;
+}
+.chat-content .md-code-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 10px; border-bottom: 1px solid var(--border);
+  background: var(--surface-inset); font-size: var(--fs-micro); color: var(--text-secondary);
+}
+.chat-content .md-code-lang {
+  font-family: var(--font-mono); text-transform: lowercase;
+}
+.chat-content .md-code-copy {
+  border: 0; background: transparent; color: var(--text-secondary);
+  font-size: var(--fs-micro); padding: 2px 8px; border-radius: var(--r-xs); cursor: pointer;
+}
+.chat-content .md-code-copy:hover { background: var(--surface-hover); color: var(--text-primary); }
+.chat-content .md-code-pre {
+  margin: 0; padding: 10px 12px; overflow: auto; max-height: 420px;
+  font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55;
+}
+.chat-content .md-code-pre code {
+  padding: 0; border: 0; background: transparent; font-size: inherit;
+}
+.chat-content .md-blockquote {
+  margin: var(--s-2) 0; padding: 4px 12px;
+  border-left: 3px solid var(--border-control); color: var(--text-secondary);
+}
+.chat-content .md-blockquote p { margin: 0 0 4px; line-height: 1.6; }
+.chat-content .md-blockquote p:last-child { margin-bottom: 0; }
+.assistant-scroll-bottom {
+  position: absolute; right: 20px; bottom: 14px; z-index: 3;
+  padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--surface); color: var(--text-primary); box-shadow: var(--shadow-2);
+  font-size: var(--fs-micro); cursor: pointer;
+}
+.assistant-scroll-bottom:hover { background: var(--surface-hover); }
+.assistant-scroll-bottom[hidden] { display: none; }
 
 /* 每轮回复底部元信息与操作栏 */
 .assistant-turn-foot {

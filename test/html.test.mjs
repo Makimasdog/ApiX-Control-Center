@@ -165,3 +165,23 @@ test('autonomy and event fragments preserve nested markup while escaping every d
   assert(events.includes('&lt;img'));
   assert(!events.includes('<img'));
 });
+
+test('assistant timeline renders fenced code blocks and blockquotes while escaping HTML',()=>{
+  const content=[
+    '> 引用内容 <img src=x onerror="p9()">',
+    '',
+    '```ts',
+    'const x = "<script>alert(1)</script>";',
+    '- not a list',
+    '```',
+  ].join('\n');
+  const output=assistantTimeline([{id:1,role:'assistant',kind:'message',body:{content,textFormat:'markdown'}}]);
+  assert(output.includes('<blockquote class="md-blockquote">'));
+  assert(output.includes('&lt;img src=x onerror=&quot;p9()&quot;&gt;'));
+  assert(output.includes('<div class="md-code-block">'));
+  assert(output.includes('<span class="md-code-lang">ts</span>'));
+  assert(output.includes('data-copy-code'));
+  assert(output.includes('<pre class="md-code-pre"><code>const x = &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;;\n- not a list</code></pre>'));
+  assert(!output.includes('<script>'));
+  assert(!output.includes('<img'));
+});

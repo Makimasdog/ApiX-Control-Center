@@ -39,7 +39,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-files-toggle" class="text-action" aria-expanded="false" aria-controls="assistant-files-pane" aria-label="文件" title="文件"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="action-label">文件</span></button>
   <button id="assistant-advanced" class="text-action" hidden aria-label="协作进度" title="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="action-label">协作进度</span></button>
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
-  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-work-mode">
+  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-work-mode">
   <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
     <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
   </select></label>
@@ -519,9 +519,20 @@ function showWorkerInteractions(s:Session){
   box.hidden=!items.length;
 }
 const transcript = mountTranscript(root);
+const transcriptBox = $('#assistant-transcript');
+const scrollBottomBtn = $<HTMLButtonElement>('#assistant-scroll-bottom');
+const syncScrollBottom = () => {
+  scrollBottomBtn.hidden = transcriptBox.scrollHeight - transcriptBox.scrollTop - transcriptBox.clientHeight <= 120;
+};
+transcriptBox.addEventListener('scroll', syncScrollBottom, { passive: true });
+scrollBottomBtn.addEventListener('click', () => {
+  transcriptBox.scrollTo({ top: transcriptBox.scrollHeight, behavior: 'smooth' });
+  scrollBottomBtn.hidden = true;
+});
 function renderTranscript(s: Session) {
   transcript.render(s, olderEvents, olderCursor, collaborationSpeech);
   showWelcome();
+  syncScrollBottom();
 }
 const thinkingPhases:Record<string,string>={running:'正在思考并调用工具',waiting_agents:'等待子流程结果',waiting_user:'需要你的决定'};
 let thinkingSince=0;
@@ -788,6 +799,12 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
     const turn=copyBtn.closest('.assistant-turn');
     const text=[...(turn?.querySelectorAll('.chat-content')??[])].map(node=>node.textContent?.trim()??'').filter(Boolean).join('\n\n');
     if(text)void navigator.clipboard?.writeText(text).then(()=>{copyBtn.textContent='已复制';setTimeout(()=>{copyBtn.textContent='复制';},1200);});
+    return;
+  }
+  const copyCodeBtn=target.closest<HTMLButtonElement>('[data-copy-code]');
+  if(copyCodeBtn){
+    const code=copyCodeBtn.closest('.md-code-block')?.querySelector('pre code')?.textContent??'';
+    if(code)void navigator.clipboard?.writeText(code).then(()=>{copyCodeBtn.textContent='已复制';setTimeout(()=>{if(copyCodeBtn.isConnected)copyCodeBtn.textContent='复制';},1200);});
     return;
   }
   const jumpBtn=target.closest<HTMLButtonElement>('[data-minimap-jump]');

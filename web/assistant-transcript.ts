@@ -48,6 +48,8 @@ export function mountTranscript(root: HTMLElement) {
       minimap.innerHTML=jumps.map((node,idx)=>html`<button type="button" class="minimap-tick ${node.classList.contains('from-user')?'is-user':'is-agent'}" data-minimap-jump="${idx}" aria-label="跳到第 ${idx+1} 条消息" title="第 ${idx+1} 条"></button>`).join('');
     }else{minimap.hidden=true;minimap.replaceChildren();}
     if(nearBottom)box.scrollTop=box.scrollHeight;
+    const scrollBtn=root.querySelector<HTMLButtonElement>('#assistant-scroll-bottom');
+    if(scrollBtn)scrollBtn.hidden=box.scrollHeight-box.scrollTop-box.clientHeight<=120;
   }
 
   return { render, reset, invalidate() { lastRender = ''; } };
