@@ -92,7 +92,7 @@
     "pretest:ui:projects": "npm run build",
     "test:ui:terminal": "node scripts/verification/verify-workspace-terminal.mjs",
     "test:ui:cli": "node scripts/verification/verify-cli-conversations.mjs",
-    "test:ui:projects": "node scripts/verification/verify-project-browser.mjs"
+    "test:ui:projects": "node scripts/verification/verify-project-browser.mjs && node scripts/verification/verify-project-git.mjs && node scripts/verification/verify-project-git-plus.mjs && node scripts/verification/verify-project-git-sync.mjs && node scripts/verification/verify-project-git-stash-merge.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

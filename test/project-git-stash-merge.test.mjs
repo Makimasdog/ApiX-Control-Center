@@ -89,8 +89,8 @@ test('本地分支合并（快进/分叉）、三方冲突解决、防覆盖新�
   assert.equal(await readFile(join(h.project, 'shared.txt'), 'utf8'), 'line1\nstashed-edit\n');
   assert.equal(await readFile(join(h.project, 'untracked-stash.txt'), 'utf8'), 'untracked content\n');
 
-  // 清理工作区以便测试分支合并
-  await git(h.project, ['checkout', '--', 'shared.txt']);
+  // 定点恢复夹具自建文件内容并移除自建未跟踪文件，不使用 git checkout 丢弃变更
+  await writeFile(join(h.project, 'shared.txt'), 'line1\nline2\n', 'utf8');
   await rm(join(h.project, 'untracked-stash.txt'));
 
   // 3. 快进合并与明确确认/脏树/钩子检查

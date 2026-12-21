@@ -101,8 +101,8 @@ async function runViewportFlow(width) {
     await driftedRow.waitFor({ state: 'visible' });
     assert.equal(await readFile(join(repoDir, 'stash-note.txt'), 'utf8'), 'untracked stash\n');
 
-    // 清理工作区以便测试合并
-    await git(repoDir, ['checkout', '--', 'src/app.txt']);
+    // 定点恢复夹具自建文件内容并移除自建未跟踪文件，不使用 git checkout 丢弃变更
+    await writeFile(join(repoDir, 'src', 'app.txt'), 'ours version\n', 'utf8');
     await rm(join(repoDir, 'stash-note.txt'));
     await gitPane.locator('[data-git-refresh]').click();
 

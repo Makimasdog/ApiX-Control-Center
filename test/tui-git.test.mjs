@@ -10,7 +10,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {writeFile} from 'node:fs/promises';
+import {rm, writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {stripVTControlCharacters} from 'node:util';
@@ -180,8 +180,9 @@ test('真实隔离仓库端到端：status/diff/stage/unstage/commit确认/log/b
   tui.send('/git log 5');
   await tui.waitFor(/最近 \d+ 条提交：[\s\S]*第一次功能提交/);
 
-  // 清理未跟踪文件后测试分支创建与切换
-  await git(h.project,['clean','-fd']);
+  // 定点移除夹具自建的未跟踪文件后测试分支创建与切换，不使用 git clean
+  await rm(join(h.project,'note.txt'));
+  await rm(join(h.project,'check.cjs'));
   tui.send('/git branch create feat/tui-check');
   await tui.waitFor('已创建并切换到分支 feat/tui-check');
 
