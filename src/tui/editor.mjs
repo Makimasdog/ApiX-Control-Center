@@ -169,7 +169,17 @@ export function openEditor({input, out, history = [], commands = [], prompt = ''
       return list;
     }
     const text = state.text;
-    if (!text.startsWith('/') || /\s/.test(text)) return [];
+    if (!text.startsWith('/')) return [];
+    if (/\s/.test(text)){
+      const sub = /^(\/\S+)\s+([^\s]*)$/.exec(text);
+      if (!sub) return [];
+      const parent = commandList.find(item => String(item.name).toLowerCase() === sub[1].toLowerCase() && Array.isArray(item.subcommands));
+      if (!parent) return [];
+      const prefix = `${sub[1].toLowerCase()} ${sub[2].toLowerCase()}`;
+      const list = parent.subcommands.filter(item => String(item.name).toLowerCase().startsWith(prefix));
+      if (list.length && state.sel > list.length - 1) state.sel = list.length - 1;
+      return list;
+    }
     const token = text.toLowerCase();
     const list = commandList.filter(item => String(item.name).toLowerCase().startsWith(token));
     if (!list.length && /\p{Script=Han}/u.test(token)){

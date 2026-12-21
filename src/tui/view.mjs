@@ -1,10 +1,14 @@
 import {createInterface,emitKeypressEvents,cursorTo,moveCursor,clearScreenDown} from 'node:readline';
 import {HELP} from './commands.mjs';
+import {GIT_SUBCOMMANDS} from './git-panel.mjs';
 import {cells,fit,label,layout,safe} from './layout.mjs';
 import {openEditor} from './editor.mjs';
 import {editorScreen,patchRow,progressText,streamView} from './stream-view.mjs';
 
-const commands=HELP.map(([syntax,description])=>({name:syntax.split(' ')[0],description}));
+const commands=HELP.map(([syntax,description])=>{
+  const name=syntax.split(' ')[0];
+  return name==='/git'?{name,description,subcommands:GIT_SUBCOMMANDS}:{name,description};
+});
 const frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 export function createView(input=process.stdin,out=process.stdout){
   const tty=Boolean(input.isTTY&&out.isTTY);

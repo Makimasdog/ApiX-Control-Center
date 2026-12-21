@@ -37,7 +37,7 @@ export const USAGE=`用法: apix [选项] [问题]
   -h, --help            显示本说明
   -v, --version         显示版本
 
-对话中可用命令: /help /new /resume /sessions /model /providers /context /diff /clear /agent /team /skills /compact /status /usage /recover /stop /tools /permissions /keys /queue /exit
+对话中可用命令: /help /new /resume /sessions /model /providers /context /diff /git /clear /agent /team /skills /compact /status /usage /recover /stop /tools /permissions /keys /queue /exit
 单独输入 / 会用选择菜单列出全部命令。
 
 环境变量:

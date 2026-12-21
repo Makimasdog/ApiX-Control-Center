@@ -6,6 +6,17 @@ import {
   type GitAgentCandidate,
   type GitWorktreeListPayload,
 } from './project-git-worktrees.js';
+import {mountProjectGitSync} from './project-git-sync.js';
+import {
+  type GitConflictPayload,
+  type GitMergeConfirmTarget,
+  type GitMergeResult,
+  type GitStashEntry,
+  renderBranchesWithMerge,
+  renderConflictResolver,
+  renderMergeInProgressBox,
+  renderStashesTab,
+} from './project-git-stash-merge.js';
 
 export type GitFileEntry = {
   path: string;
@@ -16,6 +27,7 @@ export type GitFileEntry = {
 export type GitBranchEntry = {
   name: string;
   sha: string;
+  oid?: string;
   current: boolean;
 };
 
@@ -37,6 +49,10 @@ export type GitStatusPayload = {
   changes?: GitFileEntry[];
   untracked?: GitFileEntry[];
   branches?: GitBranchEntry[];
+  merging?: boolean;
+  mergeHead?: string | null;
+  mergeMessage?: string | null;
+  stashes?: GitStashEntry[];
 };
 
 export type GitDiffPayload = {
@@ -124,10 +140,12 @@ export function mountProjectGit(
     <div class="git-subtabs" role="tablist" aria-label="源代码管理视图">
       <button type="button" class="git-subtab is-active" role="tab" aria-selected="true" data-git-tab="changes">变更</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="branches">分支</button>
+      <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="stashes">储藏</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="history">历史</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="worktrees">工作树</button>
     </div>
     <div class="git-pane-banner" data-git-banner role="alert" hidden></div>
+    <section class="git-sync-section" data-git-sync-section hidden aria-label="Git 远程同步"></section>
     <div class="git-pane-body" data-git-body>
       <p class="file-tree-empty">请先选择项目后管理 Git 源代码</p>
     </div>
@@ -138,6 +156,7 @@ export function mountProjectGit(
 
   const branchPill = host.querySelector<HTMLElement>('[data-git-branch-pill]')!;
   const bannerEl = host.querySelector<HTMLElement>('[data-git-banner]')!;
+  const syncEl = host.querySelector<HTMLElement>('[data-git-sync-section]')!;
   const bodyEl = host.querySelector<HTMLElement>('[data-git-body]')!;
   const diffEl = host.querySelector<HTMLElement>('[data-git-diff-preview]')!;
   const subtabButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-git-tab]')];
@@ -147,7 +166,7 @@ export function mountProjectGit(
   let projectId = '';
   let open = false;
   let reopenAfterDiff = false;
-  let activeTab: 'changes' | 'branches' | 'history' | 'worktrees' = 'changes';
+  let activeTab: 'changes' | 'branches' | 'stashes' | 'history' | 'worktrees' = 'changes';
   let status: GitStatusPayload | null = null;
   let commits: GitCommitEntry[] | null = null;
   let worktreesData: GitWorktreeListPayload | null = null;
@@ -155,9 +174,15 @@ export function mountProjectGit(
   let selectedWorktreeAgentId = 'assistant';
   let newWorktreeBranch = '';
   let currentDiff: GitDiffPayload | null = null;
+  let currentConflict: GitConflictPayload | null = null;
+  let conflictDraft = '';
   let selectedKey = '';
   let commitMessage = '';
   let newBranchName = '';
+  let confirmMergeTarget: GitMergeConfirmTarget | null = null;
+  let mergeMessage = '';
+  let stashMessage = '';
+  let stashIncludeUntracked = false;
   let bannerText = '';
   let bannerKind: 'error' | 'info' = 'info';
   let busy = false;
@@ -167,6 +192,16 @@ export function mountProjectGit(
   let diffGen = 0;
   let worktreeGen = 0;
   let suggestGen = 0;
+
+  const syncController = mountProjectGitSync(syncEl, {
+    onSynced: () => {
+      commits = null;
+      void refresh();
+    },
+    onBanner: (text, kind) => {
+      setBanner(text, kind);
+    },
+  });
 
   function syncVisibility() {
     host.hidden = !open;
@@ -292,7 +327,6 @@ export function mountProjectGit(
     const staged = status.staged ?? [];
     const changes = status.changes ?? [];
     const untracked = status.untracked ?? [];
-    const branches = status.branches ?? [];
 
     if (activeTab === 'changes') {
       const canSuggest = status.canWrite && !busy && staged.length > 0;
@@ -304,50 +338,34 @@ export function mountProjectGit(
         renderFileGroup('更改', 'unstaged', changes, status.canWrite) +
         renderFileGroup('未跟踪的文件', 'untracked', untracked, status.canWrite);
 
-      const commitMarkup =
-        html`<form class="git-commit-box" data-git-commit-form><textarea class="git-commit-input" data-git-commit-message rows="2" maxlength="5000" placeholder="提交说明（仅提交已暂存更改）" aria-label="提交说明" ` +
-        (status.canWrite ? '' : 'disabled') +
-        html`>${commitMessage}</textarea><div class="git-commit-actions"><button type="button" class="outline-button git-suggest-btn" data-git-suggest-commit ` +
-        (canSuggest ? '' : 'disabled') +
-        `>生成提交建议</button><button type="submit" class="primary-button git-commit-btn" data-git-commit ` +
-        (canCommit ? '' : 'disabled') +
-        `>${staged.length ? `提交已暂存 (${staged.length})` : '仅提交已暂存'}</button></div></form>` +
+      const mergeBox = renderMergeInProgressBox(status, mergeMessage, busy);
+      const commitMarkup = status.merging
+        ? mergeBox
+        : html`<form class="git-commit-box" data-git-commit-form><textarea class="git-commit-input" data-git-commit-message rows="2" maxlength="5000" placeholder="提交说明（仅提交已暂存更改）" aria-label="提交说明" ` +
+          (status.canWrite ? '' : 'disabled') +
+          html`>${commitMessage}</textarea><div class="git-commit-actions"><button type="button" class="outline-button git-suggest-btn" data-git-suggest-commit ` +
+          (canSuggest ? '' : 'disabled') +
+          `>生成提交建议</button><button type="submit" class="primary-button git-commit-btn" data-git-commit ` +
+          (canCommit ? '' : 'disabled') +
+          `>${staged.length ? `提交已暂存 (${staged.length})` : '仅提交已暂存'}</button></div></form>`;
+      bodyEl.innerHTML =
+        commitMarkup +
         (status.truncated
           ? '<p class="git-note is-warn">变更文件超过 500 项，存在未展示文件，为防误提交已禁用工作台提交；请对已展示项分批处理或使用终端。</p>'
           : '') +
         (groups || '<p class="file-tree-empty">工作区干净，暂无未提交变更</p>');
-      bodyEl.innerHTML = commitMarkup;
       return;
     }
 
     if (activeTab === 'branches') {
-      const branchRows = branches
-        .map(
-          b => `<div class="git-branch-row ${b.current ? 'is-current' : ''}">
-            <div class="git-branch-meta">
-              <strong class="git-branch-name">${escapeText(b.name)}</strong>
-              <small>${escapeText(b.sha)}</small>
-            </div>
-            ${
-              b.current
-                ? '<span class="git-current-tag">当前</span>'
-                : `<button type="button" class="outline-button git-branch-switch" data-git-switch-branch="${escapeAttr(b.name)}" ${status?.canWrite && !busy ? '' : 'disabled'}>切换</button>`
-            }
-          </div>`,
-        )
-        .join('');
-
-      const branchMarkup =
-        (status.dirty ? '<p class="git-note is-warn">工作区存在未提交或未跟踪的改动，切换或新建切换分支将被拒绝。</p>' : '') +
-        '<form class="git-branch-form" data-git-branch-form>' +
-        html`<input type="text" class="git-branch-input" data-git-new-branch maxlength="100" placeholder="新分支名，如 feat/demo" aria-label="新分支名" value="${newBranchName}" ` +
-        (status.canWrite ? '' : 'disabled') +
-        '><button type="submit" class="outline-button" data-git-create-branch ' +
-        (status.canWrite && !busy ? '' : 'disabled') +
-        '>创建并切换</button></form><div class="git-branch-list">' +
-        (branchRows || '<p class="file-tree-empty">空仓库，完成首次提交后将显示本地分支</p>') +
-        '</div>';
+      const branchMarkup = renderBranchesWithMerge(status, newBranchName, confirmMergeTarget, busy);
       bodyEl.innerHTML = branchMarkup;
+      return;
+    }
+
+    if (activeTab === 'stashes') {
+      const stashMarkup = renderStashesTab(status, stashMessage, stashIncludeUntracked, busy);
+      bodyEl.innerHTML = stashMarkup;
       return;
     }
 
@@ -375,6 +393,11 @@ export function mountProjectGit(
   }
 
   function renderDiff() {
+    if (currentConflict) {
+      const conflictMarkup = renderConflictResolver(currentConflict, conflictDraft, Boolean(status?.canWrite), busy);
+      diffEl.innerHTML = conflictMarkup;
+      return;
+    }
     if (!currentDiff) {
       diffEl.innerHTML = '<div class="file-preview-empty">选择变更文件查看差异</div>';
       return;
@@ -433,6 +456,7 @@ export function mountProjectGit(
       status = next;
       updateBadge();
       renderBody();
+      void syncController.refresh();
       if (activeTab === 'history' && status.isRepo) {
         void loadHistory();
       } else if (activeTab === 'worktrees' && status.isRepo) {
@@ -483,12 +507,47 @@ export function mountProjectGit(
     }
   }
 
+  async function openConflict(filePath: string) {
+    if (!projectId) return;
+    const id = projectId;
+    const gen = ++diffGen;
+    selectedKey = `conflict:${filePath}`;
+    currentDiff = null;
+    currentConflict = null;
+    options.onDiffOpen?.('conflict', filePath);
+    if (window.innerWidth < WIDE_BREAKPOINT) {
+      if (open) reopenAfterDiff = true;
+      open = false;
+      syncVisibility();
+    }
+    renderBody();
+    diffEl.innerHTML = '<div class="file-preview-empty">正在读取冲突三方内容…</div>';
+    try {
+      const data = await requestJson<GitConflictPayload>(
+        `/api/projects/${encodeURIComponent(id)}/git/conflict?path=${encodeURIComponent(filePath)}`,
+      );
+      if (id !== projectId || gen !== diffGen) return;
+      currentConflict = data;
+      conflictDraft = data.workingContent;
+      renderDiff();
+    } catch (error) {
+      if (id !== projectId || gen !== diffGen) return;
+      currentConflict = null;
+      diffEl.innerHTML = html`<div class="file-preview-empty">${error instanceof Error ? error.message : String(error)}</div>`;
+    }
+  }
+
   async function openDiff(filePath: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict') {
+    if (scope === 'conflict') {
+      await openConflict(filePath);
+      return;
+    }
     if (!projectId) return;
     const id = projectId;
     const gen = ++diffGen;
     selectedKey = `${scope}:${filePath}`;
     currentDiff = null;
+    currentConflict = null;
     options.onDiffOpen?.(scope, filePath);
     if (window.innerWidth < WIDE_BREAKPOINT) {
       if (open) reopenAfterDiff = true;
@@ -515,6 +574,8 @@ export function mountProjectGit(
     diffGen++;
     selectedKey = '';
     currentDiff = null;
+    currentConflict = null;
+    conflictDraft = '';
     renderDiff();
     if (reopenAfterDiff) {
       reopenAfterDiff = false;
@@ -567,7 +628,7 @@ export function mountProjectGit(
 
     const tabBtn = target.closest<HTMLButtonElement>('[data-git-tab]');
     if (tabBtn) {
-      const nextTab = tabBtn.dataset.gitTab as 'changes' | 'branches' | 'history' | 'worktrees';
+      const nextTab = tabBtn.dataset.gitTab as 'changes' | 'branches' | 'stashes' | 'history' | 'worktrees';
       if (nextTab !== activeTab) {
         activeTab = nextTab;
         setBanner('');
@@ -716,6 +777,97 @@ export function mountProjectGit(
         status = next;
         commits = null;
         updateBadge();
+        void syncController.refresh();
+      });
+      return;
+    }
+
+    const mergeReqBtn = target.closest<HTMLButtonElement>('[data-git-merge-request]');
+    if (mergeReqBtn) {
+      confirmMergeTarget = {
+        branch: mergeReqBtn.dataset.gitMergeRequest ?? '',
+        oid: mergeReqBtn.dataset.gitMergeOid ?? '',
+      };
+      setBanner('');
+      renderBody();
+      return;
+    }
+
+    if (target.closest('[data-git-merge-cancel]')) {
+      confirmMergeTarget = null;
+      renderBody();
+      return;
+    }
+
+    const mergeConfirmBtn = target.closest<HTMLButtonElement>('[data-git-merge-confirm]');
+    if (mergeConfirmBtn && status) {
+      const branch = mergeConfirmBtn.dataset.gitMergeConfirm ?? '';
+      const expectedTargetHead = mergeConfirmBtn.dataset.gitMergeOid ?? '';
+      const expectedState = status.stateToken;
+      void runWriteAction(async ({id, wGen}) => {
+        const result = await requestJson<GitMergeResult & {status: GitStatusPayload}>(
+          `/api/projects/${encodeURIComponent(id)}/git/merge`,
+          {branch, confirm: true, expectedState, expectedTargetHead},
+        );
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
+        status = result.status;
+        confirmMergeTarget = null;
+        commits = null;
+        updateBadge();
+        if (result.conflicted) {
+          activeTab = 'changes';
+          setBanner('合并产生冲突，请在「变更」中打开冲突文件解决后完成合并', 'error');
+        } else if (result.alreadyUpToDate) {
+          setBanner(`当前分支已包含 ${branch} 的全部更改`, 'info');
+        } else {
+          setBanner(result.fastForward ? `已完成快进合并：${branch}` : `已完成分支合并：${branch}`, 'info');
+        }
+        void syncController.refresh();
+      });
+      return;
+    }
+
+    if (target.closest('[data-git-merge-continue]') && status) {
+      const expectedState = status.stateToken;
+      const msg = mergeMessage;
+      void runWriteAction(async ({id, wGen}) => {
+        const result = await requestJson<{completed: boolean; status: GitStatusPayload}>(
+          `/api/projects/${encodeURIComponent(id)}/git/merge/continue`,
+          {message: msg, expectedState},
+        );
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
+        status = result.status;
+        mergeMessage = '';
+        commits = null;
+        updateBadge();
+        setBanner('已完成合并提交', 'info');
+        void syncController.refresh();
+      });
+      return;
+    }
+
+    const applyStashBtn = target.closest<HTMLButtonElement>('[data-git-stash-apply]');
+    if (applyStashBtn && status) {
+      const ref = applyStashBtn.dataset.gitStashApply ?? '';
+      const expectedHash = applyStashBtn.dataset.gitStashOid ?? '';
+      const expectedState = status.stateToken;
+      void runWriteAction(async ({id, wGen}) => {
+        const result = await requestJson<{applied: boolean; conflicted: boolean; status: GitStatusPayload}>(
+          `/api/projects/${encodeURIComponent(id)}/git/stash/apply`,
+          {ref, expectedHash, expectedState},
+        );
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
+        status = result.status;
+        updateBadge();
+        if (result.conflicted) {
+          activeTab = 'changes';
+          setBanner(`应用储藏 ${ref} 时产生冲突（记录已保留），请在「变更」中解决冲突`, 'error');
+        } else {
+          setBanner(`已应用储藏 ${ref}（记录已保留）`, 'info');
+        }
       });
     }
   });
@@ -738,6 +890,14 @@ export function mountProjectGit(
     }
     if (target.matches('[data-git-worktree-branch]')) {
       newWorktreeBranch = (target as HTMLInputElement).value;
+      return;
+    }
+    if (target.matches('[data-git-merge-message]')) {
+      mergeMessage = (target as HTMLInputElement).value;
+      return;
+    }
+    if (target.matches('[data-git-stash-message]')) {
+      stashMessage = (target as HTMLInputElement).value;
     }
   });
 
@@ -745,6 +905,11 @@ export function mountProjectGit(
     const target = event.target as HTMLElement;
     if (target.matches('[data-git-worktree-agent]')) {
       selectedWorktreeAgentId = (target as HTMLSelectElement).value || 'assistant';
+      return;
+    }
+    if (target.matches('[data-git-stash-untracked]')) {
+      stashIncludeUntracked = (target as HTMLInputElement).checked;
+      renderBody();
     }
   });
 
@@ -766,6 +931,7 @@ export function mountProjectGit(
         commits = null;
         updateBadge();
         setBanner('已提交已暂存更改', 'info');
+        void syncController.refresh();
       });
       return;
     }
@@ -786,6 +952,24 @@ export function mountProjectGit(
         newBranchName = '';
         commits = null;
         updateBadge();
+        void syncController.refresh();
+      });
+      return;
+    }
+    if (form.matches('[data-git-stash-form]') && status) {
+      const msg = stashMessage;
+      const expectedState = status.stateToken;
+      void runWriteAction(async ({id, wGen}) => {
+        const result = await requestJson<{saved: boolean; status: GitStatusPayload}>(
+          `/api/projects/${encodeURIComponent(id)}/git/stash/save`,
+          {message: msg, includeUntracked: stashIncludeUntracked, expectedState},
+        );
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
+        status = result.status;
+        stashMessage = '';
+        updateBadge();
+        setBanner('已保存当前更改到储藏区', 'info');
       });
       return;
     }
@@ -805,10 +989,54 @@ export function mountProjectGit(
     }
   });
 
+  diffEl.addEventListener('input', event => {
+    const target = event.target as HTMLElement;
+    if (target.matches('[data-git-conflict-editor]')) {
+      conflictDraft = (target as HTMLTextAreaElement).value;
+    }
+  });
+
   diffEl.addEventListener('click', event => {
     const target = event.target as Element;
     if (target.closest('[data-git-diff-close]')) {
       closeDiff();
+      return;
+    }
+    const pickBtn = target.closest<HTMLButtonElement>('[data-git-conflict-pick]');
+    if (pickBtn && currentConflict) {
+      const side = pickBtn.dataset.gitConflictPick as 'ours' | 'theirs' | 'base';
+      const stage = currentConflict[side];
+      if (stage?.exists && !stage.binary && !stage.truncated) {
+        conflictDraft = stage.content;
+        const editor = diffEl.querySelector<HTMLTextAreaElement>('[data-git-conflict-editor]');
+        if (editor) editor.value = conflictDraft;
+      }
+      return;
+    }
+    const saveOnly = Boolean(target.closest('[data-git-conflict-save]'));
+    const resolveBtn = target.closest('[data-git-conflict-resolve]');
+    if ((saveOnly || resolveBtn) && currentConflict) {
+      const conflictPath = currentConflict.path;
+      const expectedWorkingHash = currentConflict.workingHash;
+      const content = conflictDraft;
+      const markResolved = Boolean(resolveBtn);
+      void runWriteAction(async ({id, wGen}) => {
+        const result = await requestJson<{resolved: boolean; markedResolved: boolean; workingHash: string; status: GitStatusPayload}>(
+          `/api/projects/${encodeURIComponent(id)}/git/conflict/resolve`,
+          {path: conflictPath, content, expectedWorkingHash, markResolved},
+        );
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
+        status = result.status;
+        updateBadge();
+        if (markResolved) {
+          setBanner(`已解决并标记冲突文件：${conflictPath}`, 'info');
+          closeDiff();
+        } else if (currentConflict) {
+          currentConflict = {...currentConflict, workingHash: result.workingHash, workingContent: content};
+          setBanner(`已保存冲突文件编辑：${conflictPath}`, 'info');
+        }
+      });
     }
   });
 
@@ -840,16 +1068,23 @@ export function mountProjectGit(
       commits = null;
       worktreesData = null;
       currentDiff = null;
+      currentConflict = null;
+      conflictDraft = '';
       selectedKey = '';
       commitMessage = '';
       newBranchName = '';
       newWorktreeBranch = '';
+      confirmMergeTarget = null;
+      mergeMessage = '';
+      stashMessage = '';
+      stashIncludeUntracked = false;
       bannerText = '';
       busy = false;
       options.onCountChange?.(0);
       options.onCloseDiff?.();
       renderDiff();
       renderBody();
+      syncController.setProject(projectId);
       if (projectId) void refresh();
     },
     setOpen(nextOpen: boolean) {

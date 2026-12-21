@@ -3,6 +3,7 @@ import { existsSync, lstatSync, openSync, readSync, closeSync, realpathSync, sta
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { git } from './git.mjs';
 import { generateLocalCommitSuggestion, getCommitGraphLog } from './project-git-plus.mjs';
+import { createProjectGitStashMerge } from './project-git-stash-merge.mjs';
 
 const real = realpathSync.native;
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
@@ -166,14 +167,14 @@ function parseBranches(output) {
     .split(/\r?\n/)
     .filter(Boolean)
     .map(line => {
-      const [name, sha, headMark] = line.split('\t');
-      return { name, sha, current: headMark === '*' };
+      const [name, sha, oid, headMark] = line.split('\t');
+      return { name, sha, oid, current: headMark === '*' };
     });
 }
 
-function computeStateToken(head, branch, stagedRaw) {
+function computeStateToken(head, branch, stagedRaw, mergeHead = null, stashTop = '') {
   const h = createHash('sha256');
-  h.update(`${head ?? 'UNBORN'}\0${branch ?? 'DETACHED'}\0`);
+  h.update(`${head ?? 'UNBORN'}\0${branch ?? 'DETACHED'}\0${mergeHead ?? ''}\0${stashTop}\0`);
   h.update(stagedRaw);
   return h.digest('hex');
 }
@@ -263,18 +264,19 @@ export function createProjectGit({ project, permissions, dataDir }) {
       return { projectId: id, isRepo: false, reason: repo.reason, error: repo.error, canWrite };
     }
 
-    const [branchRaw, headRaw, statusRaw, stagedRaw, branchesRaw] = await Promise.all([
+    const [branchRaw, headRaw, statusRaw, stagedRaw, branchesRaw, mergeAndStash] = await Promise.all([
       run(repo.root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).then(s => s.trim(), () => null),
       run(repo.root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim(), () => null),
       run(repo.root, ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=none']),
       run(repo.root, ['diff', '--cached', '--raw', '--no-abbrev', '-z']),
-      run(repo.root, ['for-each-ref', '--format=%(refname:short)%09%(objectname:short)%09%(HEAD)', 'refs/heads']),
+      run(repo.root, ['for-each-ref', '--format=%(refname:short)%09%(objectname:short)%09%(objectname)%09%(HEAD)', 'refs/heads']),
+      stashMerge.readMergeAndStashState(repo.root),
     ]);
 
     const parsed = parsePorcelainStatus(statusRaw);
     const branches = parseBranches(branchesRaw);
     const dirty = parsed.conflicts.length > 0 || parsed.staged.length > 0 || parsed.changes.length > 0 || parsed.untracked.length > 0 || parsed.truncated;
-    const stateToken = computeStateToken(headRaw, branchRaw, stagedRaw);
+    const stateToken = computeStateToken(headRaw, branchRaw, stagedRaw, mergeAndStash.mergeHead, mergeAndStash.stashes[0]?.hash ?? '');
 
     return {
       projectId: id,
@@ -288,6 +290,7 @@ export function createProjectGit({ project, permissions, dataDir }) {
       stateToken,
       ...parsed,
       branches,
+      ...mergeAndStash,
     };
   }
 
@@ -421,6 +424,20 @@ export function createProjectGit({ project, permissions, dataDir }) {
     return getStatus(id);
   }
 
+  const stashMerge = createProjectGitStashMerge({
+    run,
+    cleanEnv: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '' },
+    authorize,
+    requireRepo,
+    validateFilePath,
+    validateBranchName,
+    assertNoActiveCommitHooks,
+    isConflictPair,
+    outside,
+    real,
+    getStatus,
+  });
+
   return {
     getStatus,
     getDiff,
@@ -430,5 +447,12 @@ export function createProjectGit({ project, permissions, dataDir }) {
     unstageFiles,
     commitStaged,
     handleBranch,
+    mergeBranch: stashMerge.mergeBranch,
+    getConflict: stashMerge.getConflict,
+    resolveConflict: stashMerge.resolveConflict,
+    completeMerge: stashMerge.completeMerge,
+    listStashes: stashMerge.listStashes,
+    saveStash: stashMerge.saveStash,
+    applyStash: stashMerge.applyStash,
   };
 }

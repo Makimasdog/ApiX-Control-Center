@@ -148,5 +148,12 @@ export function createClient({port=DEFAULT_PORT,timeoutMs=60000}={}){
     teamRoles:()=>get('/api/team-roles'),
     skills:projectId=>get(`/api/projects/${segment(projectId)}/agent-skills`),
     setSkillEnabled:(projectId,skillId,body)=>post(`/api/projects/${segment(projectId)}/agent-skills/${segment(skillId)}/enabled`,body),
+    gitStatus:projectId=>get(`/api/projects/${segment(projectId)}/git/status`),
+    gitDiff:(projectId,{path,scope='unstaged'}={})=>get(`/api/projects/${segment(projectId)}/git/diff`,{path,scope}),
+    gitLog:(projectId,{limit=20}={})=>get(`/api/projects/${segment(projectId)}/git/log`,{limit}),
+    gitStage:(projectId,paths)=>post(`/api/projects/${segment(projectId)}/git/stage`,{paths}),
+    gitUnstage:(projectId,paths)=>post(`/api/projects/${segment(projectId)}/git/unstage`,{paths}),
+    gitCommit:(projectId,{message,expectedState})=>post(`/api/projects/${segment(projectId)}/git/commit`,{message,expectedState}),
+    gitBranch:(projectId,{action,name})=>post(`/api/projects/${segment(projectId)}/git/branches`,{action,name}),
   };
 }

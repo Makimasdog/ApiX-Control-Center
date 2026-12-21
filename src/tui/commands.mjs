@@ -3,6 +3,7 @@ import {recentTools} from './activity.mjs';
 import {label} from './layout.mjs';
 import {showDiff,contextLines} from './workspace-tools.mjs';
 import {usageLines} from './usage.mjs';
+import {manageGit} from './git-panel.mjs';
 
 export const WORK_MODES=[
   {value:'solo',description:'独立完成：不委派、不使用技能与 MCP 工具'},
@@ -18,6 +19,7 @@ export const HELP=[
   ['/providers [add]','管理供应商 · 自动获取、刷新、删除'],
   ['/context','上下文占用与分类明细'],
   ['/diff [--staged] [路径]','按文件浏览 Git 变更'],
+  ['/git [子命令]','交互管理 Git 状态、差异、暂存、提交、历史与分支'],
   ['/clear','仅清屏，保留当前会话'],
   ['/agent [名称]','选择本会话使用的助手身份（Bot）'],
   ['/team [模式]','查看已登记团队角色并切换协作模式 solo|manager|hybrid'],
@@ -120,6 +122,7 @@ export function createCommands(context){
       if(data)for(const row of contextLines(data))info(row);
     }},
     {name:'diff',summary:'浏览文件差异',run:argument=>showDiff(context,argument)},
+    {name:'git',summary:'交互管理 Git 仓库',run:argument=>manageGit(context,argument)},
     {name:'keys',summary:'键盘操作',run(){
       info(['编辑    Alt+Enter 换行   Ctrl+R 搜历史   ↑↓ 取回输入',
         '补全    / 命令   @ 文件路径   Tab 补全   Esc 收起',
