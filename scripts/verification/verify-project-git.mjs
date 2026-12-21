@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -55,13 +55,37 @@ try {
   await gitPane.locator('[data-git-group="unstaged"] [data-git-diff-path="src/add.cjs"]').waitFor();
   await gitPane.locator('[data-git-group="untracked"] [data-git-diff-path="notes.txt"]').waitFor();
 
-  // 打开逐文件彩色 diff
+  // 打开逐文件彩色 diff，并截取真实变更与 diff 的 1440px / 390px 视图
   await gitPane.locator('[data-git-group="unstaged"] [data-git-diff-path="src/add.cjs"]').click();
   const diffPreview = page.locator('[data-git-diff-preview]');
   await diffPreview.locator('.git-diff-code').waitFor();
   assert((await diffPreview.locator('.git-diff-line.is-add').count()) > 0);
   assert((await diffPreview.locator('.git-diff-line.is-del').count()) > 0);
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), `repo viewport ${width} overflowed`);
+    await page.screenshot({ path: join(output, `git-panel-changes-${width}.png`), animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  if (!(await gitPane.isVisible())) {
+    await gitToggle.click();
+    await gitPane.waitFor({ state: 'visible' });
+  }
   await diffPreview.locator('[data-git-diff-close]').click();
+
+  // 重命名取消暂存覆盖两端（origPath + path）
+  await writeFile(join(h.project, 'rename-src.txt'), 'rename content\n', 'utf8');
+  await git(h.project, ['add', 'rename-src.txt']);
+  await git(h.project, ['commit', '-m', 'add rename-src']);
+  await rename(join(h.project, 'rename-src.txt'), join(h.project, 'rename-dst.txt'));
+  await git(h.project, ['add', '--', 'rename-src.txt', 'rename-dst.txt']);
+  await gitPane.locator('[data-git-refresh]').click();
+  await gitPane.locator('[data-git-group="staged"] [data-git-diff-path="rename-dst.txt"]').waitFor();
+  await gitPane.locator('[data-git-unstage="rename-dst.txt"]').click();
+  await gitPane.locator('[data-git-group="staged"]').waitFor({ state: 'detached' });
+  await rename(join(h.project, 'rename-dst.txt'), join(h.project, 'rename-src.txt'));
+  await gitPane.locator('[data-git-refresh]').click();
 
   // 逐个暂存与取消暂存
   await gitPane.locator('[data-git-stage="src/add.cjs"]').click();
@@ -128,6 +152,51 @@ try {
   await page.waitForTimeout(150);
   assert.equal(await gitPane.getByText('stale-branch-should-ignore').count(), 0);
   await gitPane.getByText('当前项目不是 Git 仓库').waitFor();
+  await page.unroute(`**/api/projects/${h.projectId}/git/status`);
+
+  // 5.5 写请求竞态验证：A -> B -> A 延迟写响应必须被丢弃且不卡死 busy
+  await page.evaluate(id => {
+    document.dispatchEvent(new CustomEvent('apix:select-project', { detail: id }));
+  }, h.projectId);
+  await gitPane.locator('[data-git-branch-pill]').getByText('feat/browser-test').waitFor();
+  await gitPane.locator('[data-git-tab="changes"]').click();
+  await gitPane.locator('[data-git-stage="dirty.txt"]').waitFor();
+  const delayedWrite = Promise.withResolvers();
+  let stageIntercepted = false;
+  await page.route(`**/api/projects/${h.projectId}/git/stage`, async route => {
+    if (!stageIntercepted) {
+      stageIntercepted = true;
+      const payload = await delayedWrite.promise;
+      await route.fulfill({ json: payload });
+      return;
+    }
+    await route.continue();
+  });
+  await gitPane.locator('[data-git-stage="dirty.txt"]').click();
+  // 立即切换至 B 再切回 A
+  await page.evaluate(id => {
+    document.dispatchEvent(new CustomEvent('apix:select-project', { detail: id }));
+  }, nonRepoProject.id);
+  await gitPane.getByText('当前项目不是 Git 仓库').waitFor();
+  await page.evaluate(id => {
+    document.dispatchEvent(new CustomEvent('apix:select-project', { detail: id }));
+  }, h.projectId);
+  await gitPane.locator('[data-git-branch-pill]').getByText('feat/browser-test').waitFor();
+  // 释放第一次 A 的延迟写响应，必须被 writeGen 丢弃
+  delayedWrite.resolve({
+    projectId: h.projectId,
+    isRepo: true,
+    canWrite: true,
+    branch: 'stale-write-should-ignore',
+    conflicts: [],
+    staged: [],
+    changes: [],
+    untracked: [],
+    branches: [],
+  });
+  await page.waitForTimeout(150);
+  assert.equal(await gitPane.getByText('stale-write-should-ignore').count(), 0);
+  await gitPane.locator('[data-git-branch-pill]').getByText('feat/browser-test').waitFor();
 
   // 6. 窄屏与宽屏响应检查
   for (const width of [1440, 390]) {

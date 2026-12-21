@@ -163,6 +163,7 @@ export function mountProjectGit(
   let bannerKind: 'error' | 'info' = 'info';
   let busy = false;
   let statusGen = 0;
+  let writeGen = 0;
   let logGen = 0;
   let diffGen = 0;
 
@@ -240,10 +241,10 @@ export function mountProjectGit(
         const {name, dir} = splitNameDir(item.path);
         const actionBtn =
           scope === 'staged'
-            ? `<button type="button" class="git-row-action" data-git-unstage="${escapeAttr(item.path)}" title="取消暂存" aria-label="取消暂存 ${escapeAttr(item.path)}" ${canWrite && !busy ? '' : 'disabled'}>−</button>`
+            ? `<button type="button" class="git-row-action" data-git-unstage="${escapeAttr(item.path)}" data-git-unstage-orig="${escapeAttr(item.origPath ?? '')}" title="取消暂存" aria-label="取消暂存 ${escapeAttr(item.path)}" ${canWrite && !busy ? '' : 'disabled'}>−</button>`
             : `<button type="button" class="git-row-action" data-git-stage="${escapeAttr(item.path)}" title="暂存" aria-label="暂存 ${escapeAttr(item.path)}" ${canWrite && !busy ? '' : 'disabled'}>+</button>`;
         return `<div class="git-file-row ${selectedKey === key ? 'is-selected' : ''}" data-git-row="${escapeAttr(key)}">
-          <button type="button" class="git-file-open" data-git-diff-path="${escapeAttr(item.path)}" data-git-diff-scope="${scope}" title="${escapeAttr(item.path)}">
+          <button type="button" class="git-file-open" data-git-diff-path="${escapeAttr(item.path)}" data-git-diff-scope="${scope}" title="${escapeAttr(item.origPath ? `${item.origPath} → ${item.path}` : item.path)}">
             <span class="git-file-name">${escapeText(name)}</span>
             ${dir ? `<span class="git-file-dir">${escapeText(dir)}</span>` : ''}
           </button>
@@ -293,7 +294,8 @@ export function mountProjectGit(
     const branches = status.branches ?? [];
 
     if (activeTab === 'changes') {
-      const canCommit = status.canWrite && !busy && staged.length > 0 && conflicts.length === 0 && commitMessage.trim().length > 0;
+      const canCommit =
+        status.canWrite && !busy && !status.truncated && staged.length > 0 && conflicts.length === 0 && commitMessage.trim().length > 0;
       const groups =
         renderFileGroup('冲突', 'conflict', conflicts, status.canWrite) +
         renderFileGroup('已暂存的更改', 'staged', staged, status.canWrite) +
@@ -306,7 +308,9 @@ export function mountProjectGit(
         html`>${commitMessage}</textarea><div class="git-commit-actions"><button type="submit" class="primary-button git-commit-btn" data-git-commit ` +
         (canCommit ? '' : 'disabled') +
         `>${staged.length ? `提交已暂存 (${staged.length})` : '仅提交已暂存'}</button></div></form>` +
-        (status.truncated ? '<p class="git-note">变更文件过多，仅显示前 500 项。</p>' : '') +
+        (status.truncated
+          ? '<p class="git-note is-warn">变更文件超过 500 项，存在未展示文件，为防误提交已禁用工作台提交；请对已展示项分批处理或使用终端。</p>'
+          : '') +
         (groups || '<p class="file-tree-empty">工作区干净，暂无未提交变更</p>');
       bodyEl.innerHTML = commitMarkup;
       return;
@@ -484,23 +488,38 @@ export function mountProjectGit(
     options.onCloseDiff?.();
   }
 
-  async function runWriteAction(fn: () => Promise<void>) {
+  async function runWriteAction(fn: (ctx: {id: string; wGen: number}) => Promise<void>) {
     if (!projectId || busy) return;
     const id = projectId;
-    const gen = statusGen;
+    const wGen = ++writeGen;
     busy = true;
     setBanner('');
     renderBody();
     try {
-      await fn();
+      await fn({id, wGen});
     } catch (error) {
-      if (id !== projectId || gen !== statusGen) return;
+      if (id !== projectId || wGen !== writeGen) return;
       setBanner(error instanceof Error ? error.message : String(error), 'error');
     } finally {
-      if (id === projectId && gen === statusGen) {
+      if (id === projectId && wGen === writeGen) {
         busy = false;
         renderBody();
       }
+    }
+  }
+
+  async function runBatchedPaths(id: string, wGen: number, endpoint: 'stage' | 'unstage', paths: string[]) {
+    let latest: GitStatusPayload | null = null;
+    for (let i = 0; i < paths.length; i += 200) {
+      const chunk = paths.slice(i, i + 200);
+      const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/${endpoint}`, {paths: chunk});
+      if (id !== projectId || wGen !== writeGen) return;
+      latest = next;
+    }
+    if (latest) {
+      statusGen++;
+      status = latest;
+      updateBadge();
     }
   }
 
@@ -543,10 +562,10 @@ export function mountProjectGit(
     const stageBtn = target.closest<HTMLButtonElement>('[data-git-stage]');
     if (stageBtn) {
       const filePath = stageBtn.dataset.gitStage ?? '';
-      const id = projectId;
-      void runWriteAction(async () => {
+      void runWriteAction(async ({id, wGen}) => {
         const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/stage`, {paths: [filePath]});
-        if (id !== projectId) return;
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
         status = next;
         updateBadge();
       });
@@ -556,10 +575,12 @@ export function mountProjectGit(
     const unstageBtn = target.closest<HTMLButtonElement>('[data-git-unstage]');
     if (unstageBtn) {
       const filePath = unstageBtn.dataset.gitUnstage ?? '';
-      const id = projectId;
-      void runWriteAction(async () => {
-        const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/unstage`, {paths: [filePath]});
-        if (id !== projectId) return;
+      const origPath = unstageBtn.dataset.gitUnstageOrig ?? '';
+      const paths = origPath && origPath !== filePath ? [filePath, origPath] : [filePath];
+      void runWriteAction(async ({id, wGen}) => {
+        const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/unstage`, {paths});
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
         status = next;
         updateBadge();
       });
@@ -570,27 +591,19 @@ export function mountProjectGit(
     if (stageAllBtn && status) {
       const scope = stageAllBtn.dataset.gitStageAll;
       const list = scope === 'untracked' ? (status.untracked ?? []) : (status.changes ?? []);
-      const paths = list.map(item => item.path);
+      const paths = [...new Set(list.map(item => item.path))];
       if (!paths.length) return;
-      const id = projectId;
-      void runWriteAction(async () => {
-        const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/stage`, {paths});
-        if (id !== projectId) return;
-        status = next;
-        updateBadge();
+      void runWriteAction(async ({id, wGen}) => {
+        await runBatchedPaths(id, wGen, 'stage', paths);
       });
       return;
     }
 
     if (target.closest('[data-git-unstage-all]') && status) {
-      const paths = (status.staged ?? []).map(item => item.path);
+      const paths = [...new Set((status.staged ?? []).flatMap(item => (item.origPath ? [item.path, item.origPath] : [item.path])))];
       if (!paths.length) return;
-      const id = projectId;
-      void runWriteAction(async () => {
-        const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/unstage`, {paths});
-        if (id !== projectId) return;
-        status = next;
-        updateBadge();
+      void runWriteAction(async ({id, wGen}) => {
+        await runBatchedPaths(id, wGen, 'unstage', paths);
       });
       return;
     }
@@ -598,10 +611,10 @@ export function mountProjectGit(
     const switchBtn = target.closest<HTMLButtonElement>('[data-git-switch-branch]');
     if (switchBtn) {
       const name = switchBtn.dataset.gitSwitchBranch ?? '';
-      const id = projectId;
-      void runWriteAction(async () => {
+      void runWriteAction(async ({id, wGen}) => {
         const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/branches`, {action: 'switch', name});
-        if (id !== projectId) return;
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
         status = next;
         commits = null;
         updateBadge();
@@ -617,7 +630,7 @@ export function mountProjectGit(
       if (btn && status) {
         const stagedCount = status.staged?.length ?? 0;
         const conflictsCount = status.conflicts?.length ?? 0;
-        btn.disabled = !(status.canWrite && !busy && stagedCount > 0 && conflictsCount === 0 && commitMessage.trim().length > 0);
+        btn.disabled = !(status.canWrite && !busy && !status.truncated && stagedCount > 0 && conflictsCount === 0 && commitMessage.trim().length > 0);
       }
       return;
     }
@@ -630,15 +643,15 @@ export function mountProjectGit(
     event.preventDefault();
     const form = event.target as HTMLFormElement;
     if (form.matches('[data-git-commit-form]') && status) {
-      const id = projectId;
       const msg = commitMessage;
       const expectedState = status.stateToken;
-      void runWriteAction(async () => {
+      void runWriteAction(async ({id, wGen}) => {
         const result = await requestJson<{committed: boolean; status: GitStatusPayload}>(
           `/api/projects/${encodeURIComponent(id)}/git/commit`,
           {message: msg, expectedState},
         );
-        if (id !== projectId) return;
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
         status = result.status;
         commitMessage = '';
         commits = null;
@@ -653,13 +666,13 @@ export function mountProjectGit(
         setBanner('请输入新分支名称', 'error');
         return;
       }
-      const id = projectId;
-      void runWriteAction(async () => {
+      void runWriteAction(async ({id, wGen}) => {
         const next = await requestJson<GitStatusPayload>(
           `/api/projects/${encodeURIComponent(id)}/git/branches`,
           {action: 'create', name},
         );
-        if (id !== projectId) return;
+        if (id !== projectId || wGen !== writeGen) return;
+        statusGen++;
         status = next;
         newBranchName = '';
         commits = null;
@@ -680,6 +693,7 @@ export function mountProjectGit(
       if (nextProjectId === projectId) return;
       projectId = nextProjectId;
       statusGen++;
+      writeGen++;
       logGen++;
       diffGen++;
       status = null;

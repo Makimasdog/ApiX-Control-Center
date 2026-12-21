@@ -16,6 +16,37 @@ const MAX_DIFF_BYTES = 131072;
 const MAX_DIFF_LINES = 1500;
 const MAX_BATCH_PATHS = 200;
 const PATH_CHUNK_SIZE = 50;
+const COMMIT_HOOK_NAMES = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit'];
+
+async function assertNoActiveCommitHooks(repoRoot) {
+  const hooksDirRaw = await git(
+    repoRoot,
+    ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute', '--git-path', 'hooks'],
+    { env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', GIT_LITERAL_PATHSPECS: '1' }, timeout: 5000 },
+  ).then(s => s.trim(), () => '');
+  if (!hooksDirRaw || !existsSync(hooksDirRaw)) return;
+  let dirStat;
+  try {
+    dirStat = statSync(hooksDirRaw);
+  } catch {
+    return;
+  }
+  if (!dirStat.isDirectory()) return;
+  for (const hookName of COMMIT_HOOK_NAMES) {
+    const hookPath = resolve(hooksDirRaw, hookName);
+    if (!existsSync(hookPath)) continue;
+    let st;
+    try {
+      st = statSync(hookPath);
+    } catch {
+      continue;
+    }
+    const active = process.platform === 'win32' ? st.isFile() : (st.isFile() && (st.mode & 0o111) !== 0);
+    if (active) {
+      throw new Error(`当前仓库存在有效的 Git 提交钩子（${hookName}），为避免绕过或执行不可信钩子，请在终端中完成提交`);
+    }
+  }
+}
 
 function outside(parent, target) {
   const rel = relative(parent, target);
@@ -53,7 +84,7 @@ function validateFilePath(repoRoot, filePath) {
     throw new Error('文件路径不能为绝对路径');
   }
   const parts = filePath.split(/[/\\]/);
-  if (parts.some(part => part === '..' || part === '.git')) {
+  if (parts.some(part => part === '..' || part.toLowerCase() === '.git')) {
     throw new Error('文件路径越界或包含受保护目录');
   }
   const target = resolve(repoRoot, filePath);
@@ -139,12 +170,10 @@ function parseBranches(output) {
     });
 }
 
-function computeStateToken(head, branch, staged) {
+function computeStateToken(head, branch, stagedRaw) {
   const h = createHash('sha256');
-  h.update(`${head ?? 'UNBORN'}\0${branch ?? 'DETACHED'}`);
-  for (const item of staged) {
-    h.update(`\0${item.status}:${item.path}`);
-  }
+  h.update(`${head ?? 'UNBORN'}\0${branch ?? 'DETACHED'}\0`);
+  h.update(stagedRaw);
   return h.digest('hex');
 }
 
@@ -168,11 +197,20 @@ function readUntrackedDiff(repoRoot, safePath) {
   if (!existsSync(fullPath)) {
     throw new Error('文件不存在');
   }
-  const stat = statSync(fullPath);
-  if (stat.isDirectory()) {
+  const lstat = lstatSync(fullPath);
+  if (lstat.isSymbolicLink()) {
+    throw new Error('不支持预览符号链接文件');
+  }
+  if (outside(repoRoot, real(fullPath))) {
+    throw new Error('文件路径超出项目目录范围');
+  }
+  if (lstat.isDirectory()) {
     return { binary: false, truncated: false, diff: '' };
   }
-  const toRead = Math.min(stat.size, MAX_DIFF_BYTES);
+  if (!lstat.isFile()) {
+    throw new Error('目标路径不是普通文件');
+  }
+  const toRead = Math.min(lstat.size, MAX_DIFF_BYTES);
   const buffer = Buffer.alloc(toRead);
   const fd = openSync(fullPath, 'r');
   try {
@@ -186,7 +224,7 @@ function readUntrackedDiff(repoRoot, safePath) {
   const content = buffer.toString('utf8');
   const rawLines = content.split(/\r?\n/);
   if (rawLines.length > 1 && rawLines.at(-1) === '') rawLines.pop();
-  let truncated = stat.size > MAX_DIFF_BYTES;
+  let truncated = lstat.size > MAX_DIFF_BYTES;
   let lines = rawLines;
   if (lines.length > MAX_DIFF_LINES) {
     lines = lines.slice(0, MAX_DIFF_LINES);
@@ -224,17 +262,18 @@ export function createProjectGit({ project, permissions, dataDir }) {
       return { projectId: id, isRepo: false, reason: repo.reason, error: repo.error, canWrite };
     }
 
-    const [branchRaw, headRaw, statusRaw, branchesRaw] = await Promise.all([
+    const [branchRaw, headRaw, statusRaw, stagedRaw, branchesRaw] = await Promise.all([
       run(repo.root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).then(s => s.trim(), () => null),
       run(repo.root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim(), () => null),
       run(repo.root, ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=none']),
+      run(repo.root, ['diff', '--cached', '--raw', '--no-abbrev', '-z']),
       run(repo.root, ['for-each-ref', '--format=%(refname:short)%09%(objectname:short)%09%(HEAD)', 'refs/heads']),
     ]);
 
     const parsed = parsePorcelainStatus(statusRaw);
     const branches = parseBranches(branchesRaw);
     const dirty = parsed.conflicts.length > 0 || parsed.staged.length > 0 || parsed.changes.length > 0 || parsed.untracked.length > 0 || parsed.truncated;
-    const stateToken = computeStateToken(headRaw, branchRaw, parsed.staged);
+    const stateToken = computeStateToken(headRaw, branchRaw, stagedRaw);
 
     return {
       projectId: id,
@@ -259,16 +298,27 @@ export function createProjectGit({ project, permissions, dataDir }) {
     const safePath = validateFilePath(repo.root, filePath);
 
     if (scope === 'untracked') {
+      const st = await run(repo.root, ['status', '--porcelain=v1', '-z', '-uall', '--', safePath]);
+      const records = st.split('\0').filter(Boolean);
+      if (records.length !== 1 || records[0] !== `?? ${safePath}`) {
+        throw new Error('目标文件不是未跟踪的非忽略文件');
+      }
       const result = readUntrackedDiff(repo.root, safePath);
       return { projectId: id, path: safePath, scope, ...result };
     }
 
     const args = scope === 'staged'
-      ? ['diff', '--cached', '--no-color', '--no-ext-diff', '--', safePath]
-      : ['diff', '--no-color', '--no-ext-diff', '--', safePath];
+      ? ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--', safePath]
+      : ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--', safePath];
 
     let raw = await run(repo.root, args);
     if (!raw && scope === 'conflict') {
+      const st = await run(repo.root, ['status', '--porcelain=v1', '-z', '--', safePath]);
+      const records = st.split('\0').filter(Boolean);
+      const isConflict = records.some(r => r.length >= 4 && r.slice(3) === safePath && isConflictPair(r[0], r[1]));
+      if (!isConflict) {
+        throw new Error('目标文件当前未处于冲突状态');
+      }
       const fallback = readUntrackedDiff(repo.root, safePath);
       return { projectId: id, path: safePath, scope, ...fallback };
     }
@@ -341,12 +391,16 @@ export function createProjectGit({ project, permissions, dataDir }) {
     if (status.conflicts.length > 0) {
       throw new Error('存在未解决的冲突，无法提交');
     }
+    if (status.truncated) {
+      throw new Error('变更文件数量超过显示上限（500 项），存在未展示的变更，请在终端确认并提交');
+    }
     if (status.staged.length === 0) {
       throw new Error('没有已暂存的更改，请先暂存文件后再提交');
     }
-    if (typeof expectedState === 'string' && expectedState && expectedState !== status.stateToken) {
+    if (typeof expectedState !== 'string' || !expectedState || expectedState !== status.stateToken) {
       throw new Error('暂存区或当前分支已发生变化，请刷新确认后再提交');
     }
+    await assertNoActiveCommitHooks(repo.root);
     authorize(id, path);
     await run(repo.root, ['commit', '-F', '-'], { input: `${text}\n` });
     return { committed: true, status: await getStatus(id) };
