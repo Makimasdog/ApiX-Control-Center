@@ -1,4 +1,11 @@
 import {html} from './html.js';
+import {renderCommitGraphHtml, type GitCommitEntry} from './project-git-graph.js';
+import {
+  filterWorktreeAgents,
+  renderWorktreesTabHtml,
+  type GitAgentCandidate,
+  type GitWorktreeListPayload,
+} from './project-git-worktrees.js';
 
 export type GitFileEntry = {
   path: string;
@@ -41,14 +48,6 @@ export type GitDiffPayload = {
   diff: string;
 };
 
-export type GitCommitEntry = {
-  hash: string;
-  shortHash: string;
-  author: string;
-  date: string;
-  subject: string;
-};
-
 export type ProjectGitController = {
   setProject(projectId: string): void;
   setOpen(open: boolean): void;
@@ -80,12 +79,6 @@ function splitNameDir(filePath: string): {name: string; dir: string} {
   const idx = filePath.lastIndexOf('/');
   if (idx === -1) return {name: filePath, dir: ''};
   return {name: filePath.slice(idx + 1), dir: filePath.slice(0, idx)};
-}
-
-function formatCommitDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
 }
 
 function renderDiffLines(diff: string): string {
@@ -132,6 +125,7 @@ export function mountProjectGit(
       <button type="button" class="git-subtab is-active" role="tab" aria-selected="true" data-git-tab="changes">变更</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="branches">分支</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="history">历史</button>
+      <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="worktrees">工作树</button>
     </div>
     <div class="git-pane-banner" data-git-banner role="alert" hidden></div>
     <div class="git-pane-body" data-git-body>
@@ -153,9 +147,13 @@ export function mountProjectGit(
   let projectId = '';
   let open = false;
   let reopenAfterDiff = false;
-  let activeTab: 'changes' | 'branches' | 'history' = 'changes';
+  let activeTab: 'changes' | 'branches' | 'history' | 'worktrees' = 'changes';
   let status: GitStatusPayload | null = null;
   let commits: GitCommitEntry[] | null = null;
+  let worktreesData: GitWorktreeListPayload | null = null;
+  let worktreeAgents: GitAgentCandidate[] = [];
+  let selectedWorktreeAgentId = 'assistant';
+  let newWorktreeBranch = '';
   let currentDiff: GitDiffPayload | null = null;
   let selectedKey = '';
   let commitMessage = '';
@@ -167,6 +165,8 @@ export function mountProjectGit(
   let writeGen = 0;
   let logGen = 0;
   let diffGen = 0;
+  let worktreeGen = 0;
+  let suggestGen = 0;
 
   function syncVisibility() {
     host.hidden = !open;
@@ -295,6 +295,7 @@ export function mountProjectGit(
     const branches = status.branches ?? [];
 
     if (activeTab === 'changes') {
+      const canSuggest = status.canWrite && !busy && staged.length > 0;
       const canCommit =
         status.canWrite && !busy && !status.truncated && staged.length > 0 && conflicts.length === 0 && commitMessage.trim().length > 0;
       const groups =
@@ -306,7 +307,9 @@ export function mountProjectGit(
       const commitMarkup =
         html`<form class="git-commit-box" data-git-commit-form><textarea class="git-commit-input" data-git-commit-message rows="2" maxlength="5000" placeholder="提交说明（仅提交已暂存更改）" aria-label="提交说明" ` +
         (status.canWrite ? '' : 'disabled') +
-        html`>${commitMessage}</textarea><div class="git-commit-actions"><button type="submit" class="primary-button git-commit-btn" data-git-commit ` +
+        html`>${commitMessage}</textarea><div class="git-commit-actions"><button type="button" class="outline-button git-suggest-btn" data-git-suggest-commit ` +
+        (canSuggest ? '' : 'disabled') +
+        `>生成提交建议</button><button type="submit" class="primary-button git-commit-btn" data-git-commit ` +
         (canCommit ? '' : 'disabled') +
         `>${staged.length ? `提交已暂存 (${staged.length})` : '仅提交已暂存'}</button></div></form>` +
         (status.truncated
@@ -348,6 +351,18 @@ export function mountProjectGit(
       return;
     }
 
+    if (activeTab === 'worktrees') {
+      bodyEl.innerHTML = renderWorktreesTabHtml({
+        currentProjectId: projectId,
+        data: worktreesData,
+        agents: worktreeAgents,
+        selectedAgentId: selectedWorktreeAgentId,
+        newWorktreeBranch,
+        busy,
+      });
+      return;
+    }
+
     if (commits === null) {
       bodyEl.innerHTML = '<p class="file-tree-empty">正在读取提交历史…</p>';
       return;
@@ -356,13 +371,7 @@ export function mountProjectGit(
       bodyEl.innerHTML = '<p class="file-tree-empty">空仓库，暂无提交历史</p>';
       return;
     }
-    const historyRows = commits
-      .map(
-        c =>
-          html`<article class="git-commit-item"><div class="git-commit-top"><code class="git-commit-hash">${c.shortHash}</code><span class="git-commit-date">${formatCommitDate(c.date)}</span></div><p class="git-commit-subject">${c.subject}</p><small class="git-commit-author">${c.author}</small></article>`,
-      )
-      .join('');
-    bodyEl.innerHTML = '<div class="git-history-list">' + historyRows + '</div>';
+    bodyEl.innerHTML = renderCommitGraphHtml(commits);
   }
 
   function renderDiff() {
@@ -426,6 +435,8 @@ export function mountProjectGit(
       renderBody();
       if (activeTab === 'history' && status.isRepo) {
         void loadHistory();
+      } else if (activeTab === 'worktrees' && status.isRepo) {
+        void loadWorktrees();
       }
     } catch (error) {
       if (id !== projectId || gen !== statusGen) return;
@@ -441,7 +452,7 @@ export function mountProjectGit(
     commits = null;
     if (activeTab === 'history') renderBody();
     try {
-      const data = await requestJson<{projectId: string; commits: GitCommitEntry[]}>(`/api/projects/${encodeURIComponent(id)}/git/log?limit=25`);
+      const data = await requestJson<{projectId: string; commits: GitCommitEntry[]}>(`/api/projects/${encodeURIComponent(id)}/git/log?limit=40`);
       if (id !== projectId || gen !== logGen) return;
       commits = Array.isArray(data.commits) ? data.commits : [];
       if (activeTab === 'history') renderBody();
@@ -450,6 +461,25 @@ export function mountProjectGit(
       commits = [];
       setBanner(error instanceof Error ? error.message : String(error), 'error');
       if (activeTab === 'history') renderBody();
+    }
+  }
+
+  async function loadWorktrees() {
+    if (!projectId || !status?.isRepo) return;
+    const id = projectId;
+    const gen = ++worktreeGen;
+    worktreesData = null;
+    if (activeTab === 'worktrees') renderBody();
+    try {
+      const data = await requestJson<GitWorktreeListPayload>(`/api/projects/${encodeURIComponent(id)}/worktrees`, {action: 'list'});
+      if (id !== projectId || gen !== worktreeGen) return;
+      worktreesData = data;
+      if (activeTab === 'worktrees') renderBody();
+    } catch (error) {
+      if (id !== projectId || gen !== worktreeGen) return;
+      worktreesData = {trees: [], canWrite: false};
+      setBanner(error instanceof Error ? error.message : String(error), 'error');
+      if (activeTab === 'worktrees') renderBody();
     }
   }
 
@@ -537,15 +567,74 @@ export function mountProjectGit(
 
     const tabBtn = target.closest<HTMLButtonElement>('[data-git-tab]');
     if (tabBtn) {
-      const nextTab = tabBtn.dataset.gitTab as 'changes' | 'branches' | 'history';
+      const nextTab = tabBtn.dataset.gitTab as 'changes' | 'branches' | 'history' | 'worktrees';
       if (nextTab !== activeTab) {
         activeTab = nextTab;
         setBanner('');
         renderBody();
         if (activeTab === 'history' && status?.isRepo) {
           void loadHistory();
+        } else if (activeTab === 'worktrees' && status?.isRepo) {
+          void loadWorktrees();
         }
       }
+      return;
+    }
+
+    if (target.closest('[data-git-suggest-commit]')) {
+      const sGen = ++suggestGen;
+      void runWriteAction(async ({id, wGen}) => {
+        const result = await requestJson<{empty: boolean; suggestion: string}>(
+          `/api/projects/${encodeURIComponent(id)}/git/commit-suggestion`,
+          {},
+        );
+        if (id !== projectId || wGen !== writeGen || sGen !== suggestGen) return;
+        if (result.empty || !result.suggestion) {
+          setBanner('当前没有已暂存更改，请先暂存后再生成建议', 'error');
+          return;
+        }
+        commitMessage = result.suggestion;
+        setBanner('已根据暂存内容在本地生成提交建议，可编辑后手动提交', 'info');
+      });
+      return;
+    }
+
+    const switchProjectBtn = target.closest<HTMLButtonElement>('[data-git-worktree-switch]');
+    if (switchProjectBtn) {
+      const targetId = switchProjectBtn.dataset.gitWorktreeSwitch ?? '';
+      if (targetId) {
+        document.dispatchEvent(new CustomEvent('apix:select-project', {detail: targetId}));
+      }
+      return;
+    }
+
+    const importTreeBtn = target.closest<HTMLButtonElement>('[data-git-worktree-import]');
+    if (importTreeBtn) {
+      const key = importTreeBtn.dataset.gitWorktreeImport ?? '';
+      if (!key) return;
+      void runWriteAction(async ({id, wGen}) => {
+        await requestJson<{id: string}>(`/api/projects/${encodeURIComponent(id)}/worktrees`, {action: 'import', key});
+        if (id !== projectId || wGen !== writeGen) return;
+        await loadWorktrees();
+        setBanner('已导入独立工作树为项目', 'info');
+      });
+      return;
+    }
+
+    const bindTreeBtn = target.closest<HTMLButtonElement>('[data-git-worktree-bind]');
+    if (bindTreeBtn) {
+      const key = bindTreeBtn.dataset.gitWorktreeBind ?? '';
+      const tree = worktreesData?.trees.find(t => t.key === key);
+      if (!tree) return;
+      const agentId = selectedWorktreeAgentId;
+      void runWriteAction(async ({id, wGen}) => {
+        const targetId = tree.projectId
+          ? tree.projectId
+          : (await requestJson<{id: string}>(`/api/projects/${encodeURIComponent(id)}/worktrees`, {action: 'import', key})).id;
+        if (id !== projectId || wGen !== writeGen) return;
+        document.dispatchEvent(new CustomEvent('apix:bind-agent-project', {detail: {projectId: targetId, agentId}}));
+        setBanner('已为所选 Agent 绑定工作树项目（未自动启动付费任务）', 'info');
+      });
       return;
     }
 
@@ -645,6 +734,17 @@ export function mountProjectGit(
     }
     if (target.matches('[data-git-new-branch]')) {
       newBranchName = (target as HTMLInputElement).value;
+      return;
+    }
+    if (target.matches('[data-git-worktree-branch]')) {
+      newWorktreeBranch = (target as HTMLInputElement).value;
+    }
+  });
+
+  host.addEventListener('change', event => {
+    const target = event.target as HTMLElement;
+    if (target.matches('[data-git-worktree-agent]')) {
+      selectedWorktreeAgentId = (target as HTMLSelectElement).value || 'assistant';
     }
   });
 
@@ -687,6 +787,21 @@ export function mountProjectGit(
         commits = null;
         updateBadge();
       });
+      return;
+    }
+    if (form.matches('[data-git-worktree-form]')) {
+      const branch = newWorktreeBranch.trim();
+      if (!branch) {
+        setBanner('请输入新工作树分支名称', 'error');
+        return;
+      }
+      void runWriteAction(async ({id, wGen}) => {
+        await requestJson<{path: string}>(`/api/projects/${encodeURIComponent(id)}/worktrees`, {action: 'create', branch});
+        if (id !== projectId || wGen !== writeGen) return;
+        newWorktreeBranch = '';
+        await loadWorktrees();
+        setBanner(`已创建独立工作树（分支 ${branch}）`, 'info');
+      });
     }
   });
 
@@ -697,6 +812,19 @@ export function mountProjectGit(
     }
   });
 
+  document.addEventListener('apix:snapshot', ((event: CustomEvent<{data?: {agentConnections?: GitAgentCandidate[]}}>) => {
+    const connections = event.detail?.data?.agentConnections;
+    if (!Array.isArray(connections)) return;
+    worktreeAgents = filterWorktreeAgents(connections);
+    if (selectedWorktreeAgentId !== 'assistant' && !worktreeAgents.some(a => a.id === selectedWorktreeAgentId)) {
+      selectedWorktreeAgentId = 'assistant';
+    }
+    if (activeTab === 'worktrees' && open) {
+      const select = host.querySelector<HTMLSelectElement>('[data-git-worktree-agent]');
+      if (!select) renderBody();
+    }
+  }) as EventListener);
+
   const controller: ProjectGitController = {
     setProject(nextProjectId: string) {
       if (nextProjectId === projectId) return;
@@ -706,12 +834,16 @@ export function mountProjectGit(
       writeGen++;
       logGen++;
       diffGen++;
+      worktreeGen++;
+      suggestGen++;
       status = null;
       commits = null;
+      worktreesData = null;
       currentDiff = null;
       selectedKey = '';
       commitMessage = '';
       newBranchName = '';
+      newWorktreeBranch = '';
       bannerText = '';
       busy = false;
       options.onCountChange?.(0);

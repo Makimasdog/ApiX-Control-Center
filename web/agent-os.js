@@ -829,6 +829,25 @@ async function openTask(id, showDetails = false) {
   } catch (error) { toast(error.message); }
 }
 document.addEventListener("apix:select-project", (event) => void selectProject(event.detail));
+document.addEventListener("apix:bind-agent-project", (event) => {
+  const { projectId, agentId } = event.detail ?? {};
+  if (!projectId) return;
+  void (async () => {
+    if (!await selectProject(projectId)) return;
+    if (!agentId || agentId === "assistant") {
+      go("assistant");
+      return;
+    }
+    if ($("#chat-form").getAttribute("aria-busy") === "true") {
+      toast("请等待当前提交完成");
+      return;
+    }
+    go("workspace");
+    $("#new-conversation").click();
+    $("#session-agent").value = agentId;
+    renderConversations();
+  })();
+});
 window.apixDesktop?.onWorkerRequest(async ({projectId, sessionId, interactionId}) => {
   if (!await selectProject(projectId)) return;
   go("assistant");

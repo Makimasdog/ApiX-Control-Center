@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, openSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { git } from './git.mjs';
+import { generateLocalCommitSuggestion, getCommitGraphLog } from './project-git-plus.mjs';
 
 const real = realpathSync.native;
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
@@ -331,22 +332,16 @@ export function createProjectGit({ project, permissions, dataDir }) {
     return { projectId: id, path: safePath, scope, binary: false, ...clipped };
   }
 
-  async function getLog(id, { limit = 20 } = {}) {
+  async function getLog(id, { limit = 40 } = {}) {
     const { repo } = await requireRepo(id);
-    const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));
-    const head = await run(repo.root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim(), () => null);
-    if (!head) {
-      return { projectId: id, empty: true, commits: [] };
-    }
-    const output = await run(repo.root, ['log', '-n', String(safeLimit), '--date=iso-strict', '--format=%H%x09%h%x09%an%x09%ad%x09%s']);
-    const commits = output
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map(line => {
-        const [hash, shortHash, author, date, ...subjectParts] = line.split('\t');
-        return { hash, shortHash, author, date, subject: subjectParts.join('\t') };
-      });
-    return { projectId: id, empty: false, commits };
+    const result = await getCommitGraphLog(run, repo.root, { limit });
+    return { projectId: id, ...result };
+  }
+
+  async function getCommitSuggestion(id) {
+    const { repo } = await requireRepo(id);
+    const result = await generateLocalCommitSuggestion(run, repo.root);
+    return { projectId: id, ...result };
   }
 
   async function stageFiles(id, { paths } = {}) {
@@ -430,6 +425,7 @@ export function createProjectGit({ project, permissions, dataDir }) {
     getStatus,
     getDiff,
     getLog,
+    getCommitSuggestion,
     stageFiles,
     unstageFiles,
     commitStaged,
