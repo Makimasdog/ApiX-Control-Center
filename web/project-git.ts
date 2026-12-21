@@ -152,6 +152,7 @@ export function mountProjectGit(
 
   let projectId = '';
   let open = false;
+  let reopenAfterDiff = false;
   let activeTab: 'changes' | 'branches' | 'history' = 'changes';
   let status: GitStatusPayload | null = null;
   let commits: GitCommitEntry[] | null = null;
@@ -460,6 +461,7 @@ export function mountProjectGit(
     currentDiff = null;
     options.onDiffOpen?.(scope, filePath);
     if (window.innerWidth < WIDE_BREAKPOINT) {
+      if (open) reopenAfterDiff = true;
       open = false;
       syncVisibility();
     }
@@ -484,6 +486,13 @@ export function mountProjectGit(
     selectedKey = '';
     currentDiff = null;
     renderDiff();
+    if (reopenAfterDiff) {
+      reopenAfterDiff = false;
+      if (window.innerWidth < WIDE_BREAKPOINT && !open) {
+        open = true;
+        syncVisibility();
+      }
+    }
     renderBody();
     options.onCloseDiff?.();
   }
@@ -692,6 +701,7 @@ export function mountProjectGit(
     setProject(nextProjectId: string) {
       if (nextProjectId === projectId) return;
       projectId = nextProjectId;
+      reopenAfterDiff = false;
       statusGen++;
       writeGen++;
       logGen++;
@@ -711,6 +721,7 @@ export function mountProjectGit(
       if (projectId) void refresh();
     },
     setOpen(nextOpen: boolean) {
+      reopenAfterDiff = false;
       open = nextOpen;
       syncVisibility();
       if (open && projectId) void refresh();
