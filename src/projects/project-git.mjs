@@ -1,0 +1,384 @@
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, openSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { git } from './git.mjs';
+
+const real = realpathSync.native;
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+const run = (cwd, args, options = {}) => git(
+  cwd,
+  ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotepath=false', ...args],
+  { env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '', GIT_LITERAL_PATHSPECS: '1' }, timeout: 15000, ...options },
+);
+
+const MAX_STATUS_ENTRIES = 500;
+const MAX_DIFF_BYTES = 131072;
+const MAX_DIFF_LINES = 1500;
+const MAX_BATCH_PATHS = 200;
+const PATH_CHUNK_SIZE = 50;
+
+function outside(parent, target) {
+  const rel = relative(parent, target);
+  return isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep);
+}
+
+async function resolveRepo(projectPath, storage) {
+  if (!isAbsolute(projectPath) || relative(real(projectPath), resolve(projectPath)) || !outside(projectPath, storage)) {
+    throw new Error('项目必须是可访问的本地目录');
+  }
+  if (!outside(storage, projectPath) && !/^project-worktree-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(relative(storage, projectPath))) {
+    throw new Error('项目目录不可访问');
+  }
+  let output;
+  try {
+    output = await run(projectPath, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
+  } catch {
+    return { isRepo: false, reason: 'not_repo', error: '当前项目不是 Git 仓库' };
+  }
+  const [root, common] = output.trimEnd().split(/\r?\n/);
+  if (!root || !common) {
+    return { isRepo: false, reason: 'not_repo', error: '当前项目不是 Git 仓库' };
+  }
+  if (relative(real(root), real(projectPath))) {
+    return { isRepo: false, reason: 'parent_repo', error: '当前项目位于上级 Git 仓库子目录，已拒绝访问上级仓库' };
+  }
+  return { isRepo: true, root: real(root), common: real(common) };
+}
+
+function validateFilePath(repoRoot, filePath) {
+  if (typeof filePath !== 'string' || !filePath || filePath.length > 1024 || /[\0\r\n]/.test(filePath)) {
+    throw new Error('文件路径无效');
+  }
+  if (isAbsolute(filePath) || /^[a-zA-Z]:/.test(filePath) || filePath.startsWith('/') || filePath.startsWith('\\')) {
+    throw new Error('文件路径不能为绝对路径');
+  }
+  const parts = filePath.split(/[/\\]/);
+  if (parts.some(part => part === '..' || part === '.git')) {
+    throw new Error('文件路径越界或包含受保护目录');
+  }
+  const target = resolve(repoRoot, filePath);
+  if (outside(repoRoot, target) || target === repoRoot) {
+    throw new Error('文件路径超出项目目录范围');
+  }
+  if (existsSync(target)) {
+    const stat = lstatSync(target);
+    if (!stat.isSymbolicLink() && outside(repoRoot, real(target))) {
+      throw new Error('文件路径超出项目目录范围');
+    }
+  }
+  return filePath.replaceAll('\\', '/');
+}
+
+function validateFilePaths(repoRoot, paths) {
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > MAX_BATCH_PATHS) {
+    throw new Error('请提供有效的文件路径列表（1 至 200 个）');
+  }
+  return [...new Set(paths.map(p => validateFilePath(repoRoot, p)))];
+}
+
+async function validateBranchName(cwd, name) {
+  if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/.test(name) || name.includes('..') || name.includes('@{') || name.endsWith('.lock') || name.endsWith('/')) {
+    throw new Error('分支名无效');
+  }
+  await run(cwd, ['check-ref-format', '--branch', name]).catch(() => {
+    throw new Error('分支名无效');
+  });
+}
+
+function isConflictPair(x, y) {
+  return x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D');
+}
+
+function parsePorcelainStatus(output) {
+  const tokens = output.split('\0');
+  const conflicts = [];
+  const staged = [];
+  const changes = [];
+  const untracked = [];
+  let total = 0;
+  let truncated = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const record = tokens[i];
+    if (!record) continue;
+    if (total >= MAX_STATUS_ENTRIES) {
+      truncated = true;
+      break;
+    }
+    const x = record[0];
+    const y = record[1];
+    const filePath = record.slice(3);
+    let origPath;
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      origPath = tokens[++i];
+    }
+    total++;
+    if (isConflictPair(x, y)) {
+      conflicts.push({ path: filePath, status: `${x}${y}` });
+    } else if (x === '?' && y === '?') {
+      untracked.push({ path: filePath, status: '??' });
+    } else {
+      if (x !== ' ' && x !== '!') {
+        staged.push({ path: filePath, status: x, ...(origPath ? { origPath } : {}) });
+      }
+      if (y !== ' ' && y !== '!') {
+        changes.push({ path: filePath, status: y });
+      }
+    }
+  }
+  return { conflicts, staged, changes, untracked, truncated };
+}
+
+function parseBranches(output) {
+  return output
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map(line => {
+      const [name, sha, headMark] = line.split('\t');
+      return { name, sha, current: headMark === '*' };
+    });
+}
+
+function computeStateToken(head, branch, staged) {
+  const h = createHash('sha256');
+  h.update(`${head ?? 'UNBORN'}\0${branch ?? 'DETACHED'}`);
+  for (const item of staged) {
+    h.update(`\0${item.status}:${item.path}`);
+  }
+  return h.digest('hex');
+}
+
+function clipDiffText(raw) {
+  let text = raw;
+  let truncated = false;
+  if (Buffer.byteLength(text, 'utf8') > MAX_DIFF_BYTES) {
+    text = Buffer.from(text, 'utf8').subarray(0, MAX_DIFF_BYTES).toString('utf8');
+    truncated = true;
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines.length > MAX_DIFF_LINES) {
+    text = lines.slice(0, MAX_DIFF_LINES).join('\n');
+    truncated = true;
+  }
+  return { diff: text, truncated };
+}
+
+function readUntrackedDiff(repoRoot, safePath) {
+  const fullPath = resolve(repoRoot, safePath);
+  if (!existsSync(fullPath)) {
+    throw new Error('文件不存在');
+  }
+  const stat = statSync(fullPath);
+  if (stat.isDirectory()) {
+    return { binary: false, truncated: false, diff: '' };
+  }
+  const toRead = Math.min(stat.size, MAX_DIFF_BYTES);
+  const buffer = Buffer.alloc(toRead);
+  const fd = openSync(fullPath, 'r');
+  try {
+    readSync(fd, buffer, 0, toRead, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (buffer.includes(0)) {
+    return { binary: true, truncated: false, diff: '' };
+  }
+  const content = buffer.toString('utf8');
+  const rawLines = content.split(/\r?\n/);
+  if (rawLines.length > 1 && rawLines.at(-1) === '') rawLines.pop();
+  let truncated = stat.size > MAX_DIFF_BYTES;
+  let lines = rawLines;
+  if (lines.length > MAX_DIFF_LINES) {
+    lines = lines.slice(0, MAX_DIFF_LINES);
+    truncated = true;
+  }
+  const header = `@@ -0,0 +1,${lines.length} @@`;
+  const body = lines.map(line => `+${line}`).join('\n');
+  return { binary: false, truncated, diff: lines.length ? `${header}\n${body}` : header };
+}
+
+export function createProjectGit({ project, permissions, dataDir }) {
+  const storage = real(dataDir);
+
+  function authorize(id, expectedPath) {
+    const current = project(id);
+    if ((expectedPath && current.path !== expectedPath) || permissions.get(id).mode !== 'full_access') {
+      throw new Error('请确认项目目录并授予完全访问权限');
+    }
+  }
+
+  async function requireRepo(id) {
+    const { path } = project(id);
+    const repo = await resolveRepo(path, storage);
+    if (!repo.isRepo) {
+      throw new Error(repo.error);
+    }
+    return { path, repo };
+  }
+
+  async function getStatus(id) {
+    const { path } = project(id);
+    const canWrite = permissions.get(id).mode === 'full_access';
+    const repo = await resolveRepo(path, storage);
+    if (!repo.isRepo) {
+      return { projectId: id, isRepo: false, reason: repo.reason, error: repo.error, canWrite };
+    }
+
+    const [branchRaw, headRaw, statusRaw, branchesRaw] = await Promise.all([
+      run(repo.root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).then(s => s.trim(), () => null),
+      run(repo.root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim(), () => null),
+      run(repo.root, ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=none']),
+      run(repo.root, ['for-each-ref', '--format=%(refname:short)%09%(objectname:short)%09%(HEAD)', 'refs/heads']),
+    ]);
+
+    const parsed = parsePorcelainStatus(statusRaw);
+    const branches = parseBranches(branchesRaw);
+    const dirty = parsed.conflicts.length > 0 || parsed.staged.length > 0 || parsed.changes.length > 0 || parsed.untracked.length > 0 || parsed.truncated;
+    const stateToken = computeStateToken(headRaw, branchRaw, parsed.staged);
+
+    return {
+      projectId: id,
+      isRepo: true,
+      canWrite,
+      unborn: !headRaw,
+      detached: !branchRaw && Boolean(headRaw),
+      branch: branchRaw,
+      head: headRaw,
+      dirty,
+      stateToken,
+      ...parsed,
+      branches,
+    };
+  }
+
+  async function getDiff(id, { path: filePath, scope = 'unstaged' } = {}) {
+    if (!['staged', 'unstaged', 'untracked', 'conflict'].includes(scope)) {
+      throw new Error('差异范围无效');
+    }
+    const { repo } = await requireRepo(id);
+    const safePath = validateFilePath(repo.root, filePath);
+
+    if (scope === 'untracked') {
+      const result = readUntrackedDiff(repo.root, safePath);
+      return { projectId: id, path: safePath, scope, ...result };
+    }
+
+    const args = scope === 'staged'
+      ? ['diff', '--cached', '--no-color', '--no-ext-diff', '--', safePath]
+      : ['diff', '--no-color', '--no-ext-diff', '--', safePath];
+
+    let raw = await run(repo.root, args);
+    if (!raw && scope === 'conflict') {
+      const fallback = readUntrackedDiff(repo.root, safePath);
+      return { projectId: id, path: safePath, scope, ...fallback };
+    }
+
+    const binary = /^Binary files .* differ$/m.test(raw) || /^GIT binary patch$/m.test(raw);
+    if (binary) {
+      return { projectId: id, path: safePath, scope, binary: true, truncated: false, diff: '' };
+    }
+    const clipped = clipDiffText(raw);
+    return { projectId: id, path: safePath, scope, binary: false, ...clipped };
+  }
+
+  async function getLog(id, { limit = 20 } = {}) {
+    const { repo } = await requireRepo(id);
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));
+    const head = await run(repo.root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim(), () => null);
+    if (!head) {
+      return { projectId: id, empty: true, commits: [] };
+    }
+    const output = await run(repo.root, ['log', '-n', String(safeLimit), '--date=iso-strict', '--format=%H%x09%h%x09%an%x09%ad%x09%s']);
+    const commits = output
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map(line => {
+        const [hash, shortHash, author, date, ...subjectParts] = line.split('\t');
+        return { hash, shortHash, author, date, subject: subjectParts.join('\t') };
+      });
+    return { projectId: id, empty: false, commits };
+  }
+
+  async function stageFiles(id, { paths } = {}) {
+    authorize(id);
+    const { path, repo } = await requireRepo(id);
+    const safePaths = validateFilePaths(repo.root, paths);
+    authorize(id, path);
+    for (let i = 0; i < safePaths.length; i += PATH_CHUNK_SIZE) {
+      await run(repo.root, ['add', '--', ...safePaths.slice(i, i + PATH_CHUNK_SIZE)]);
+    }
+    return getStatus(id);
+  }
+
+  async function unstageFiles(id, { paths } = {}) {
+    authorize(id);
+    const { path, repo } = await requireRepo(id);
+    const safePaths = validateFilePaths(repo.root, paths);
+    const head = await run(repo.root, ['rev-parse', '--verify', 'HEAD']).then(s => s.trim(), () => null);
+    authorize(id, path);
+    for (let i = 0; i < safePaths.length; i += PATH_CHUNK_SIZE) {
+      const chunk = safePaths.slice(i, i + PATH_CHUNK_SIZE);
+      if (!head) {
+        await run(repo.root, ['rm', '--cached', '-r', '--', ...chunk]);
+      } else {
+        await run(repo.root, ['restore', '--staged', '--', ...chunk]);
+      }
+    }
+    return getStatus(id);
+  }
+
+  async function commitStaged(id, { message, expectedState } = {}) {
+    authorize(id);
+    const { path, repo } = await requireRepo(id);
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (!text) {
+      throw new Error('请输入提交说明');
+    }
+    if (text.length > 5000) {
+      throw new Error('提交说明过长（最多 5000 字）');
+    }
+    const status = await getStatus(id);
+    if (status.conflicts.length > 0) {
+      throw new Error('存在未解决的冲突，无法提交');
+    }
+    if (status.staged.length === 0) {
+      throw new Error('没有已暂存的更改，请先暂存文件后再提交');
+    }
+    if (typeof expectedState === 'string' && expectedState && expectedState !== status.stateToken) {
+      throw new Error('暂存区或当前分支已发生变化，请刷新确认后再提交');
+    }
+    authorize(id, path);
+    await run(repo.root, ['commit', '-F', '-'], { input: `${text}\n` });
+    return { committed: true, status: await getStatus(id) };
+  }
+
+  async function handleBranch(id, { action, name } = {}) {
+    authorize(id);
+    if (action !== 'create' && action !== 'switch') {
+      throw new Error('分支操作无效');
+    }
+    const { path, repo } = await requireRepo(id);
+    await validateBranchName(repo.root, name);
+    const dirty = Boolean(await run(repo.root, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none']));
+    if (dirty) {
+      throw new Error('工作区存在未提交或未跟踪的改动，暂不允许切换分支');
+    }
+    authorize(id, path);
+    if (action === 'create') {
+      await run(repo.root, ['switch', '-c', name]);
+    } else {
+      await run(repo.root, ['switch', '--', name]);
+    }
+    return getStatus(id);
+  }
+
+  return {
+    getStatus,
+    getDiff,
+    getLog,
+    stageFiles,
+    unstageFiles,
+    commitStaged,
+    handleBranch,
+  };
+}

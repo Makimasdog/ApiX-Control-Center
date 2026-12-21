@@ -1,8 +1,15 @@
-import { projectWorktrees, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
+import { projectWorktrees, projectGit, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
 import { get, post } from './route-definition.mjs';
 
 export const projectsRoutes = [
   post(/^\/api\/projects\/([^/]+)\/worktrees$/,({m,body})=>projectWorktrees(m[1],body),undefined,{strictOwner:true}),
+  get(/^\/api\/projects\/([^/]+)\/git\/status$/,({m})=>projectGit.getStatus(m[1]),{strictOwner:true}),
+  get(/^\/api\/projects\/([^/]+)\/git\/diff$/,({m,query})=>projectGit.getDiff(m[1],{path:query.get('path')??'',scope:query.get('scope')??'unstaged'}),{strictOwner:true}),
+  get(/^\/api\/projects\/([^/]+)\/git\/log$/,({m,query})=>projectGit.getLog(m[1],{limit:query.get('limit')??20}),{strictOwner:true}),
+  post(/^\/api\/projects\/([^/]+)\/git\/stage$/,({m,body})=>projectGit.stageFiles(m[1],body),undefined,{strictOwner:true}),
+  post(/^\/api\/projects\/([^/]+)\/git\/unstage$/,({m,body})=>projectGit.unstageFiles(m[1],body),undefined,{strictOwner:true}),
+  post(/^\/api\/projects\/([^/]+)\/git\/commit$/,({m,body})=>projectGit.commitStaged(m[1],body),undefined,{strictOwner:true}),
+  post(/^\/api\/projects\/([^/]+)\/git\/branches$/,({m,body})=>projectGit.handleBranch(m[1],body),undefined,{strictOwner:true}),
   // ===== 基础数据增删改 =====
   // 项目 CRUD
   post(/^\/api\/projects$/,({body})=>({id:createProject(body)})),

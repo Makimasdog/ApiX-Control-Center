@@ -60,6 +60,7 @@ import { homedir } from "node:os";
 import { openDatabase } from './src/infrastructure/database.mjs';
 import { discoverRuntimeCatalog } from './src/agents/runtime-catalog.mjs';
 import { createProjectWorktrees } from './src/projects/project-worktrees.mjs';
+import { createProjectGit } from './src/projects/project-git.mjs';
 import { createProjectService } from './src/projects/project-service.mjs';
 import { createTaskService } from './src/execution/task-service.mjs';
 import { createDirectorService } from './src/coordination/director-service.mjs';
@@ -1431,6 +1432,7 @@ export function terminalDirectory(id) {
   return project.path;
 }
 export const projectWorktrees = createProjectWorktrees({project:id=>assistantProject(id),permissions,dataDir,projectAtDirectory,createProject});
+export const projectGit = createProjectGit({project:id=>assistantProject(id),permissions,dataDir});
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
 async function reviewNativeWorkerQuestion(runId,request,signal){
   const taskForRun=()=>row("SELECT t.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);

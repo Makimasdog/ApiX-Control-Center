@@ -1,7 +1,7 @@
 import {mountTerminals} from './workspace-terminal.js';
 import {html} from './html.js';
 
-type Tab = {kind:'chat'|'file'|'terminal'; id:string; title:string};
+type Tab = {kind:'chat'|'file'|'terminal'|'diff'; id:string; title:string};
 const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
 
 export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
@@ -27,7 +27,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
     const focused = list.contains(document.activeElement);
     list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
       <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind}"/></svg><span>${tab.kind==='file'?tab.title.split('/').pop():tab.title}</span>
+        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>
       </button>` + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     if(focused) current?.focus({preventScroll:true});
@@ -38,6 +38,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
     tabs.set(active,tab);
     recent = [...recent.filter(id=>id!==active),active];
     root.classList.toggle('reading-file',tab.kind==='file');
+    root.classList.toggle('reading-git-diff',tab.kind==='diff');
     terminals.show(tab.kind==='terminal'?tab.id:'');
     render();
   }
@@ -89,6 +90,8 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
     },
     file(path:string) { open({kind:'file',id:path,title:path}); },
     closeFile() { if(tabs.get(active)?.kind==='file') close(active); },
+    diff(id:string,title:string) { open({kind:'diff',id,title}); },
+    closeDiff() { if(tabs.get(active)?.kind==='diff') close(active); },
     forget(id:string) { remove('chat:'+id); render(); },
     returnToChat() {
       const id = recent.filter(item=>item.startsWith('chat:')).at(-1);
