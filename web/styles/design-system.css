@@ -1630,7 +1630,7 @@ body:has(#page-assistant.active-page) { --sidebar-bg: color-mix(in srgb, var(--s
 @media (max-width: 767px) {
   #page-assistant #assistant-form .assistant-work-mode { grid-row: 2; grid-column: 1/-1; justify-content: space-between; }
   #assistant-form #work-mode-hint { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  #page-assistant #assistant-form .assistant-compose-actions { justify-self: stretch; margin-left: 0; }
+  #page-assistant #assistant-form .assistant-compose-actions { justify-self: stretch; margin-left: auto; }
 }
 @media (max-width: 420px) {
   #assistant-form #work-mode-hint { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
