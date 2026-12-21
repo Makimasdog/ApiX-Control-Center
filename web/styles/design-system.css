@@ -682,6 +682,7 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
   width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0;
   border: 1px solid var(--border-control); border-radius: var(--r-pill);
   background: var(--surface-hover); color: var(--text-primary); box-shadow: none;
+  transition: background-color var(--dur-1) var(--ease-standard), color var(--dur-1) var(--ease-standard), border-color var(--dur-1) var(--ease-standard), box-shadow var(--dur-2) var(--ease-standard);
 }
 .assistant-composer:focus-within .send-button:not(:disabled),
 .send-button:hover:not(:disabled) {
@@ -696,7 +697,7 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 #assistant-model .conversation-model-picker input { text-overflow: ellipsis; }
 #assistant-model .conversation-model-picker .conversation-model-inline { position:relative; }
 #assistant-model .conversation-model-inline .icon { position:absolute; inset:50% auto auto 8px; width:13px; height:13px; transform:translateY(-50%); color:var(--text-muted); pointer-events:none; }
-#assistant-model .conversation-model-inline :is(input,select) { padding-inline-start:26px; border-radius:var(--r-pill); }
+#assistant-model .conversation-model-inline :is(input,select) { margin-top: 0; padding-inline-start:26px; border-radius:var(--r-pill); }
 #assistant-model .conversation-model-feedback {
   position: absolute; z-index: var(--z-tooltip); right: 0; bottom: calc(100% + var(--s-2)); width: max-content; max-width: 100%;
   padding: var(--s-1) var(--s-2); border: 1px solid var(--border); border-radius: var(--r-xs);
