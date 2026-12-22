@@ -297,6 +297,13 @@ export function createAgentProviders({db,row,rows,now,dataDir,credentials,profil
    * 只在宿主内部使用：返回完整配置（含密钥引用名，不含密钥值），供对话模型
    * 把会话指向该供应商时生成设置；兼容性判定与 applyManager 使用同一套规则。
    */
-  function selectable(id){const p=get(id);compatible('apix',p);return p;}
+  function selectable(id,previewId){
+    const p=get(id);compatible('apix',p);
+    if(previewId===undefined)return p;
+    const ticket=previews.get(previewId),route=normalizeRoute(p,p);
+    const key=p.keyRef?environment[p.keyRef]:'';
+    if(!ticket||ticket.expires<=Date.now()||ticket.hash!==fingerprint(p,route,key))throw Error('模型预览已过期或连接已变化，请刷新模型');
+    return {...p,baseUrl:ticket.baseUrl,models:ticket.models};
+  }
   return {list,save,preview,discover,bind,remove,adopt,prepare,envCandidates,importEnv,selectable,supports:id=>!!(id&&binding(id).provider_id),keyNames:()=>rows('SELECT id FROM agent_providers').map(r=>get(r.id).keyRef).filter(Boolean),assertModel:(id,model)=>{const b=binding(id);if(b.provider_id&&model!==get(b.provider_id).model)throw Error('模型由供应商中心管理，请在那里切换');}};
 }

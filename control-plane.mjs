@@ -1563,7 +1563,7 @@ export const mcpServers=projectId=>({servers:mcp.configs(projectId),tools:mcp.ca
 export const saveMcpServer=(projectId,input)=>mcp.save(projectId,input);
 export const discoverMcpTools=projectId=>mcp.discover(projectId);
 export const closeMcpConnections=()=>mcp.close();
-const conversationModels=createConversationModels(store,()=>coordinator.getSettings(),id=>agentProviders.selectable(id));
+const conversationModels=createConversationModels(store,()=>coordinator.getSettings(),agentProviders.selectable);
 const assistantCommands=createAssistantCommands({...store,root:projectId=>assistantProject(projectId).path,env:()=>workerEnvironment(process.env,'assistant-tool',managerApiKeys()),protectedValues:()=>managerApiKeys().map(key=>process.env[key]).filter(Boolean),policy:projectId=>permissions.get(projectId)});
 const npmValidation=createNpmValidation({...store,directory:join(dataDir,'npm-validation'),root:projectId=>assistantProject(projectId).path,command:(s,args,signal,context)=>assistantCommands.execute(s,'npm_validation',args,signal,context)});
 const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path,join(dataDir,'assistant-undo'));

@@ -80,7 +80,7 @@ function unwrap(stored:StoredSettings){
  * @param provider - 取出一条已保存且与 ApiX 兼容的供应商配置；未注入时不允许按供应商选择
  * @returns { get, save, initialize } 三个操作方法
  */
-export function createConversationModels(deps:Store,defaults:()=>ModelSettings,provider?:(id:string)=>ProviderProfile){
+export function createConversationModels(deps:Store,defaults:()=>ModelSettings,provider?:(id:string,previewId?:string)=>ProviderProfile){
   const {db,row,now}=deps;
   // 创建对话模型配置表，复合主键为 (kind, session_id)
   ensureModuleSchema(db, "models-conversation-models");
@@ -144,14 +144,15 @@ export function createConversationModels(deps:Store,defaults:()=>ModelSettings,p
     // 这些字段决定真实发包目标，只能来自服务端保存的供应商配置。
     for(const field of ['baseUrl','apiType','apiKeyEnv','apiKey','keyRef','contextWindow'])if(input[field]!==undefined)throw new Error('服务地址、协议、上下文窗口与凭据只能使用服务端保存的供应商配置');
     if(typeof input.model!=='string'||input.reasoningEffort!==undefined&&typeof input.reasoningEffort!=='string')throw new Error('模型与思考强度必须为字符串');
-    const saved=provider(String(input.providerId));
+    if(input.previewId!==undefined&&typeof input.previewId!=='string')throw new Error('模型预览无效，请刷新模型');
+    const saved=provider(String(input.providerId),input.previewId);
     if(input.providerVersion!==saved.version)throw new Error('供应商配置已变化，请刷新后重试');
     const model=String(input.model??'').trim()||String(saved.model??'').trim();
     if(!model||model.length>200||/[\x00-\x1f]/.test(model))throw new Error('模型 ID 无效');
     // 目录里的任一模型都可以选；手填连接没有目录，只认它自己保存的模型。
     const catalog=Array.isArray(saved.models)?saved.models:[];
     const chosen=catalog.find(item=>item?.id===model);
-    if(model!==String(saved.model??'').trim()&&!chosen)throw new Error('只能选择该供应商保存的模型');
+    if(!chosen&&(input.previewId!==undefined||model!==String(saved.model??'').trim()))throw new Error('只能选择该供应商保存的模型');
     // 上下文窗口跟着模型走：选了目录里的哪个模型就用它的窗口，其他模型缺省时不继承默认模型的窗口。
     const contextWindow=chosen?.contextWindow??(model===saved.model?saved.contextWindow??null:null);
     const settings:ModelSettings={provider:'apix-custom',model,baseUrl:String(saved.baseUrl??''),apiType:String(saved.apiType??''),apiKeyEnv:String(saved.keyRef??''),contextWindow,reasoningEffort:String(input.reasoningEffort??'').trim()};
@@ -172,6 +173,7 @@ export function createConversationModels(deps:Store,defaults:()=>ModelSettings,p
     const storedVersion=row<{version:number}>('SELECT version FROM conversation_models WHERE kind=? AND session_id=?',kind,id)?.version??0;
     const previous=get(kind,id);
     if(input.version!==previous.version&&!(input.useGlobal===true&&previous.followsManager&&input.version===storedVersion))throw new Error('对话模型配置已变化，请刷新后重试');
+    if(input.previewId!==undefined&&(!input.providerId||input.useGlobal===true))throw new Error('模型预览必须指定供应商');
     // 模式一：沿用全局配置
     if(input.useGlobal===true){
       const settings=defaults(),validation=validateModelConfig(settings);
@@ -188,7 +190,8 @@ export function createConversationModels(deps:Store,defaults:()=>ModelSettings,p
     if(!model||model.length>200||/[\x00-\x1f]/.test(model))throw new Error('模型 ID 无效');
     const settings={...previous.settings,model,reasoningEffort,contextWindow:model===previous.settings.model?previous.settings.contextWindow:null};const validation=validateModelConfig(settings);if(!validation.valid)throw new Error(validation.error);
     reasoningParameters(settings);
-    write(kind,id,JSON.stringify(settings),previous.version+1,false);
+    const providerSelection=previous.selectedProviderId?{id:previous.selectedProviderId,version:previous.selectedProviderVersion}:undefined;
+    write(kind,id,JSON.stringify({...settings,providerSelection}),previous.version+1,false);
     return get(kind,id);
   }
   return {get,save,initialize};

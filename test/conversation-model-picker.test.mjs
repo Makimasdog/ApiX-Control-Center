@@ -1,0 +1,43 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createServer} from 'node:http';
+import {listenFixtureHttp} from './service-diagnostics.mjs';
+import {createAgentProviders} from '../src/models/agent-providers.mjs';
+import {createConversationModels} from '../dist/src/models/conversation-models.js';
+
+test('preview selection binds the verified prefix, model window, identity and credential without persisting the catalog',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const calls=[],server=createServer((req,res)=>{
+    calls.push([req.url,req.headers.authorization]);
+    res.end(JSON.stringify({data:[{id:'next',context_length:96000},{id:'unknown'}]}));
+  });
+  const baseUrl='http://127.0.0.1:'+await listenFixtureHttp(server);
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const store={db,row:(sql,...p)=>db.prepare(sql).get(...p),rows:(sql,...p)=>db.prepare(sql).all(...p),now:()=>new Date().toISOString()};
+  const environment={},managerSettings=()=>({provider:'apix-custom',baseUrl,model:'initial',apiType:'openai-completions',apiKeyEnv:''});
+  const providers=createAgentProviders({...store,managerSettings,environment,credentials:{save:key=>{environment.TEST_KEY=key;return 'TEST_KEY';}}});
+  const create=name=>providers.save({name,version:0,baseUrl,model:'initial',apiType:'openai-completions',apiKey:'fixture-private',contextWindow:32000});
+  const p=create('one'),other=create('two');
+  const models=createConversationModels(store,managerSettings,providers.selectable);
+  const {previewId}=await providers.preview({id:p.id,version:p.version,baseUrl,apiType:p.apiType});
+  assert.deepEqual(calls,[['/v1/models','Bearer fixture-private']]);
+  const input={version:1,providerId:p.id,providerVersion:p.version,model:'next',previewId};
+  const save=changes=>models.save('assistant','a',{...input,...changes});
+  assert.throws(()=>save({providerId:undefined}),/必须指定供应商/);
+  assert.throws(()=>save({useGlobal:true}),/必须指定供应商/);
+  assert.throws(()=>save({providerId:other.id}),/过期/);
+  assert.throws(()=>save({previewId:'unknown'}),/过期/);
+  assert.throws(()=>save({model:'missing'}),/只能选择/);
+  assert.throws(()=>save({contextWindow:12345}),/服务端/);
+  assert.throws(()=>save({providerVersion:0}),/变化/);
+  environment.TEST_KEY='changed';assert.throws(()=>save({}),/过期/);environment.TEST_KEY='fixture-private';
+  const chosen=save({});assert.equal(chosen.settings.baseUrl,baseUrl+'/v1');assert.equal(chosen.settings.apiKeyEnv,'TEST_KEY');
+  assert.equal(chosen.settings.contextWindow,96000);assert.equal(chosen.selectedProviderId,p.id);
+  assert(!JSON.stringify(chosen).includes('fixture-private'));assert(!JSON.stringify(chosen).includes(previewId));
+  assert.equal(save({version:chosen.version,model:'unknown'}).settings.contextWindow,null);
+  assert.equal(models.get('assistant','b').settings.model,'initial');assert.deepEqual(providers.selectable(p.id).models,[]);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});t.mock.timers.tick(900001);
+  assert.throws(()=>save({version:models.get('assistant','a').version}),/过期/);
+  assert.equal(calls.length,1);
+});

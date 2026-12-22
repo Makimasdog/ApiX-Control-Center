@@ -1,3 +1,14 @@
+#assistant-model .conversation-model-inline input[aria-haspopup]{padding-inline-end:22px;cursor:pointer;text-overflow:ellipsis}
+#assistant-model .conversation-model-inline:has(input[aria-haspopup])::after{content:'';position:absolute;right:10px;top:45%;border:4px solid transparent;border-top-color:var(--text-secondary);pointer-events:none}
+.model-directory:popover-open{position:fixed;inset:auto;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;margin:0;width:min(360px,calc(100vw - 16px));padding:10px;background:var(--surface-float);color:var(--text-primary);border:1px solid var(--border);border-radius:var(--r-dialog);box-shadow:var(--shadow-3);font-size:13px;overflow:auto}
+.model-directory input{width:100%;padding:9px;background:var(--surface);color:inherit;border:1px solid var(--border);border-radius:var(--r-control)}
+.model-directory .model-results{overflow:auto;max-height:340px;min-height:64px;overscroll-behavior:contain}
+.model-directory strong,.model-directory [role=status]{display:block;padding:5px;color:var(--text-secondary);overflow-wrap:anywhere}
+.model-directory [role=status]:empty{display:none}
+.model-directory button{padding:9px;text-align:left;color:inherit;background:transparent;border:0;border-radius:var(--r-control);white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+.model-directory section button{display:block;width:100%}
+.model-directory button:is(:hover,:focus-visible,[aria-pressed=true]){background:var(--surface-hover);color:var(--accent)}
+.model-directory footer{display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--border)}
 #assistant-todos{margin-bottom:8px;font-size:12px;color:var(--text-secondary);border:1px solid var(--border);border-radius:var(--r-control)}
 #assistant-todos summary{cursor:pointer;padding:8px 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #assistant-todos b{color:var(--text-primary);margin-right:12px}

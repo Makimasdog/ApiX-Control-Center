@@ -1,16 +1,21 @@
 import {html} from './html.js';
-type SavedProvider={id:string;version:number;name:string;apiType:string;authHeader?:string;model:string;models?:{id:string;name:string}[]};
-type Config={selectedProviderId?:string;version:number;settings:{baseUrl?:string;apiType?:string;model:string;reasoningEffort?:string};providerName:string;models:{id:string;name:string}[];efforts:string[];followsManager?:boolean};
+import {openDirectory,type SavedProvider} from './conversation-model-directory.js';
+type Config={selectedProviderId?:string;selectedProviderVersion?:number;version:number;settings:{baseUrl?:string;apiType?:string;model:string;reasoningEffort?:string};providerName:string;models:{id:string;name:string}[];efforts:string[];followsManager?:boolean};
 const labels:Record<string,string>={none:'关闭思考',low:'低',high:'高',max:'最高'};
 export function conversationModelPicker(container:HTMLElement,compact=false){
-  let key='',generation=0,config:Config|null=null,saving=false,locked=false;
+  let key='',generation=0,config:Config|null=null,saving=false,locked=false,busy=false;
+  let closeDirectory:(()=>void)|undefined;
+  const pending=new Map<string,{version:number;payload:Record<string,unknown>}>();
+  const writes=new Map<string,Promise<Config>>();
+  function feedback(message:string){const status=container.querySelector('[role=status]');if(status)status.textContent=message;}
   async function request(path:string,body?:unknown):Promise<Config>{const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error??'模型配置请求失败');return data;}
   function render(){
+    closeDirectory?.();
     if(!config)return;
     const c=config, disabled=locked||saving?'disabled':'';
     // 紧凑形态无可见顶标签，与执行方式、发送按钮同一基线；可访问名称由 aria-label 保留。
     const model=compact
-      ?html`<label class="conversation-model-inline"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><input list="${container.id}-models" aria-label="本对话模型" title="${c.settings.model}" placeholder="模型 ID" value="${c.settings.model}" maxlength="200" ${disabled}><datalist id="${container.id}-models">`+c.models.map(m=>html`<option value="${m.id}">${m.name}</option>`).join('')+'</datalist></label>'
+      ?html`<label class="conversation-model-inline"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><input aria-haspopup="dialog" aria-expanded="false" autocomplete="off" aria-label="本对话模型" title="${c.settings.model}" placeholder="模型 ID" value="${c.settings.model}" maxlength="200" ${disabled}></label>`
       :html`<label><span>模型</span><input list="${container.id}-models" aria-label="本对话模型" title="${c.settings.model}" placeholder="选择或输入模型 ID" value="${c.settings.model}" maxlength="200" ${disabled}><datalist id="${container.id}-models">`+c.models.map(m=>html`<option value="${m.id}">${m.name}</option>`).join('')+'</datalist></label>';
     const effort=compact
       ?html`<label class="conversation-model-inline"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><select aria-label="本对话思考强度" title="${c.efforts.length?'本对话思考强度':'此模型使用供应商默认思考强度'}" ${locked||saving||!c.efforts.length?'disabled':''}><option value="">思考 · 默认</option>`
@@ -21,6 +26,15 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
     const picker=html`<label>切换供应商与模型<select data-conversation-provider-model ${disabled} aria-label="切换供应商与模型"><option value="">选择已保存的模型</option></select></label>`;
     const actions=compact?'<details class="conversation-model-options"><summary aria-label="更多模型设置" title="更多模型设置">⋯</summary><div>'+picker+options+'</div></details>':options;
     container.innerHTML='<div class="conversation-model-picker">'+model+effort+effortOptions+actions+'<span role="status" class="conversation-model-feedback"></span></div>';
+    if(compact){
+      const input=container.querySelector('input')!;
+      const open=()=>{
+        closeDirectory?.();
+        closeDirectory=openDirectory(input,c,payload=>void save(payload,'已保存，下一轮生效'));
+      };
+      input.onclick=open;
+      input.onkeydown=event=>{if(event.key==='ArrowDown'&&input.getAttribute('aria-expanded')!=='true'){event.preventDefault();open();document.querySelector<HTMLInputElement>('.model-directory input')?.focus();}};
+    }
     const menu=container.querySelector('details');
     let menuRequest=0;
     if(menu)menu.ontoggle=async()=>{
@@ -54,7 +68,7 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
   if(compact)container.addEventListener('keydown',event=>{
     if(event.key==='Enter'&&!event.isComposing&&event.target instanceof HTMLInputElement){event.preventDefault();event.target.blur();}
   });
-  (container.closest('form')??container.parentElement)?.addEventListener('submit',event=>{if(saving){event.preventDefault();event.stopImmediatePropagation();container.querySelector('[role=status]')!.textContent='正在保存模型选择，请稍后发送';}},true);
+  (container.closest('form')??container.parentElement)?.addEventListener('submit',event=>{if(saving||writes.has(key)||(!busy&&pending.has(key))){event.preventDefault();event.stopImmediatePropagation();feedback('正在保存模型选择，请稍后发送');}},true);
   function syncDisabled(){
     for(const el of container.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button')){
       el.disabled=locked||saving||(el.matches('select:not([data-conversation-provider-model])')&&!config?.efforts.length);
@@ -62,17 +76,25 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
   }
   async function save(payload:Record<string,unknown>,success:string){
     if(!config||saving||locked)return;
-    const version=generation,previous=config;
-    saving=true;syncDisabled();
+    closeDirectory?.();
+    if(busy){
+      pending.set(key,{version:config.version,payload});render();showPending();return;
+    }
+    const version=generation,target=key;
+    saving=true;syncDisabled();feedback('正在保存模型…');
+    const write=request('/api/conversation-models/'+key,{version:config.version,...payload});
+    writes.set(target,write);
     try{
-      const value=await request('/api/conversation-models/'+key,{version:previous.version,...payload});
+      const value=await write;
       if(version!==generation)return;
       config=value;
     }catch(error){
       success=error instanceof Error?error.message:String(error);
+      if(version===generation){try{const latest=await request('/api/conversation-models/'+target);if(version===generation)config=latest;}catch{/* 保留原错误 */}}
     }finally{
+      writes.delete(target);
       if(version===generation){
-        saving=false;render();container.querySelector('[role=status]')!.textContent=success;
+        saving=false;render();feedback(success);
       }
     }
   }
@@ -97,5 +119,21 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
       if(version===generation&&!saving&&config?.followsManager&&value.version>config.version){config=value;render();}
     }).catch(()=>{});
   });
-  return (kind:string,id:string,busy=false)=>{const next=kind+'/'+id;locked=busy;if(next===key){syncDisabled();return;}key=next;const version=++generation;saving=false;config=null;container.textContent='';if(!id)return;container.textContent='正在加载对话模型…';void request('/api/conversation-models/'+next).then(value=>{if(version===generation){config=value;render();}}).catch(error=>{if(version===generation){container.textContent=error instanceof Error?error.message:String(error);key='';}});};
+  function showPending(){
+    const choice=pending.get(key);if(!choice||!config)return;
+    if(busy){feedback('已预选 '+String(choice.payload.model??'ApiX 默认模型')+'，当前工作结束后生效');return;}
+    pending.delete(key);
+    if(choice.version!==config.version){feedback('预选已过期，请重新选择模型');return;}
+    void save(choice.payload,'已保存，下一轮生效');
+  }
+  return (kind:string,id:string,running=false)=>{
+    const next=kind+'/'+id;busy=compact&&running;locked=!compact&&running;
+    if(next===key){syncDisabled();showPending();return;}
+    closeDirectory?.();key=next;const version=++generation;saving=false;config=null;container.textContent='';
+    if(!id)return;
+    container.textContent='正在加载对话模型…';
+    void (writes.get(next)??request('/api/conversation-models/'+next)).then(value=>{
+      if(version===generation){config=value;render();showPending();}
+    }).catch(error=>{if(version===generation){container.textContent=error instanceof Error?error.message:String(error);key='';}});
+  };
 }
