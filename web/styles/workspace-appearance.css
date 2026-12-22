@@ -93,6 +93,45 @@ html[data-appearance] body { background: var(--app-bg); color: var(--text-primar
 .wa-title .wa-i { width: 14px; height: 14px; }
 .wa-hint { margin: 0; color: var(--text-secondary, var(--text-2)); font-size: var(--fs-caption, 12px); line-height: 1.65; }
 
+/* ---------- 精选预设主题卡 ---------- */
+.wa-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.wa-preset-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, var(--r-5, 10px));
+  background: var(--surface, var(--panel));
+  color: var(--text-primary, var(--text));
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .12s, box-shadow .12s, transform .12s;
+}
+.wa-preset-card:hover { border-color: var(--border-control, var(--border-2)); transform: translateY(-1px); }
+.wa-preset-card.is-active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-subtle, var(--accent-soft)); }
+.wa-preset-card.is-active .wa-tc-check { display: grid; }
+.wa-preset-swatch {
+  flex: none;
+  display: flex;
+  width: 44px;
+  height: 36px;
+  overflow: hidden;
+  border: 1px solid var(--pc-border);
+  border-radius: calc(5px * var(--radius-scale, 1));
+  background: var(--pc-bg);
+}
+.wa-preset-side { width: 34%; border-right: 1px solid var(--pc-border); background: var(--pc-panel); }
+.wa-preset-stage { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: space-between; padding: 5px; background: var(--pc-bg); }
+.wa-preset-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--pc-accent); }
+.wa-preset-cta { width: 68%; height: 5px; align-self: flex-end; border-radius: 2px; background: var(--pc-accent); }
+.wa-preset-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding-right: 16px; }
+.wa-preset-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.wa-preset-head strong { font-size: var(--fs-caption, 12px); font-weight: 650; color: var(--text-primary, var(--text)); }
+.wa-preset-desc { font-size: var(--fs-micro, 12px); line-height: 1.45; color: var(--text-secondary, var(--text-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- 主题卡 ---------- */
 .wa-theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 .wa-theme-card {
@@ -349,6 +388,7 @@ html[data-appearance] body { background: var(--app-bg); color: var(--text-primar
   .wa-dialog-head { padding: 10px 12px; }
   .wa-dialog-body { padding: 12px; gap: 12px; }
   .wa-dialog-foot { padding: 9px 12px; flex-wrap: wrap; }
+  .wa-preset-grid { grid-template-columns: minmax(0, 1fr); }
   .wa-theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wa-field-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -359,7 +399,7 @@ html[data-appearance] body { background: var(--app-bg); color: var(--text-primar
   .wa-btn { padding: 0 9px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wa-theme-card, .wa-accent-dot { transition: none; }
+  .wa-preset-card, .wa-theme-card, .wa-accent-dot { transition: none; }
 }
 
 /* ---------- 密度：紧凑/标准/宽松只改留白、行高与控件高度，不改颜色 ---------- */
@@ -513,6 +553,23 @@ html[data-appearance][data-density="cozy"] .wv-diff-scroll { line-height: 1.9; }
 .workspace-appearance-dialog .wa-section { flex: none; }
 .workspace-appearance-dialog .wa-dialog-foot button { flex: none; }
 .workspace-appearance-dialog .wa-seg { flex-wrap: wrap; }
+/* ---------- 预设主题专属质感（纯令牌，零硬编码色值） ---------- */
+html[data-appearance][data-appearance-theme="monochrome"] {
+  --shadow-1: none;
+  --shadow-2: none;
+}
+html[data-appearance][data-appearance-theme="swiss"] :is(.wa-title, .wv-col-head, .ws-side-title) {
+  letter-spacing: .04em;
+}
+html[data-appearance][data-appearance-theme="monodeck"] :is(.assistant-transcript, .wv-board-body) {
+  background-image: radial-gradient(color-mix(in srgb, var(--border) 65%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+html[data-appearance][data-appearance-theme="monodeck"] :is(.page-intro h1, .wv-board-head h1, .wa-dialog-head h2) {
+  font-family: var(--font-mono, var(--mono));
+  letter-spacing: -.01em;
+}
+
 @media (max-width: 480px) {
   .workspace-appearance-dialog .wa-dialog-foot { flex-wrap: nowrap; }
   .workspace-appearance-dialog .wa-foot-note { font-size: 11px; }

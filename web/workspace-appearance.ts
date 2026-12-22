@@ -10,7 +10,10 @@ import {toast} from './ui.js';
    - 覆盖现有 --theme-* / 语义别名，同时提供原型同名变量。
    ========================================================= */
 
-export type AppearanceTheme = 'light' | 'graphite' | 'midnight' | 'matcha' | 'mocha' | 'sakura' | 'tokyo' | 'oled';
+export type AppearanceTheme =
+  | 'light' | 'graphite' | 'midnight' | 'matcha' | 'mocha' | 'sakura' | 'tokyo' | 'oled'
+  | 'monochrome' | 'swiss' | 'native' | 'monodeck' | 'obsidian';
+export type StylePresetId = 'monochrome' | 'swiss' | 'native' | 'monodeck' | 'obsidian';
 export type AppearanceDensity = 'compact' | 'normal' | 'cozy';
 export type AppearanceRadius = 'sharp' | 'small' | 'normal' | 'large';
 export type AppearanceUiFont = 'system' | 'sans' | 'serif';
@@ -60,6 +63,19 @@ interface ThemePalette {
   info: string;
 }
 
+export interface StylePreset {
+  readonly id: StylePresetId;
+  readonly name: string;
+  readonly summary: string;
+  readonly theme: AppearanceTheme;
+  readonly accentMode: 'theme';
+  readonly radius: AppearanceRadius;
+  readonly density: AppearanceDensity;
+  readonly uiFont: AppearanceUiFont;
+  readonly codeFont: AppearanceCodeFont;
+  readonly codePalette: AppearanceCodePalette;
+}
+
 export const APPEARANCE_STORAGE_KEY = 'apix.workspace.appearance.v1';
 const LEGACY_THEME_KEY = 'apix.theme';
 const HEX_RX = /^#[0-9a-fA-F]{6}$/;
@@ -74,8 +90,38 @@ export const THEMES: Record<AppearanceTheme, ThemePalette> = {
   sakura: {name: '樱花粉', dark: false, bg: '#fbf4f7', panel: '#fffdfe', panel2: '#f8ebf0', panel3: '#f2dfe7', border: '#efdbe3', border2: '#e4c8d4', text: '#2a1c23', text2: '#6b4f5b', text3: '#7f6470', accent: '#bd3a71', ok: '#3a8360', warn: '#8f6218', danger: '#c33a4e', info: '#3f6cae'},
   tokyo: {name: 'Tokyo Night', dark: true, bg: '#1a1b26', panel: '#1f2335', panel2: '#24283b', panel3: '#2f3549', border: '#2f3549', border2: '#3b4261', text: '#c8d1f2', text2: '#9aa5ce', text3: '#828cb3', accent: '#4f6ee0', ok: '#5fd39a', warn: '#e2b45f', danger: '#f7768e', info: '#6c9bf5'},
   oled: {name: 'OLED 纯黑', dark: true, bg: '#000000', panel: '#08080a', panel2: '#101014', panel3: '#18181d', border: '#1e1e24', border2: '#2e2e38', text: '#f2f4f8', text2: '#a8b0bd', text3: '#8b93a1', accent: '#2f6be0', ok: '#33d18a', warn: '#f0b055', danger: '#ff6b6b', info: '#4f9bff'},
+  monochrome: {name: '无界暗黑', dark: true, bg: '#000000', panel: '#08080a', panel2: '#111114', panel3: '#1a1a1f', border: '#1c1c21', border2: '#34343c', text: '#f5f5f7', text2: '#9a9aa6', text3: '#7a7a88', accent: '#f5f5f7', ok: '#4ade80', warn: '#eab308', danger: '#f87171', info: '#a1a1aa'},
+  swiss: {name: '瑞士工业', dark: false, bg: '#ecebe4', panel: '#f7f6f2', panel2: '#e6e5dd', panel3: '#dcdbd1', border: '#d2d0c5', border2: '#b6b4a7', text: '#141412', text2: '#4d4c46', text3: '#68665e', accent: '#c93b14', ok: '#15803d', warn: '#a14d00', danger: '#c81e1e', info: '#1f5d8f'},
+  native: {name: '温润原生', dark: false, bg: '#f5f4f0', panel: '#ffffff', panel2: '#f0efe9', panel3: '#e6e4dc', border: '#e2e0d8', border2: '#cbc8be', text: '#181a1f', text2: '#525763', text3: '#6a6f7c', accent: '#1c1f26', ok: '#168053', warn: '#9c5d05', danger: '#c53030', info: '#2563a6'},
+  monodeck: {name: '极客终端', dark: true, bg: '#07090b', panel: '#0c1014', panel2: '#12181f', panel3: '#19222b', border: '#1d2732', border2: '#2e3f4f', text: '#e4eef2', text2: '#8ea5b3', text3: '#728a99', accent: '#34d399', ok: '#34d399', warn: '#f59e0b', danger: '#fb7185', info: '#38bdf8'},
+  obsidian: {name: '深海曜石', dark: true, bg: '#0b0d12', panel: '#10141c', panel2: '#161b26', panel3: '#1e2534', border: '#202838', border2: '#313d54', text: '#eef2fa', text2: '#9aa6be', text3: '#7d8ba5', accent: '#2f6feb', ok: '#34d399', warn: '#f59e0b', danger: '#f87171', info: '#60a5fa'},
 };
-export const THEME_ORDER: readonly AppearanceTheme[] = ['light', 'graphite', 'midnight', 'matcha', 'mocha', 'sakura', 'tokyo', 'oled'];
+export const THEME_ORDER: readonly AppearanceTheme[] = [
+  'light', 'graphite', 'midnight', 'matcha', 'mocha', 'sakura', 'tokyo', 'oled',
+  'monochrome', 'swiss', 'native', 'monodeck', 'obsidian',
+];
+export const STYLE_PRESETS: readonly StylePreset[] = [
+  {id: 'monochrome', name: '无界暗黑', summary: '纯黑白灰无界秩序，克制发丝描边', theme: 'monochrome', accentMode: 'theme', radius: 'normal', density: 'normal', uiFont: 'system', codeFont: 'cascadia', codePalette: 'auto'},
+  {id: 'swiss', name: '瑞士工业', summary: '暖石灰精密仪器，小圆角与信号橙', theme: 'swiss', accentMode: 'theme', radius: 'small', density: 'normal', uiFont: 'sans', codeFont: 'system', codePalette: 'github'},
+  {id: 'native', name: '温润原生', summary: '浅暖纸面与舒展圆角，原生桌面质感', theme: 'native', accentMode: 'theme', radius: 'large', density: 'cozy', uiFont: 'system', codeFont: 'system', codePalette: 'auto'},
+  {id: 'monodeck', name: '极客终端', summary: '紧凑密度、等宽标尺与荧光绿遥测', theme: 'monodeck', accentMode: 'theme', radius: 'small', density: 'compact', uiFont: 'system', codeFont: 'cascadia', codePalette: 'contrast'},
+  {id: 'obsidian', name: '深海曜石', summary: '深灰蓝工程驾驶舱与清晰钴蓝主色', theme: 'obsidian', accentMode: 'theme', radius: 'normal', density: 'normal', uiFont: 'system', codeFont: 'cascadia', codePalette: 'one'},
+];
+const PRESET_MAP = new Map<string, StylePreset>(STYLE_PRESETS.map(preset => [preset.id, preset]));
+
+export function matchStylePreset(source: AppearanceState): StylePresetId | null {
+  if (source.followSystem) return null;
+  const matched = STYLE_PRESETS.find(preset =>
+    source.theme === preset.theme
+    && source.accentMode === preset.accentMode
+    && source.radius === preset.radius
+    && source.density === preset.density
+    && source.uiFont === preset.uiFont
+    && source.codeFont === preset.codeFont
+    && source.codePalette === preset.codePalette,
+  );
+  return matched ? matched.id : null;
+}
 
 const UI_FONTS = {
   system: {name: '系统默认', stack: '-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif'},
@@ -267,13 +313,13 @@ function activeAccent(theme: ThemePalette, source: AppearanceState = state): str
   return source.accentMode === 'custom' ? source.accent : theme.accent;
 }
 
-interface ComputedAppearance {
+export interface ComputedAppearance {
   theme: ThemePalette;
   themeId: AppearanceTheme;
   vars: Record<string, string>;
 }
 
-function computeAppearance(source: AppearanceState): ComputedAppearance {
+export function computeAppearance(source: AppearanceState): ComputedAppearance {
   const themeId = activeThemeId(source);
   const theme = THEMES[themeId];
   const accent = activeAccent(theme, source);
@@ -283,7 +329,9 @@ function computeAppearance(source: AppearanceState): ComputedAppearance {
   const accentOn = inkOn(accent);
   const mutedInk = fitContrast(theme.text3, theme.text, [theme.bg, theme.panel, theme.panel2, theme.panel3, accentSoft], 4.6);
   const accentInk = fitContrast(accent, theme.text, [theme.bg, theme.panel, theme.panel2, theme.panel3, accentSoft], 4.6);
-  const accentHover = mixHex(accent, accentOn === '#ffffff' ? '#000000' : '#ffffff', 0.82);
+  // 纯白等高亮度主色（如无界暗黑）在悬停时向深色微调，避免悬停态与底色无法区分。
+  const hoverAnchor = luminance(accent) > 0.7 ? '#000000' : accentOn === '#ffffff' ? '#000000' : '#ffffff';
+  const accentHover = mixHex(accent, hoverAnchor, 0.84);
   const okSoft = soft(theme.ok);
   const warnSoft = soft(theme.warn);
   const dangerSoft = soft(theme.danger);
@@ -649,6 +697,19 @@ function themeHint(themeId: AppearanceTheme): string {
   return `正在跟随系统：当前系统为${prefersDark() ? '深色' : '浅色'}，使用「${theme.name}」。选择同类主题会更新当前偏好，选择另一类会退出跟随。`;
 }
 
+function presetCardHtml(preset: StylePreset, active: boolean): string {
+  const theme = THEMES[preset.theme];
+  const tags = `${theme.dark ? '深色' : '浅色'} · ${DENSITIES[preset.density]} · ${RADIUS_MODES[preset.radius].name}圆角`;
+  return html`<button type="button" class="wa-preset-card${active ? ' is-active' : ''}" id="preset-card-${preset.id}" data-wa-action="apply-preset" data-preset="${preset.id}" aria-pressed="${active}" title="${preset.name}：${preset.summary}" style="--pc-bg:${theme.bg};--pc-panel:${theme.panel};--pc-text2:${theme.text2};--pc-accent:${theme.accent};--pc-border:${theme.border2}">
+    <span class="wa-preset-swatch" aria-hidden="true"><span class="wa-preset-side"></span><span class="wa-preset-stage"><i class="wa-preset-dot"></i><i class="wa-preset-cta"></i></span></span>
+    <span class="wa-preset-copy">
+      <span class="wa-preset-head"><strong>${preset.name}</strong><i class="wa-tc-tag">${tags}</i></span>
+      <span class="wa-preset-desc">${preset.summary}</span>
+    </span>
+    <span class="wa-tc-check">` + icon('check') + `</span>
+  </button>`;
+}
+
 function themeCardHtml(key: AppearanceTheme, active: boolean): string {
   const theme = THEMES[key];
   return html`<button type="button" class="wa-theme-card${active ? ' is-active' : ''}" id="theme-card-${key}" data-wa-action="pick-theme" data-theme="${key}" aria-pressed="${active}" title="${theme.name}" style="--pc-bg:${theme.bg};--pc-panel:${theme.panel};--pc-text2:${theme.text2};--pc-accent:${theme.accent};--pc-border:${theme.border2}">
@@ -670,6 +731,7 @@ function themeOptionsHtml(list: readonly AppearanceTheme[], current: AppearanceT
 
 function buildAppearancePanelHtml(): string {
   const current = activeThemeId();
+  const activePreset = matchStylePreset(state);
   const accent = activeAccent(THEMES[current]);
   const colorValue = HEX_RX.test(accent) ? accent : APPEARANCE_DEFAULTS.accent;
   const lightThemes = THEME_ORDER.filter(key => !THEMES[key].dark);
@@ -678,6 +740,7 @@ function buildAppearancePanelHtml(): string {
     const active = state.accentMode === 'custom' && state.accent === item.hex;
     return html`<button type="button" class="wa-accent-dot${active ? ' is-active' : ''}" id="accent-${item.hex.slice(1)}" style="--dot:${item.hex}" data-wa-action="pick-accent" data-accent="${item.hex}" aria-label="强调色 ${item.name}" aria-pressed="${active}" title="${item.name}"></button>`;
   }).join('');
+  const presetCards = STYLE_PRESETS.map(preset => presetCardHtml(preset, preset.id === activePreset)).join('');
   const themeCards = THEME_ORDER.map(key => themeCardHtml(key, key === current)).join('');
   const followLabel = state.followSystem
     ? `<label class="wa-switch is-on"><input type="checkbox" id="follow-system" checked>跟随系统深浅色</label>`
@@ -689,7 +752,12 @@ function buildAppearancePanelHtml(): string {
   const radiusSeg = Object.entries(RADIUS_MODES).map(([id, item]) => html`<button type="button" id="radius-${id}" class="${state.radius === id ? 'is-active' : ''}" data-wa-action="pick-radius" data-value="${id}" aria-pressed="${state.radius === id}">${item.name}</button>`).join('');
   return [
     '<div class="wa-section">',
-    `<h3 class="wa-title">${icon('palette')}主题</h3>`,
+    `<h3 class="wa-title">${icon('spark')}精选预设主题</h3>`,
+    '<div class="wa-preset-grid" role="group" aria-label="预设主题一键切换">', presetCards, '</div>',
+    '<p class="wa-hint">一键同步配色、强调色、密度、圆角与代码高亮；下方各项仍可单独微调。</p>',
+    '</div>',
+    '<div class="wa-section">',
+    `<h3 class="wa-title">${icon('palette')}主题色板</h3>`,
     '<div class="wa-theme-grid" role="group" aria-label="主题选择">', themeCards, '</div>',
     '<div class="wa-accent-row">', followLabel,
     '<label class="wa-pill-select" title="系统为浅色时使用的主题"><span>浅色</span><select id="system-light" aria-label="系统浅色主题">', themeOptionsHtml(lightThemes, state.systemLight), '</select></label>',
@@ -785,6 +853,14 @@ function setSelectValue(id: string, value: string): void {
 function syncDialog(): void {
   if (!dialog) return;
   const current = activeThemeId();
+  const activePreset = matchStylePreset(state);
+  for (const preset of STYLE_PRESETS) {
+    const card = dialog.querySelector<HTMLButtonElement>(`#preset-card-${preset.id}`);
+    if (!card) continue;
+    const active = preset.id === activePreset;
+    card.classList.toggle('is-active', active);
+    card.setAttribute('aria-pressed', String(active));
+  }
   for (const key of THEME_ORDER) {
     const card = dialog.querySelector<HTMLButtonElement>(`#theme-card-${key}`);
     if (!card) continue;
@@ -846,6 +922,21 @@ function syncDialog(): void {
 }
 
 /* ---------- 外观操作 ---------- */
+function applyStylePreset(id: StylePresetId): void {
+  const preset = PRESET_MAP.get(id);
+  if (!preset) return;
+  setAppearance({
+    followSystem: false,
+    theme: preset.theme,
+    accentMode: preset.accentMode,
+    radius: preset.radius,
+    density: preset.density,
+    uiFont: preset.uiFont,
+    codeFont: preset.codeFont,
+    codePalette: preset.codePalette,
+  }, `已应用预设主题「${preset.name}」`);
+}
+
 function chooseTheme(key: AppearanceTheme): void {
   if (!THEMES[key]) return;
   if (!state.followSystem) {
@@ -1001,6 +1092,11 @@ function onDialogClick(event: MouseEvent): void {
   if (!actionEl || !dialog) return;
   if (['SELECT', 'OPTION', 'INPUT', 'TEXTAREA'].includes(actionEl.tagName)) return;
   switch (actionEl.dataset.waAction) {
+    case 'apply-preset': {
+      const id = actionEl.dataset.preset;
+      if (id && PRESET_MAP.has(id)) applyStylePreset(id as StylePresetId);
+      break;
+    }
     case 'pick-theme': {
       const key = themeIn(actionEl.dataset.theme);
       if (key) chooseTheme(key);
