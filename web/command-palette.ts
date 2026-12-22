@@ -79,6 +79,7 @@ export function buildPaletteActions(): PaletteItem[] {
     {id: 'view:A', title: '开发工作台', subtitle: '切换到工作台视图', keywords: 'view workspace workbench 工作台 对话 视图', badge: '视图', shortcut: 'Alt+1', action: {kind: 'view', view: 'A'}},
     {id: 'view:B', title: '任务看板', subtitle: '按列查看与审批项目任务', keywords: 'view board kanban task 看板 任务 视图', badge: '视图', shortcut: 'Alt+2', action: {kind: 'view', view: 'B'}},
     {id: 'view:C', title: '代码审查', subtitle: '查看差异、暂存与提交', keywords: 'view review diff git 审查 差异 视图', badge: '视图', shortcut: 'Alt+3', action: {kind: 'view', view: 'C'}},
+    {id: 'action:arena', title: 'Arena 方案比较', subtitle: '多 Agent 隔离工作树并行比较与综合', keywords: 'arena compare parallel multi agent 并行 方案 比较 综合', badge: '操作', action: {kind: 'click', selector: '#sidebar-arena-open'}},
     {id: 'action:new-chat', title: '新建对话', subtitle: '在当前项目开始新主对话', keywords: 'new chat thread 新建 对话 会话', badge: '操作', action: {kind: 'click', selector: '#sidebar-quick-new'}},
     {id: 'action:add-project', title: '添加项目', subtitle: '绑定本地目录作为项目空间', keywords: 'add project folder 添加 项目 目录', badge: '操作', action: {kind: 'click', selector: '#sidebar-add-project'}},
     {id: 'action:task-center', title: '打开任务中心', subtitle: '跨项目待审批、待交互与消息', keywords: 'center inbox approval 任务中心 待处理 审批', badge: '操作', action: {kind: 'click', selector: '#agent-center-open'}},

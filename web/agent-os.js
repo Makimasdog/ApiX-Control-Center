@@ -159,7 +159,7 @@ function go(page) {
   // 设置页有自己的分区导航，收起侧栏的对话历史，聚焦当前分区。
   const sidebarHistory = $("#sidebar-history");
   if (sidebarHistory) sidebarHistory.hidden = page === "settings";
-  const pageTitle = { assistant: "对话", settings: "应用与协作设置", overview: "管理总览", coordinator: "协作进度", workspace: "外部直聊", director: "Director", missions: "运行记录", employee: "运行时连接", memory: "项目记忆", knowledge:"知识库与工具安全", projects: "项目管理", resources: "Skills 与 MCP" }[page] ?? "工作区";
+  const pageTitle = { assistant: "对话", settings: "应用与协作设置", overview: "管理总览", coordinator: "协作进度", "flow-builder": "工作流编排", workspace: "外部直聊", director: "Director", missions: "运行记录", employee: "运行时连接", memory: "项目记忆", knowledge:"知识库与工具安全", projects: "项目管理", resources: "Skills 与 MCP" }[page] ?? "工作区";
   $("#breadcrumb-page").textContent = pageTitle;
   document.title = `${pageTitle} · ApiX`;
   const popover = $("#sidebar-more-popover");
@@ -887,12 +887,16 @@ document.addEventListener("apix:open-external-conversation", async (event) => {
 });
 document.addEventListener("apix:select-project", (event) => void selectProject(event.detail));
 document.addEventListener("apix:bind-agent-project", (event) => {
-  const { projectId, agentId } = event.detail ?? {};
+  const { projectId, agentId, prompt } = event.detail ?? {};
   if (!projectId) return;
   void (async () => {
     if (!await selectProject(projectId)) return;
     if (!agentId || agentId === "assistant") {
       go("assistant");
+      if (typeof prompt === "string" && prompt) {
+        const input = $("#assistant-input");
+        if (input) { input.value = prompt; input.dispatchEvent(new Event("input", { bubbles: true })); }
+      }
       return;
     }
     if ($("#chat-form").getAttribute("aria-busy") === "true") {
@@ -902,6 +906,10 @@ document.addEventListener("apix:bind-agent-project", (event) => {
     go("workspace");
     $("#new-conversation").click();
     $("#session-agent").value = agentId;
+    if (typeof prompt === "string" && prompt) {
+      const input = $("#chat-input") || $("#task-prompt");
+      if (input) { input.value = prompt; input.dispatchEvent(new Event("input", { bubbles: true })); }
+    }
     renderConversations();
   })();
 });

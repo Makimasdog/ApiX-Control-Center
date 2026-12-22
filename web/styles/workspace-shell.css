@@ -389,6 +389,7 @@ body:not([data-workspace-view="A"]) .main-shell > .page { display: none !importa
 }
 #page-assistant.show-files .assistant-workspace,
 #page-assistant.show-git .assistant-workspace,
+#page-assistant.show-checkpoints .assistant-workspace,
 #page-assistant.show-inspector .assistant-workspace {
   grid-template-columns: minmax(0, 1fr) 6px min(var(--ws-right-w), 46vw);
 }
@@ -773,7 +774,8 @@ body:not([data-workspace-view="A"]) .main-shell > .page { display: none !importa
   min-height: 0;
 }
 #page-assistant.show-files .ws-right-body > #assistant-files-pane:not([hidden]),
-#page-assistant.show-git .ws-right-body > #assistant-git-pane:not([hidden]) {
+#page-assistant.show-git .ws-right-body > #assistant-git-pane:not([hidden]),
+#page-assistant.show-checkpoints .ws-right-body > #assistant-checkpoints-pane:not([hidden]) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -889,12 +891,12 @@ body[data-navigation-open] .app-shell > .workspace-toolbar { z-index: 0; }
   #page-assistant .ws-right { flex: none; max-height: none; border-top: 1px solid var(--ws-border); }
   #page-assistant .ws-right-body { max-height: none; }
   #page-assistant[data-ws-right-active=""] .ws-right-body { display: none; }
-  #page-assistant:is(.show-files,.show-git,.show-inspector) #ws-right { position: absolute; inset: 40px 0 0 auto; width: min(100%,440px); z-index: 5; box-shadow: var(--shadow-3); }
+  #page-assistant:is(.show-files,.show-git,.show-checkpoints,.show-inspector) #ws-right { position: absolute; inset: 40px 0 0 auto; width: min(100%,440px); z-index: 5; box-shadow: var(--shadow-3); }
   #page-assistant .ws-right-tabs { min-height: 40px; }
   #page-assistant .ws-terminal-dock { display: flex; }
 }
 @media (max-width: 767px) {
-  #page-assistant:is(.show-files,.show-git,.show-inspector) #ws-right { inset: 92px 0 0; width: 100%; }
+  #page-assistant:is(.show-files,.show-git,.show-checkpoints,.show-inspector) #ws-right { inset: 92px 0 0; width: 100%; }
   #page-assistant .assistant-main > #ws-terminal-dock { display: flex; }
   #page-assistant .assistant-header { height: 92px; min-height: 92px; flex-wrap: wrap; }
   #page-assistant .assistant-header-context { flex: 1 1 100%; }

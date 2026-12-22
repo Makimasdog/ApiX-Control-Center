@@ -63,8 +63,8 @@ export function createTaskScheduler({ db, row, rows, now, launch, recordTask = (
         scheduleDependents(candidate.id);
         return;
       }
-      // 判断是否需要人工验收：collaboration / coordinator 模式的计划或有会议条目的任务
-      const requiresAcceptance = ['collaboration','coordinator'].includes(row("SELECT mode FROM plans WHERE id=?", candidate.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", candidate.id);
+      // 判断是否需要人工验收：collaboration / coordinator / flow-builder 模式的计划或有会议条目的任务
+      const requiresAcceptance = ['collaboration','coordinator','flow-builder'].includes(row("SELECT mode FROM plans WHERE id=?", candidate.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", candidate.id);
       // 查询最新的启动审批记录
       const approval = row("SELECT status FROM approvals WHERE task_id=? AND action IN ('start-agent-in-project','start-agent-session-turn') ORDER BY created_at DESC,rowid DESC LIMIT 1", candidate.id);
       // 审批未通过则不推进

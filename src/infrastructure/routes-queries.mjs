@@ -1,4 +1,4 @@
-import { projectActivity, projectMemoryState, assistantContext, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges } from '../../control-plane.mjs';
+import { projectActivity, projectMemoryState, assistantContext, assistantContextCandidates, listProjectContextRules, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges, listAssistantCheckpoints, diffAssistantCheckpoints } from '../../control-plane.mjs';
 import { browseFolders } from '../projects/project-folders.mjs';
 import { readAppVersionInfo, checkForAppUpdates } from './app-updates.mjs';
 import { BUILTIN_PROVIDERS } from '../../dist/src/models/model-providers.js';
@@ -41,6 +41,9 @@ export const projectQueryRoutes = [
   get(/^\/api\/assistant\/sessions\/([^/]+)\/project-diagnosis$/,({m})=>assistantProjectDiagnosis(m[1])),
   // 会话级撤销预览（本会话文件工具的改动能否还原）
   get(/^\/api\/assistant\/sessions\/([^/]+)\/changes$/,({m})=>assistantChanges(m[1])),
+  // 主对话逐轮检查点时间线与任意两点差异
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/checkpoints\/diff$/,({m,query})=>diffAssistantCheckpoints(m[1],{from:query.get('from')??'',to:query.get('to')??'workspace',file:query.get('file')??undefined,projectId:query.get('projectId')??undefined})),
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/checkpoints$/,({m,query})=>listAssistantCheckpoints(m[1],query.get('projectId')??undefined)),
   // 助手会话列表与会话详情
   get(/^\/api\/assistant\/sessions$/,({query})=>assistantSessions(query.get('projectId')??'',query.get('view')==='attention',query.get('botId')??undefined)),
   get(/^\/api\/assistant\/worker-notifications$/,()=>desktopWorkerRequests()),
@@ -56,7 +59,10 @@ export const projectQueryRoutes = [
   get(/^\/api\/permissions$/,({query})=>permissionPolicy(query.get('projectId'),query.get('subject')??'apix')),
   // 项目记忆状态与助手上下文
   get(/^\/api\/projects\/([^/]+)\/memory-state$/,({m})=>projectMemoryState(m[1])),
+  get(/^\/api\/projects\/([^/]+)\/context-rules$/,({m})=>listProjectContextRules(m[1])),
   get(/^\/api\/assistant\/sessions\/([^/]+)\/context$/,({m})=>assistantContext(m[1])),
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/context\/control$/,({m})=>assistantContext(m[1])),
+  get(/^\/api\/assistant\/sessions\/([^/]+)\/context\/candidates$/,({m,query})=>assistantContextCandidates(m[1],query.get('kind')??'file',query.get('q')??'')),
   // 协调会话相关查询
   get(/^\/api\/coordination\/memory$/,({query})=>searchCoordinationMemory(query.get('projectId'),query.get('q')??'')),
   get(/^\/api\/coordination\/sessions$/,({query})=>listCoordinationSessions(query.get('projectId'),query.get('summary')==='1')),

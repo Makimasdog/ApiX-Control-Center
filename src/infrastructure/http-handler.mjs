@@ -56,7 +56,18 @@ export function createHttpHandler({ root, port, ownerAccess, apiRoutes, agent, p
         send(500,{error:'服务端内部错误，请查看本机日志',code:'INTERNAL_ERROR',retryable:false});
       }else{
         const failure=pathname.startsWith('/api/agent/tools/')&&!(error instanceof ToolError)?new ToolError('INVALID_ARGUMENTS','工具请求格式无效','correct_input'):error;
-        send(failure instanceof ToolError?failure.status:400,{error:failure.message,...failure instanceof ToolError?errorInfo(failure):{}});
+        if (failure instanceof ToolError) {
+          send(failure.status, { error: failure.message, ...errorInfo(failure) });
+        } else {
+          const status = Number.isInteger(failure?.statusCode) && failure.statusCode >= 400 && failure.statusCode < 500
+            ? failure.statusCode
+            : 400;
+          send(status, {
+            error: failure.message,
+            ...(typeof failure?.code === 'string' ? { code: failure.code } : {}),
+            ...(failure?.details !== undefined ? { details: failure.details } : {}),
+          });
+        }
       }
     }
   };

@@ -8,11 +8,11 @@
  * 安全边界：
  *   - 仅允许访问项目根目录（realpath）以内的文件与目录，拒绝目录穿越与越界符号链接
  */
-import {openSync, readSync, closeSync, readdirSync, realpathSync, statSync} from 'node:fs';
+import {readdirSync, realpathSync, statSync} from 'node:fs';
 import {basename, extname, isAbsolute, join, relative, sep} from 'node:path';
+import {readProjectFileForEditor} from './project-editor.mjs';
 
 const MAX_ENTRIES = 300;
-const MAX_PREVIEW_BYTES = 200 * 1024;
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 
 function isInsideRoot(rootReal, targetReal) {
@@ -99,28 +99,5 @@ export function listProjectFiles(rootDir, relativePath = '', {showHidden = false
 }
 
 export function readProjectFilePreview(rootDir, relativePath) {
-  const {targetReal, rel} = resolveProjectTarget(rootDir, relativePath);
-  if (!rel) throw new Error('请选择要预览的文件');
-  const stats = statSync(targetReal);
-  if (!stats.isFile()) throw new Error('只能预览普通文件');
-  const readBytes = Math.min(stats.size, MAX_PREVIEW_BYTES);
-  const buffer = Buffer.alloc(readBytes);
-  const fd = openSync(targetReal, 'r');
-  try {
-    if (readBytes > 0) readSync(fd, buffer, 0, readBytes, 0);
-  } finally {
-    closeSync(fd);
-  }
-  const binary = buffer.subarray(0, Math.min(buffer.length, 4096)).includes(0);
-  const content = binary ? '' : buffer.toString('utf8');
-  return {
-    path: rel,
-    name: basename(targetReal),
-    ext: extname(targetReal).toLowerCase(),
-    size: stats.size,
-    lines: binary ? 0 : content ? content.split(/\r?\n/).length : 0,
-    binary,
-    truncated: stats.size > MAX_PREVIEW_BYTES,
-    content,
-  };
+  return readProjectFileForEditor(rootDir, relativePath);
 }

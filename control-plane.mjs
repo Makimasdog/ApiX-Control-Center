@@ -43,6 +43,7 @@ import {createDelegations,DelegationError} from './dist/src/coordination/delegat
 import {apixMcpServers,acceptsMcp} from './dist/src/agents/mcp-delegation.js';
 import {createAgentHealth} from './src/coordination/agent-health.mjs';
 import {createDecisionGates,gateAnswerAllows} from './src/coordination/decision-gates.mjs';
+import {createFlowBuilder,applyFlowExecutorArgs} from './dist/src/coordination/flow-builder.js';
 import {createProjectMemory} from './dist/src/assistant/project-memory.js';
 import {createNpmValidation} from './dist/src/validation/npm-validation.js';
 import {createConversationModels} from './dist/src/models/conversation-models.js';
@@ -62,6 +63,10 @@ import { discoverRuntimeCatalog } from './src/agents/runtime-catalog.mjs';
 import { createProjectWorktrees } from './src/projects/project-worktrees.mjs';
 import { createProjectGit } from './src/projects/project-git.mjs';
 import { createProjectGitSync } from './src/projects/project-git-sync.mjs';
+import { createArenaService } from './src/coordination/arena.mjs';
+import { createProjectGitHub } from './src/projects/project-github.mjs';
+import { createSessionHandoffService } from './dist/src/agents/session-handoff.js';
+import { createSshWorkspaceService } from './dist/src/projects/ssh-workspace.js';
 import { createProjectService } from './src/projects/project-service.mjs';
 import { createTaskService } from './src/execution/task-service.mjs';
 import { createDirectorService } from './src/coordination/director-service.mjs';
@@ -110,6 +115,7 @@ import {createAssistantGateway} from './dist/src/assistant-core/gateway.js';
 import {createChannelRelay} from './dist/src/assistant-core/channels/channel-relay.js';
 import {createAssistantCommands} from './dist/src/assistant/assistant-commands.js';
 import {createAssistantCoding} from './dist/src/assistant/assistant-coding.js';
+import {createAssistantCheckpoints} from './dist/src/assistant/assistant-checkpoints.js';
 import {createAssistantInference,managerInferenceError,InferenceAccountingError} from './dist/src/assistant/assistant-inference.js';
 import {createTokenUsage} from './dist/src/assistant/token-usage.js';
 import {estimateTokens} from './dist/src/assistant/assistant-context.js';
@@ -466,7 +472,7 @@ function admission(task) {
   }
   return scheduling.admission(task) || parallelScope(task);
 }
-const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
+const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task)||(typeof flowBuilder!=='undefined'&&flowBuilder.hasPendingAutoRetry(task)),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
 
 function textFromMessage(message) {
   return (message?.content ?? []).filter((block) => block.type === "text").map((block) => block.text).join("\n");
@@ -512,7 +518,10 @@ async function gitRoot(projectPath) {
 async function workspaceFor(task, project,assertCurrent=()=>{}) {
   const repository = task.repository_id ? row("SELECT * FROM project_repositories WHERE id=? AND project_id=?", task.repository_id, task.project_id) : null;
   const sourcePath = repository?.path ?? project.path;
-  if (!task.plan_id) return sourcePath;
+  if (!task.plan_id) {
+    if (arenaService?.isArenaWorktree(task)) return task.workspace_path;
+    return sourcePath;
+  }
   if (task.workspace_path) {
     const workspace=await codeHandoffs.workspace(task);
     const baseline=(await projectBaseline(sourcePath,task.plan_id,dataDir,{create:false}));
@@ -595,6 +604,8 @@ async function launch(task) {
   const inputs = rows("SELECT s.id,s.task_id,s.content FROM shared_artifacts s JOIN task_dependencies d ON d.depends_on_id=s.task_id WHERE d.task_id=? ORDER BY s.created_at", task.id).map((item) => `前置交付物 ${item.id}（来源任务 ${item.task_id}，须自行验证）：\n${item.content}`);
   // 前置交付物是模型生成的不可信内容，排在必需资料之后，且允许被截断。
   context.push(...inputs);
+  const flowCtx = flowBuilder.executionContext(task);
+  if (flowCtx?.nodeInputsContext) context.push({ priority: 'required', text: flowCtx.nodeInputsContext });
   if (isAgentSessionTurn(task)) {
     const previous = rows(`SELECT prompt,result FROM tasks WHERE conversation_id=? AND employee_id=?
       AND rowid<(SELECT rowid FROM tasks WHERE id=?) AND status IN ('completed','accepted','needs_revision')
@@ -666,20 +677,22 @@ async function launch(task) {
   } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
   finally{preparingRuns.delete(runId);}
   const policySubject = taskPolicySubject(task);
-  const policy = isSubagent(policySubject) ? 'deny' : permissions.decision(task.project_id, policySubject);
+  const basePolicy = isSubagent(policySubject) ? 'deny' : permissions.decision(task.project_id, policySubject);
+  const policy = flowCtx ? flowCtx.effectivePermission : basePolicy;
   const fullAccess = policy === "allow";
   // ACP 代理没有文件沙箱：只读下不能启动，「只读」否则只是名义上的。
   // 逐次确认（ask）与全自动都放行，工具审批由交互层处理。
   if(backend==='acp'&&policy==='deny'){setRun(runId,'failed','configuration');throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能启动','inspect_result',{},409);}
-  const args = backend==='acp'?[]:runtimeAdapters.args(task.runtime, fullAccess, skipGitRepoCheck);
-  try { if(task.employee_id&&backend!=='acp')args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); }
+  let args = backend==='acp'?[]:runtimeAdapters.args(task.runtime, fullAccess, skipGitRepoCheck);
+  try { if(task.employee_id&&backend!=='acp')args.push(...executionArgs(task.runtime,scheduling.profile(task.employee_id),scheduling.taskSpec(task.id).difficulty,providerConfig.provider?()=>[]:runtimeAdapters.modelArgs));args.push(...providerConfig.args); if(flowCtx&&backend!=='acp')args=applyFlowExecutorArgs(task.runtime,args,flowCtx); }
   catch(error){setRun(runId,'failed','configuration');throw error;}
   if(isSubagent(task.employee_id) || task.employee_id?.startsWith('runtime:'))ensureMailbox(task.project_id,task.employee_id);
   const token = task.employee_id ? agentMailbox.issue(runId, task.project_id, task.employee_id) : '';
   const mailboxUrl=`http://127.0.0.1:${process.env.PORT ?? 4173}/api/agent`;
   // 委托桥的令牌只在 ACP 的 mcpServers env 里传给 MCP 子进程，不进 argv、日志或模型上下文。
   const mcpServers=delegationAvailable?apixMcpServers(acpProviders.get(task.employee_id),{url:mailboxUrl,token,employeeId:task.employee_id,taskId:task.id}):[];
-  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,readOnly:policy==='deny',mcpServers,model:providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''),configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
+  const effectiveModel = flowCtx?.effectiveModel || (providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''));
+  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,readOnly:policy==='deny',allowedTools:flowCtx?.allowedTools,mcpServers,model:effectiveModel,configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
   catch (error) { setRun(runId, "failed", "spawn"); event(runId, "apix", "spawn_error", { message: error.message }); throw error; }
   if(mcpServers.length)event(runId,'apix','delegation.injected',{serverNames:mcpServers.map(server=>server.name),depth:delegationDepth,employeeId:task.employee_id});
   running.set(runId, { handle, runtime: task.runtime, output: "", stderr: "", stopped: false, settled: false });
@@ -692,7 +705,7 @@ async function launch(task) {
   }
   db.prepare("UPDATE runs SET status='running',status_source='process',pid=? WHERE id=?").run(handle.pid, runId);
   try{botItems.attachRun(task.id,runId);}catch(error){event(runId,'apix','bot_item_link_failed',{message:error.message});}
-  event(runId, "apix", "run_started", { pid: handle.pid, runtime: task.runtime, cwd, gitRepoCheckSkipped: skipGitRepoCheck, executionArgs:args });
+  event(runId, "apix", "run_started", { pid: handle.pid, runtime: task.runtime, cwd, gitRepoCheckSkipped: skipGitRepoCheck, executionArgs:args, ...(flowCtx?{flowNodePolicy:{runId:flowCtx.runId,nodeId:flowCtx.nodeId,effectiveModel,effectivePermission:policy,allowedTools:flowCtx.allowedTools}}:{}) });
   if(providerConfig.provider)event(runId,'apix','provider.selected',{id:providerConfig.provider.id,version:providerConfig.provider.version,name:providerConfig.provider.name,baseUrl:providerConfig.provider.baseUrl,model:providerConfig.provider.model,apiType:providerConfig.provider.apiType,authHeader:providerConfig.provider.authHeader});
   appendMessageEvent(task.project_id, null, "agent.status", task.employee_id ?? "system", { taskId: task.id, runId, status: "running", runtime: task.runtime });
   agentHealth.started(runId,task.id);
@@ -789,6 +802,11 @@ function finishRuntime(runId,task,code,signal,evidence,outcome){
       return;
     }
     // 产物和消息已落库，此时才推进依赖任务，避免下游读到空交付。
+    if (status === 'completed') {
+      try { flowBuilder.onTaskCompleted(task.id, active.output); } catch (error) { event(runId, 'apix', 'flow_node_complete_error', { message: String(error?.message ?? error) }); }
+    } else if (status === 'failed') {
+      try { flowBuilder.onTaskFailed(task.id, active.stderr || active.output); } catch (error) { event(runId, 'apix', 'flow_node_retry_error', { message: String(error?.message ?? error) }); }
+    }
     scheduleDependents(task.id);pumpTasks();
     if(task.plan_id)void autonomy.tick(task.plan_id).catch(()=>console.error('自主交付未能即时处理运行结果，请检查目标状态。'));
 }
@@ -997,8 +1015,10 @@ export function deleteEmployee(id) {
 }
 
 const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+  projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers,
   safeProfile, projectAtDirectory } = createProjectService(store, ensureMailbox);
-export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent };
+export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+  projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers };
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
 const { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
   createTaskService(store, {
@@ -1356,6 +1376,7 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   scopedEmployee,
   employees: availableAgentConnections,
   assertDirectExecution(task) {
+    if (arenaService?.assertArenaExecution(task)) return true;
     if (!assertAgentSessionExecution(task) && !assertAcpDirectExecution(task)) return assertBotItemExecution(task);
     // 只有策略自动批准的会话带版本授权，人工审批仍走原有校验。
     if (row("SELECT 1 FROM apix_grants WHERE task_id=? AND source='policy'", task.id)) {
@@ -1438,6 +1459,15 @@ export function terminalDirectory(id) {
 export const projectWorktrees = createProjectWorktrees({project:id=>assistantProject(id),permissions,dataDir,projectAtDirectory,createProject});
 export const projectGit = createProjectGit({project:id=>assistantProject(id),permissions,dataDir});
 export const projectGitSync = createProjectGitSync({project:id=>assistantProject(id),permissions,dataDir});
+export const arenaService = createArenaService(store,{project:id=>assistantProject(id),permissions,scheduling,executionControl,runBackendAvailable,dataDir,launch,stopRun,pumpTasks,recordTask:(...args)=>coordinator.recordTask(...args),recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
+export const projectGitHub = createProjectGitHub({project:id=>assistantProject(id),permissions,dataDir});
+export const sshWorkspace = createSshWorkspaceService({project:id=>assistantProject(id),permissions});
+export const sessionHandoffs = createSessionHandoffService(store, {
+  permissions,
+  availableAgents: availableAgentConnections,
+  gitStatus: projectId => projectGit.getStatus(projectId),
+  createAgentSessionTurn,
+});
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
 async function reviewNativeWorkerQuestion(runId,request,signal){
   const taskForRun=()=>row("SELECT t.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
@@ -1567,6 +1597,7 @@ const conversationModels=createConversationModels(store,()=>coordinator.getSetti
 const assistantCommands=createAssistantCommands({...store,root:projectId=>assistantProject(projectId).path,env:()=>workerEnvironment(process.env,'assistant-tool',managerApiKeys()),protectedValues:()=>managerApiKeys().map(key=>process.env[key]).filter(Boolean),policy:projectId=>permissions.get(projectId)});
 const npmValidation=createNpmValidation({...store,directory:join(dataDir,'npm-validation'),root:projectId=>assistantProject(projectId).path,command:(s,args,signal,context)=>assistantCommands.execute(s,'npm_validation',args,signal,context)});
 const assistantCoding=createAssistantCoding(store,projectId=>assistantProject(projectId).path,join(dataDir,'assistant-undo'));
+const assistantCheckpoints=createAssistantCheckpoints({...store,storageDir:join(dataDir,'assistant-checkpoints'),rootFor:projectId=>assistantProject(projectId).path,policyFor:projectId=>permissions.get(projectId),isBusy:id=>assistant.isBusy(id),assertCodingClear:s=>assistantCoding.assertClear(s),onSessionCreated:id=>conversationModels.initialize('assistant',id)});
 export const agentSkills=createAgentSkills(store,dataDir,id=>assistantProject(id).path,id=>permissions.get(id).mode);
 export const knowledgeBase=createKnowledgeBase(store);
 export const toolGovernance=createToolGovernance(store,scopedActor);
@@ -1588,7 +1619,7 @@ function delegationUnavailable(projectId){
   if(access.role!=='coordinator'||access.deny.includes('delegate')||access.allow.length&&!access.allow.includes('delegate'))reasons.push('工具策略禁止团队委派');
   return reasons.length?reasons.join('、')+'。请在协作设置检查项目权限、授权可用员工和验收命令后重试，或切换到混合模式自行处理。':null;
 }
-const assistant=createAssistantLoop({...store,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
+const assistant=createAssistantLoop({...store,checkpoints:assistantCheckpoints,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
   defaultBot:()=>botRegistry.defaultBotId(),
   assertBot:id=>{const saved=botRegistry.get(id);if(saved.status!=='active')throw new Error('Bot 已归档，不能创建或切换对话');return saved.id;},
   botInfo:id=>{const saved=id?botRegistry.get(id):botRegistry.ensureDefault();return {id:saved.id,name:saved.name,purpose:saved.purpose,template:saved.template,status:saved.status};},
@@ -1814,6 +1845,13 @@ export const assistantStop=assistant.stop;
 export const assistantResume=assistant.resume;
 export const assistantEditMemory=assistant.editMemory;
 export const assistantContext=assistant.contextInfo;
+export const assistantContextCandidates=assistant.contextCandidates;
+export const assistantUpsertContextPin=assistant.upsertContextPin;
+export const assistantRemoveContextPin=assistant.removeContextPin;
+export const assistantSetContextExcluded=assistant.setContextExcluded;
+export const listProjectContextRules=assistant.listContextRules;
+export const saveProjectContextRule=assistant.saveContextRule;
+export const removeProjectContextRule=assistant.removeContextRule;
 export const assistantSetWorkMode=assistant.setWorkMode;
 export const assistantSwitchBot=assistant.setBot;
 // ── Bot 身份层 ──
@@ -1857,6 +1895,13 @@ export const assistantEvents=assistant.eventPage;
 function undoSession(id){const s=row('SELECT id,project_id,status,work_mode,child_session_id FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',String(id));if(!s)throw new Error('对话不存在或已归档/删除，请先恢复');return s;}
 export const assistantChanges=id=>assistantCoding.preview(undoSession(id));
 export const assistantUndoChanges=(id,input)=>{const s=undoSession(id);if(s.work_mode==='manager'||s.child_session_id)throw new Error('管理模式或委派期间不能自行撤销文件改动');if(assistant.isBusy(s.id)||['running','waiting_agents','waiting_user','planning'].includes(s.status))throw new Error('本轮仍在执行，停止后才能撤销');assistantCoding.assertClear(s);return assistantCoding.undo(s,input??{});};
+// 主对话逐轮检查点：纯文件系统快照，不改原 Git 索引历史
+export const listAssistantCheckpoints=(id,projectId)=>assistantCheckpoints.list(id,projectId);
+export const createAssistantCheckpoint=(id,input)=>assistantCheckpoints.createManual(id,input??{});
+export const diffAssistantCheckpoints=(id,query)=>assistantCheckpoints.diff(id,query??{});
+export const previewAssistantCheckpointRestore=(id,checkpointId,input)=>assistantCheckpoints.previewRestore(id,checkpointId,input??{});
+export const restoreAssistantCheckpoint=(id,checkpointId,input)=>assistantCheckpoints.restore(id,checkpointId,input??{});
+export const forkAssistantCheckpoint=(id,checkpointId,input)=>assistantCheckpoints.forkSession(id,checkpointId,input??{});
 export const assistantOutput=assistant.readOutput;
 export const assistantProjectDiagnosis=assistant.projectDiagnosis;
 export const assistantNpmProposal=assistant.npmProposal;
@@ -1935,6 +1980,57 @@ export const decisionGateDetails=id=>decisionGates.details(id);
 export const decisionGatePolicy=projectId=>decisionGates.policy(projectId);
 export const saveDecisionGatePolicy=(projectId,input)=>decisionGates.savePolicy(projectId,input);
 export const openDecisionGate=input=>decisionGates.open(input);
+// ── 可视化工作流编排（DAG 编辑、模板与真实计划运行）──
+const flowBuilder = createFlowBuilder(store, {
+  permissions,
+  availableEmployees: () => rows('SELECT id,name,runtime,role FROM employees WHERE enabled=1 AND deleted_at IS NULL').filter((e) => runBackendAvailable(e.runtime, e.id)),
+  employeeModel: (employeeId) => scheduling.profile(employeeId).model ?? '',
+  employeeBackend: (employeeId) => runtimeSettings(employeeId).backend ?? 'cli',
+  employeeProvider: (employeeId) => {
+    try {
+      const emp = row('SELECT runtime FROM employees WHERE id=?', employeeId);
+      if (!emp) return null;
+      const prepared = agentProviders.prepare(employeeId, emp.runtime, process.env, managerApiKeys());
+      if (!prepared.provider) return null;
+      return {
+        providerModel: String(prepared.provider.model ?? ''),
+        models: Array.isArray(prepared.provider.models) ? prepared.provider.models.map((m) => String(m.id ?? '')).filter(Boolean) : [],
+      };
+    } catch { return null; }
+  },
+  estimateNodeCost: (projectId, employeeId, node) => {
+    try {
+      const spec = scheduling.taskSpec(node.id);
+      const prof = scheduling.profile(employeeId);
+      const rate = prof.pricing?.model === (node.model || prof.model) ? prof.pricing : null;
+      if (spec?.estimateMinor != null && rate?.currency) return { amountMinor: spec.estimateMinor, currency: rate.currency };
+      return null;
+    } catch { return null; }
+  },
+  nodeSpentCost: (taskId, currency) => {
+    try {
+      const res = row("SELECT COALESCE(SUM(amount),0) AS total FROM scheduling_reservations WHERE run_id IN (SELECT id FROM runs WHERE task_id=?) AND currency=? AND state!='released'", taskId, currency);
+      return Number(res?.total ?? 0);
+    } catch { return 0; }
+  },
+  decisionGates,
+  resolveApproval,
+  scheduleDependents,
+  pumpTasks,
+});
+export const flowBuilderCapabilities = () => flowBuilder.capabilities();
+export const validateFlowBuilderDefinition = (definition) => flowBuilder.validate(definition);
+export const listFlowTemplates = (projectId) => flowBuilder.listTemplates(projectId);
+export const getFlowTemplate = (projectId, id, version) => flowBuilder.getTemplate(projectId, id, version);
+export const saveFlowTemplate = (projectId, input) => flowBuilder.saveTemplate(projectId, input);
+export const deleteFlowTemplate = (projectId, id) => flowBuilder.deleteTemplate(projectId, id);
+export const listFlowRuns = (projectId) => flowBuilder.listRuns(projectId);
+export const getFlowRun = (projectId, runId) => flowBuilder.getRun(projectId, runId);
+export const createFlowPlanRun = (projectId, input) => flowBuilder.createPlanRun(projectId, input);
+export const startFlowRun = (projectId, runId) => flowBuilder.dispatchReadyNodes(projectId, runId);
+export const decideFlowGate = (projectId, runId, nodeId, input) => flowBuilder.decideGate(projectId, runId, nodeId, input);
+export const acceptFlowNode = (projectId, runId, nodeId, input) => flowBuilder.acceptNode(projectId, runId, nodeId, input);
+export const retryFlowNode = (projectId, runId, nodeId, input) => flowBuilder.retryNode(projectId, runId, nodeId, input);
 export async function resumeAutonomySession(id,input){const session=coordinator.sessionDetails(id);if(input.revision!==session.revision || !session.plan_id)throw new Error('会话已变化');(await autonomy.resume(session.plan_id,input));return coordinator.sessionDetails(id);}
 export const stopCoordinationSession=coordinator.stopSession;
 export const changePermission = coordinator.changePolicy;

@@ -25,6 +25,8 @@
     <link rel="stylesheet" href="./components.css" />
     <link rel="stylesheet" href="./agent-workbench.css" />
     <link rel="stylesheet" href="./workflow-graph.css" />
+    <link rel="stylesheet" href="./flow-builder.css" />
+    <script type="module" src="./dist/web/flow-builder.js"></script>
     <script type="module" src="./dist/web/assistant.js"></script>
     <script type="module" src="./dist/web/chat-history.js"></script>
     <script type="module" src="./dist/web/knowledge.js"></script>
@@ -34,6 +36,13 @@
     <link rel="stylesheet" href="./workspace-shell.css" />
     <link rel="stylesheet" href="./navigation-focus.css" />
     <link rel="stylesheet" href="./task-feedback.css" />
+    <link rel="stylesheet" href="./project-editor.css" />
+    <link rel="stylesheet" href="./checkpoints.css" />
+    <link rel="stylesheet" href="./context-control.css" />
+    <link rel="stylesheet" href="./session-handoff.css" />
+    <link rel="stylesheet" href="./arena.css" />
+    <link rel="stylesheet" href="./ssh-workspace.css" />
+    <script type="module" src="./dist/web/arena.js"></script>
     <script type="module" src="./agent-os.js"></script>
   </head>
   <body data-workspace-view="A">
@@ -79,7 +88,7 @@
       <button class="icon-button navigation-toggle" id="navigation-toggle" aria-label="打开导航" aria-controls="main-navigation" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg></button>
       <div class="breadcrumb"><button type="button" class="sidebar-footer-pill is-project" id="sidebar-project-pill" title="进入项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="sidebar-project-pill-name">项目管理</span></button><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong id="breadcrumb-page">对话</strong></div>
       </div>
-      <div class="workspace-view-switch" role="tablist" aria-label="工作台视图"><button type="button" role="tab" data-workspace-view-target="A" aria-selected="true" title="开发工作台 (Alt+1)"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>工作台</span></button><button type="button" role="tab" data-workspace-view-target="B" aria-selected="false" title="任务看板 (Alt+2)"><svg class="icon" aria-hidden="true"><use href="#icon-board"/></svg><span>看板</span></button><button type="button" role="tab" data-workspace-view-target="C" aria-selected="false" title="代码审查 (Alt+3)"><svg class="icon" aria-hidden="true"><use href="#icon-diff"/></svg><span>审查</span></button></div><div class="topbar-actions"><span class="preview-chip"><span class="preview-dot"></span>本地预览</span><span class="topbar-divider"></span><button type="button" id="workspace-appearance-open" class="top-model-button ws-appearance-button" data-open-appearance title="外观设置：主题、强调色、字体字号、密度" aria-label="外观设置"><span class="top-model-icon"><svg class="icon"><use href="#icon-palette"/></svg></span><span id="workspace-appearance-label">外观</span></button><button id="top-model-button" class="top-model-button"><span class="top-model-icon"><svg class="icon"><use href="#icon-spark"/></svg></span><span id="top-model-name">选择模型</span><svg class="icon chevron-down"><use href="#icon-chevron"/></svg></button></div>
+      <div class="workspace-view-switch" role="tablist" aria-label="工作台视图"><button type="button" role="tab" data-workspace-view-target="A" aria-selected="true" title="开发工作台 (Alt+1)"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>工作台</span></button><button type="button" role="tab" data-workspace-view-target="B" aria-selected="false" title="任务看板 (Alt+2)"><svg class="icon" aria-hidden="true"><use href="#icon-board"/></svg><span>看板</span></button><button type="button" role="tab" data-workspace-view-target="C" aria-selected="false" title="代码审查 (Alt+3)"><svg class="icon" aria-hidden="true"><use href="#icon-diff"/></svg><span>审查</span></button></div><div class="topbar-actions"><span class="preview-chip"><span class="preview-dot"></span>本地预览</span><span class="topbar-divider"></span><button type="button" id="ws-ssh-open" class="top-model-button" title="SSH 远程项目工作区" aria-label="SSH 远程项目工作区"><span class="top-model-icon"><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg></span><span>SSH</span></button><button type="button" id="workspace-appearance-open" class="top-model-button ws-appearance-button" data-open-appearance title="外观设置：主题、强调色、字体字号、密度" aria-label="外观设置"><span class="top-model-icon"><svg class="icon"><use href="#icon-palette"/></svg></span><span id="workspace-appearance-label">外观</span></button><button id="top-model-button" class="top-model-button"><span class="top-model-icon"><svg class="icon"><use href="#icon-spark"/></svg></span><span id="top-model-name">选择模型</span><svg class="icon chevron-down"><use href="#icon-chevron"/></svg></button></div>
     </header>
       <div class="workspace-body">
     <nav class="workspace-rail" id="workspace-rail" aria-label="工作台导航">
@@ -128,6 +137,7 @@
           <button type="button" id="agent-center-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>任务中心</span></button>
           <button type="button" id="sidebar-overview-open" data-page-target="overview"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>管理总览</span></button>
           <button type="button" id="activity-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span>活动与用量</span></button>
+          <button type="button" id="sidebar-arena-open" data-arena-open title="Arena 并行多方案比较" aria-label="Arena 并行多方案比较"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Arena 方案比较</span></button>
         </div>
 
         <details class="sidebar-section sidebar-group sidebar-group-projects" id="sidebar-projects-section" open>
@@ -171,6 +181,7 @@
                 <nav class="popover-nav-group" aria-label="二级界面与设置">
                   <button type="button" class="nav-item popover-item" data-page-target="overview" aria-label="管理总览"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>管理总览</span></button>
                   <button type="button" class="nav-item popover-item" data-page-target="coordinator" aria-label="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span>协作进度</span></button>
+                  <button type="button" class="nav-item popover-item" data-page-target="flow-builder" aria-label="工作流编排"><svg class="icon" aria-hidden="true"><use href="#icon-git-branch"/></svg><span>工作流编排</span></button>
                   <button type="button" class="nav-item popover-item" data-page-target="missions" aria-label="运行记录"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><span>运行记录</span></button>
                   <button type="button" class="nav-item popover-item" data-page-target="projects" aria-label="项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>项目管理</span></button>
                   <button type="button" class="nav-item popover-item" data-page-target="memory" aria-label="项目记忆"><svg class="icon" aria-hidden="true"><use href="#icon-bookmark"/></svg><span>项目记忆</span></button>
@@ -207,6 +218,7 @@
         <main id="page-assistant" class="page"></main>
         <main id="page-settings" class="page settings-page"><div class="page-intro"><div class="page-intro-copy"><h1>应用与协作设置</h1><p>在供应商中心统一配置 ApiX、Codex 与 Claude Code 的模型通道，并管理当前项目的执行方式。开始工作请回到“主对话”。</p></div><button type="button" class="outline-button" data-open-appearance id="settings-appearance-open"><svg class="icon" aria-hidden="true"><use href="#icon-palette"/></svg>外观设置</button><label>当前项目<select id="settings-project" aria-label="设置所属项目"></select></label><label>界面主题<select id="settings-theme" aria-label="界面主题"><option value="system">跟随系统</option><option value="dark">深色</option><option value="light">浅色</option></select></label><p id="settings-notice" role="status" aria-live="polite"></p></div><div id="application-settings" class="application-settings"></div><section id="settings-app-updates" class="settings-updates-card" aria-label="版本与更新"></section></main>
         <main id="page-coordinator" class="page settings-page"></main>
+        <main id="page-flow-builder" class="page settings-page"></main>
         <main id="page-workspace" class="page workspace-page">
           <section class="conversation-area">
             <div class="conversation-header"><div><h1>外部直聊</h1><p>在当前项目中并行运行多个 外部 Agent，并回到各自的会话继续工作。</p></div><div class="card-actions"><button class="outline-button" data-page-target="missions">运行记录</button><button class="primary-button" id="new-conversation"><svg class="icon"><use href="#icon-plus"/></svg>新建会话</button></div></div>

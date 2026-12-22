@@ -1768,6 +1768,373 @@
       ],
       "migrations": []
     },
+    "arena_slots": {
+      "columns": [
+        {
+          "name": "arena_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "base_sha",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "branch_name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "cost_source",
+          "type": "text",
+          "notnull": true,
+          "default": "'unknown'",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "currency",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "diff_fingerprint",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "duration_ms",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "employee_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "ended_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "estimate_minor",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "files_added",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "files_deleted",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "files_modified",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "head_sha",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "input_tokens",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "lines_added",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "lines_deleted",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "ordinal",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "output_tokens",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "reported_cost_minor",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "reported_currency",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "role",
+          "type": "text",
+          "notnull": true,
+          "default": "'candidate'",
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": "'draft'",
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "test_duration_ms",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "test_exit_code",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "test_output",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "test_status",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "worktree_path",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "arenas": {
+      "columns": [
+        {
+          "name": "applied_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "applied_commit",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "authorized_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "authorized_snapshot_json",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "base_branch",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "base_sha",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "budget_currency",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "budget_total_limit_minor",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "prompt",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "selected_slot_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": "'draft'",
+          "pk": 0
+        },
+        {
+          "name": "test_command",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "artifacts": {
       "columns": [
         {
@@ -1917,6 +2284,121 @@
           "notnull": false,
           "default": null,
           "pk": 1
+        }
+      ],
+      "migrations": []
+    },
+    "assistant_context_exclusions": {
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "event_id",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 2
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "session_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 1
+        }
+      ],
+      "migrations": []
+    },
+    "assistant_context_pins": {
+      "columns": [
+        {
+          "name": "content_preview",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "kind",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "pinned",
+          "type": "integer",
+          "notnull": true,
+          "default": "1",
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "session_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "sha256",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
         }
       ],
       "migrations": []
@@ -2559,6 +3041,67 @@
         },
         {
           "name": "sha256",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "assistant_project_rules": {
+      "columns": [
+        {
+          "name": "content",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "enabled",
+          "type": "integer",
+          "notnull": true,
+          "default": "1",
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "required",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
           "type": "text",
           "notnull": true,
           "default": null,
@@ -4814,6 +5357,308 @@
       ],
       "migrations": []
     },
+    "flow_node_policies": {
+      "columns": [
+        {
+          "name": "acceptance",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "acceptance_note",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "acceptance_status",
+          "type": "text",
+          "notnull": true,
+          "default": "'none'",
+          "pk": 0
+        },
+        {
+          "name": "allowed_tools",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "cost_limit_minor",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "currency",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "human_gate",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "inputs_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "model",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "node_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "node_type",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "outputs_extracted_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": 0
+        },
+        {
+          "name": "outputs_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "permission_mode",
+          "type": "text",
+          "notnull": true,
+          "default": "'inherit'",
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_max_attempts",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "run_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "flow_runs": {
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "definition",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "goal",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "node_task_map",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "plan_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_counts",
+          "type": "text",
+          "notnull": true,
+          "default": "'{}'",
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "template_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "template_version",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "flow_templates": {
+      "columns": [
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "definition",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 2
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 3
+        }
+      ],
+      "migrations": []
+    },
     "integration_reviews": {
       "columns": [
         {
@@ -6436,6 +7281,144 @@
       ],
       "migrations": []
     },
+    "session_handoffs": {
+      "columns": [
+        {
+          "name": "authorization_mode",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "confirmed_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "packet_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "preview_digest",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "redacted_fields_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "redaction_count",
+          "type": "integer",
+          "notnull": true,
+          "default": "0",
+          "pk": 0
+        },
+        {
+          "name": "return_summary",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "returned_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "source_session_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target_agent_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target_agent_name",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target_conversation_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target_runtime",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "target_task_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "shared_artifacts": {
       "columns": [
         {
@@ -7068,6 +8051,18 @@
       "table": "apix_ledger",
       "sql": "CREATE INDEX apix_ledger_project_aggregate ON apix_ledger(project_id,aggregate_id,sequence)"
     },
+    "arena_slots_arena": {
+      "table": "arena_slots",
+      "sql": "CREATE INDEX arena_slots_arena ON arena_slots(arena_id,ordinal)"
+    },
+    "arena_slots_task": {
+      "table": "arena_slots",
+      "sql": "CREATE UNIQUE INDEX arena_slots_task ON arena_slots(task_id)WHERE task_id IS NOT NULL"
+    },
+    "arenas_project": {
+      "table": "arenas",
+      "sql": "CREATE INDEX arenas_project ON arenas(project_id,created_at)"
+    },
     "artifacts_created": {
       "table": "artifacts",
       "sql": "CREATE INDEX artifacts_created ON artifacts(created_at DESC)"
@@ -7079,6 +8074,10 @@
     "assistant_channel_request_id": {
       "table": "assistant_message_requests",
       "sql": "CREATE INDEX assistant_channel_request_id ON assistant_message_requests(request_id)"
+    },
+    "assistant_context_pins_session": {
+      "table": "assistant_context_pins",
+      "sql": "CREATE INDEX assistant_context_pins_session ON assistant_context_pins(session_id,project_id)"
     },
     "assistant_effect_pending": {
       "table": "assistant_effects",
@@ -7111,6 +8110,10 @@
     "assistant_output_event": {
       "table": "assistant_outputs",
       "sql": "CREATE UNIQUE INDEX assistant_output_event ON assistant_outputs(session_id,event_id)"
+    },
+    "assistant_project_rules_project": {
+      "table": "assistant_project_rules",
+      "sql": "CREATE INDEX assistant_project_rules_project ON assistant_project_rules(project_id)"
     },
     "assistant_skill_calendar_time": {
       "table": "assistant_skill_calendar",
@@ -7196,6 +8199,18 @@
       "table": "events",
       "sql": "CREATE INDEX events_run ON events(run_id,id)"
     },
+    "flow_node_policies_run": {
+      "table": "flow_node_policies",
+      "sql": "CREATE INDEX flow_node_policies_run ON flow_node_policies(run_id)"
+    },
+    "flow_runs_project": {
+      "table": "flow_runs",
+      "sql": "CREATE INDEX flow_runs_project ON flow_runs(project_id,created_at)"
+    },
+    "flow_templates_project": {
+      "table": "flow_templates",
+      "sql": "CREATE INDEX flow_templates_project ON flow_templates(project_id,updated_at)"
+    },
     "model_prompt_diagnostics_scope": {
       "table": "model_prompt_diagnostics",
       "sql": "CREATE INDEX model_prompt_diagnostics_scope ON model_prompt_diagnostics(project_id,session_id,route_id,purpose,layout)"
@@ -7215,6 +8230,14 @@
     "runtime_native_turn": {
       "table": "agent_runtime_turns",
       "sql": "CREATE UNIQUE INDEX runtime_native_turn ON agent_runtime_turns(run_id,native_turn_id)WHERE native_turn_id IS NOT NULL"
+    },
+    "session_handoffs_project": {
+      "table": "session_handoffs",
+      "sql": "CREATE INDEX session_handoffs_project ON session_handoffs(project_id,created_at)"
+    },
+    "session_handoffs_session": {
+      "table": "session_handoffs",
+      "sql": "CREATE INDEX session_handoffs_session ON session_handoffs(source_session_id,created_at)"
     },
     "shared_artifacts_plan": {
       "table": "shared_artifacts",

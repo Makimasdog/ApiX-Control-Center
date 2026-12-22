@@ -4,10 +4,15 @@ import {html} from './html.js';
 type Tab = {kind:'chat'|'file'|'terminal'|'diff'; id:string; title:string};
 const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
 
-export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
+export function mountWorkspaceTabs(
+  root:HTMLElement,
+  select:(tab:Tab)=>void,
+  options:{ canClose?: (tab:Tab)=>boolean } = {},
+) {
   const list = root.querySelector<HTMLElement>('#workspace-tabs')!;
   const back = root.querySelector<HTMLButtonElement>('#workspace-back')!;
   const tabs = new Map<string,Tab>();
+  const dirtyTabs = new Set<string>();
   let recent:string[] = [];
   let project = '';
   let active = '';
@@ -27,7 +32,7 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
     const focused = list.contains(document.activeElement);
     list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
       <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>
+        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>${dirtyTabs.has(id)?'<span class="workspace-tab-dirty" title="未保存">●</span>':''}
       </button>` + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     if(focused) current?.focus({preventScroll:true});
@@ -49,7 +54,9 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
   function close(id:string) {
     const tab = tabs.get(id);
     if(!tab?.id) return;
+    if(options.canClose && !options.canClose(tab)) return;
     if(tab.kind==='terminal') terminals.close(tab.id);
+    dirtyTabs.delete(id);
     remove(id);
     if(id===active) selectTab(tabs.get(recent.at(-1)??'') ?? {kind:'chat',id:'',title:'主对话'});
     else render();
@@ -89,6 +96,24 @@ export function mountWorkspaceTabs(root:HTMLElement, select:(tab:Tab)=>void) {
       if(tab && tab.title!==title) { tab.title=title; render(); }
     },
     file(path:string) { open({kind:'file',id:path,title:path}); },
+    setDirty(kind:Tab['kind'],id:string,dirty:boolean) {
+      const k = `${kind}:${id}`;
+      if (dirty) dirtyTabs.add(k);
+      else dirtyTabs.delete(k);
+      render();
+    },
+    renameFile(oldPath:string,newPath:string) {
+      const oldKey = `file:${oldPath}`;
+      const tab = tabs.get(oldKey);
+      if (!tab) return;
+      const newKey = `file:${newPath}`;
+      tabs.delete(oldKey);
+      tabs.set(newKey,{kind:'file',id:newPath,title:newPath});
+      if (dirtyTabs.delete(oldKey)) dirtyTabs.add(newKey);
+      recent = recent.map(item=>item===oldKey?newKey:item);
+      if (active===oldKey) active = newKey;
+      render();
+    },
     closeFile() { if(tabs.get(active)?.kind==='file') close(active); },
     diff(id:string,title:string) { open({kind:'diff',id,title}); },
     closeDiff() { if(tabs.get(active)?.kind==='diff') close(active); },

@@ -8,7 +8,7 @@
  */
 
 export type DraftScope = 'assistant' | 'external' | 'git-commit';
-export type RightPanelKind = 'none' | 'files' | 'git' | 'process';
+export type RightPanelKind = 'none' | 'files' | 'git' | 'process' | 'checkpoints';
 export type RestorableTabKind = 'chat' | 'file' | 'diff';
 
 export type RestorableTab = {
@@ -210,7 +210,7 @@ function normalizeTab(raw: unknown): RestorableTab | null {
 }
 
 function normalizeRightPanel(value: unknown): RightPanelKind {
-  return value === 'files' || value === 'git' || value === 'process' ? value : 'none';
+  return value === 'files' || value === 'git' || value === 'process' || value === 'checkpoints' ? value : 'none';
 }
 
 function normalizeProjectState(raw: unknown): WorkspaceProjectState {

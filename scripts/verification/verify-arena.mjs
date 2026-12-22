@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { git } from '../../src/projects/git.mjs';
+import { startDeliveryFixture } from '../../test/delivery-fixture.mjs';
+
+const moduleName = process.env.APIX_PLAYWRIGHT_MODULE ?? 'playwright';
+const { chromium } = await import(isAbsolute(moduleName) ? pathToFileURL(moduleName).href : moduleName);
+const output = resolve('.tmp/verification/arena');
+await mkdir(output, { recursive: true });
+
+const cliDir = await mkdtemp(join(tmpdir(), 'apix-arena-ui-cli-'));
+const codexFile = join(cliDir, 'codex.mjs');
+const piFile = join(cliDir, 'pi.mjs');
+await writeFile(codexFile, `
+import { writeFileSync } from 'node:fs';
+let p = '';
+process.stdin.on('data', c => { p += c.toString(); });
+process.stdin.on('end', () => {
+  writeFileSync('app.js', 'export const v = 42; // codex\\n');
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'ui-codex' }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }) + '\\n');
+  process.stdout.write('{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":12}}\\n');
+});
+`);
+await writeFile(piFile, `
+import { writeFileSync } from 'node:fs';
+let b = '';
+process.stdin.on('data', c => {
+  b += c.toString();
+  let i;
+  while ((i = b.indexOf('\\n')) !== -1) {
+    const l = b.slice(0, i); b = b.slice(i + 1);
+    const cmd = JSON.parse(l);
+    if (cmd.type !== 'prompt') continue;
+    writeFileSync('app.js', 'export const v = 0; // pi\\n');
+    process.stdout.write(JSON.stringify({ id: cmd.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } }) + '\\n');
+    process.stdout.write('{"type":"agent_start"}\\n');
+    process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] } }) + '\\n');
+    process.stdout.write('{"type":"agent_end"}\\n');
+  }
+});
+`);
+
+const fixture = await startDeliveryFixture({
+  name: 'Arena 浏览器验收',
+  startupMs: 45000,
+  requestMs: 30000,
+  runtimeEntries: { APIX_CODEX_ENTRY: codexFile, APIX_PI_ENTRY: piFile, APIX_FIXTURE_MODERN_PI: '1' },
+});
+const { project, projectId, origin } = fixture;
+let browser;
+
+try {
+  await writeFile(join(project, 'app.js'), 'export const v = -1;\n');
+  await writeFile(join(project, 'check.mjs'), `
+import { readFileSync } from 'node:fs';
+if (!readFileSync('app.js','utf8').includes('v = 42')) process.exit(1);
+console.log('ok');
+`);
+  for (const args of [
+    ['init', '-b', 'main'],
+    ['config', 'user.name', 'Arena UI'],
+    ['config', 'user.email', 'arena-ui@example.invalid'],
+    ['add', '.'],
+    ['commit', '-m', 'init'],
+  ]) await git(project, args);
+
+  browser = await chromium.launch({ headless: true, channel: process.env.APIX_BROWSER_CHANNEL })
+    .catch(() => chromium.launch({ headless: true, channel: 'msedge' }));
+  const page = await browser.newPage({ viewport: { width: 1366, height: 900 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); else if (m.text().startsWith('[diag]')) console.log(m.text()); });
+  await fixture.authorize(page);
+  await page.goto(origin);
+
+  // 切换到测试项目（若已选中当前项目则直接继续）
+  if (await page.locator('#main-navigation').evaluate((el) => el.inert)) {
+    await page.locator('#navigation-toggle').click();
+  }
+  await page.locator(`#sidebar-projects [data-select-project="${projectId}"]`).click();
+  await page.waitForFunction((id) => localStorage.getItem('apix.selectedProject') === id, projectId).catch(() => {});
+  await page.locator('#ws-side-project-name').filter({ hasText: 'Arena 浏览器验收' }).waitFor();
+
+  // 点击侧栏「任务与协作 -> Arena 方案比较」进入 Arena
+  await page.locator('#sidebar-arena-open').click();
+  await page.locator('#arena-root:not([hidden])').waitFor();
+  await page.locator('[data-arena-action="open-create"]').click();
+  // 显式只勾选 codex 与 pi（本验收注入的模拟 CLI），避免默认选中未模拟的运行时
+  const empCount = await page.locator('input[data-arena-emp]').count();
+  for (let i = 0; i < empCount; i++) {
+    const chk = page.locator('input[data-arena-emp]').nth(i);
+    const labelText = (await chk.locator('xpath=ancestor::div[contains(@class,"arena-agent-option")]').innerText()).toLowerCase();
+    const want = labelText.includes('codex') || /\bpi\b/.test(labelText);
+    if (want && !(await chk.isChecked())) await chk.check();
+    else if (!want && (await chk.isChecked())) await chk.uncheck();
+  }
+  await page.locator('#arena-draft-prompt').fill('将 app.js 的 v 改为 42');
+  await page.locator('#arena-draft-test').fill('node check.mjs');
+  await page.locator('[data-arena-action="create-draft"]').click();
+  await page.locator('#arena-auth-confirm').waitFor();
+
+  // 未勾选确认前，启动按钮必须禁用
+  assert.equal(await page.locator('[data-arena-action="authorize-start"]').isDisabled(), true);
+  await page.locator('#arena-auth-confirm').check();
+  await page.locator('[data-arena-action="authorize-start"]').click();
+
+  // 等待两个方案完成
+  await page.waitForFunction(() => {
+    const badges = [...document.querySelectorAll('.arena-table tbody .arena-badge-completed')];
+    return badges.length >= 2;
+  }, undefined, { timeout: 35000 });
+
+  // 运行统一测试并加载 Diff
+  await page.locator('[data-arena-action="run-tests"]').click();
+  await page.locator('.arena-table .arena-badge-passed').first().waitFor({ timeout: 15000 });
+  await page.locator('[data-arena-action="load-diffs"]').click();
+  await page.locator('.arena-diff-line-add').first().waitFor({ timeout: 10000 });
+
+  // 13 主题 + 390px 窄屏检查无溢出
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    assert.equal(overflow, false, `Arena 视图在 ${width}px 下出现横向溢出`);
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.screenshot({ path: join(output, 'arena-desktop.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: join(output, 'arena-mobile.png'), animations: 'disabled' });
+
+  // 检查全部 13 个主题均可切换且页面无报错
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.locator('#workspace-appearance-open').click();
+  const themes = await page.locator('.wa-theme-card').evaluateAll((cards) => cards.map((c) => c.dataset.theme));
+  assert.equal(themes.length, 13);
+  for (const theme of themes) {
+    await page.locator(`#theme-card-${theme}`).click();
+    assert.equal(await page.locator('html').getAttribute('data-appearance-theme'), theme);
+  }
+  await page.keyboard.press('Escape');
+
+  assert.deepEqual(errors, []);
+  console.log('verify-arena passed: 13 themes + 390px + parallel worktrees + unified test + diff');
+} finally {
+  if (browser) await browser.close();
+  await fixture.close();
+  await rm(cliDir, { recursive: true, force: true });
+}

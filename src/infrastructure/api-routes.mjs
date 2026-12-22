@@ -8,8 +8,11 @@ import { interactionRoutes } from './routes-interactions.mjs';
 import { conversationsRoutes } from './routes-conversations.mjs';
 import { runtimeRoutes } from './routes-runtime.mjs';
 import { projectsRoutes } from './routes-projects.mjs';
+import { arenaRoutes } from './routes-arena.mjs';
 import { mailboxRoutes } from './routes-mailbox.mjs';
 import { executionRoutes } from './routes-execution.mjs';
+import { flowBuilderRoutes } from './routes-flow-builder.mjs';
+import { handoffRoutes } from './routes-handoff.mjs';
 import { legacyRoutes } from './routes-legacy.mjs';
 
 export { requiredProject, messageLimit, configLimit, defaultLimit } from './route-definition.mjs';
@@ -28,7 +31,10 @@ export const apiRoutes = [
   ...conversationsRoutes,
   ...runtimeRoutes,
   ...projectsRoutes,
+  ...arenaRoutes,
   ...mailboxRoutes,
   ...executionRoutes,
+  ...flowBuilderRoutes,
+  ...handoffRoutes,
   ...legacyRoutes,
 ];

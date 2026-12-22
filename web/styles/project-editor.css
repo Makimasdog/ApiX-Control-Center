@@ -1,0 +1,323 @@
+/* =========================================================
+   项目 Monaco 编辑器、搜索替换、分栏与 Git 行标记样式
+   全部颜色与字体复用 ApiX 十三主题 CSS 变量，不写死色值。
+   ========================================================= */
+
+.editor-head {
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.editor-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.editor-dirty-dot {
+  color: var(--warn, #e0a44f);
+  font-size: 11px;
+  line-height: 1;
+  flex: none;
+}
+.editor-readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--border-control, var(--border));
+  color: var(--text-muted);
+  font-size: 10px;
+  flex: none;
+}
+.editor-actions {
+  flex-wrap: wrap;
+}
+.editor-action-btn {
+  padding: 0 8px;
+  border: 1px solid var(--border-control, var(--border));
+  border-radius: var(--r-xs, 4px);
+  color: var(--text-secondary);
+}
+.editor-action-btn:hover:not(:disabled),
+.editor-action-btn[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+.editor-action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.editor-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-caption, 12px);
+  background: var(--sidebar-bg);
+  color: var(--text-secondary);
+}
+.editor-banner.is-conflict {
+  background: color-mix(in srgb, var(--warn, #e0a44f) 14%, var(--surface));
+  color: var(--text-primary);
+}
+.editor-banner.is-readonly {
+  background: color-mix(in srgb, var(--info, #4f9cf0) 10%, var(--surface));
+}
+.editor-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.editor-selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  font-size: var(--fs-micro, 11px);
+}
+.editor-selection-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.editor-selection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.editor-sel-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-control, var(--border));
+  border-radius: var(--r-xs, 4px);
+  background: var(--control-bg, var(--surface));
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.editor-sel-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+.editor-sel-btn.is-danger {
+  border-color: var(--danger, #ef6b6b);
+  color: var(--danger, #ef6b6b);
+}
+
+.editor-panes {
+  flex: 1;
+  min-height: 220px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--surface);
+}
+.editor-panes.is-split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.editor-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.editor-pane.is-secondary {
+  border-left: 1px solid var(--border);
+}
+.editor-split-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.editor-split-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-monaco-host {
+  flex: 1;
+  min-height: 200px;
+  width: 100%;
+  overflow: hidden;
+}
+.editor-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--s-5, 20px);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--fs-caption, 12px);
+  text-align: center;
+}
+
+/* Git 行标记 gutter 装饰 */
+.apix-git-added {
+  border-left: 3px solid var(--ok, #42c08d);
+  margin-left: 3px;
+}
+.apix-git-modified {
+  border-left: 3px solid var(--info, #5b9bff);
+  margin-left: 3px;
+}
+.apix-git-deleted {
+  border-left: 3px solid var(--danger, #ef6b6b);
+  margin-left: 3px;
+  position: relative;
+}
+
+/* 文件树条目操作按钮与项目搜索替换面板 */
+.file-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.file-tree-row > .file-tree-item {
+  flex: 1;
+}
+.file-tree-row-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+}
+.file-tree-row:hover .file-tree-row-actions,
+.file-tree-row:focus-within .file-tree-row-actions {
+  display: flex;
+}
+.file-tree-mini-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs, 4px);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.file-tree-mini-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.project-search-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar-bg);
+}
+.project-search-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-control, var(--border));
+  border-radius: var(--r-sm, 6px);
+  background: var(--control-bg, var(--surface));
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.project-search-flags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.project-search-flags label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+.project-search-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.project-search-status {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.project-search-results {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.project-search-file {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 2px 4px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+.project-search-hit {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 2px 6px 2px 12px;
+  border: 0;
+  border-radius: var(--r-xs, 4px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.project-search-hit:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+/* 390px 窄屏适配：分栏上下堆叠、按钮允许换行、避免横向溢出 */
+@media (max-width: 720px) {
+  .editor-panes.is-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(180px, 1fr) minmax(180px, 1fr);
+  }
+  .editor-pane.is-secondary {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .file-tree-row-actions {
+    display: flex;
+  }
+}
+
+.workspace-tab-dirty {
+  color: var(--warn, #e0a44f);
+  margin-left: 3px;
+  font-size: 10px;
+}

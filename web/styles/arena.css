@@ -1,0 +1,441 @@
+/* arena.css - Arena 并行多方案比较视图
+ * 只消费 tokens.css 语义变量与尺度，不写裸十六进制色值，适配 13 套主题与 390px 窄屏。 */
+
+.arena-layer {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--app-bg, var(--surface));
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  padding: 16px 20px 32px;
+  gap: 14px;
+}
+
+.arena-layer[hidden] {
+  display: none;
+}
+
+.arena-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.arena-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.arena-title-group h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.arena-subtitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+}
+
+.arena-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.arena-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-raised, var(--surface));
+  color: var(--text-primary);
+  font-size: var(--fs-caption);
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.arena-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.arena-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.arena-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.arena-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.arena-btn-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: var(--danger-subtle);
+}
+
+.arena-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.arena-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 14px;
+  min-width: 0;
+}
+
+.arena-card-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.arena-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.arena-list-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised, var(--surface));
+  color: var(--text-primary);
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arena-list-item.is-active {
+  border-color: var(--accent);
+  background: var(--accent-subtle, var(--surface-raised));
+}
+
+.arena-list-prompt {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arena-list-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.arena-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--surface-raised, var(--surface));
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.arena-badge-running,
+.arena-badge-synthesizing,
+.arena-badge-queued {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: var(--warning-subtle);
+}
+
+.arena-badge-completed,
+.arena-badge-passed,
+.arena-badge-applied {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+  background: var(--success-subtle);
+}
+
+.arena-badge-failed,
+.arena-badge-error,
+.arena-badge-cancelled {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: var(--danger-subtle);
+}
+
+.arena-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.arena-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.arena-field label {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.arena-input,
+.arena-textarea,
+.arena-select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: var(--r-sm);
+  background: var(--app-bg, var(--surface));
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-caption);
+  padding: 7px 10px;
+}
+
+.arena-textarea {
+  min-height: 78px;
+  resize: vertical;
+}
+
+.arena-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.arena-agent-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.arena-agent-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised, var(--surface));
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.arena-agent-option input {
+  margin: 0;
+}
+
+.arena-banner {
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-raised, var(--surface));
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.arena-banner-warn {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+  background: var(--warning-subtle);
+  color: var(--warning);
+}
+
+.arena-banner-danger {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+.arena-banner-ok {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+  background: var(--success-subtle);
+  color: var(--success);
+}
+
+.arena-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.arena-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-caption);
+}
+
+.arena-table th,
+.arena-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.arena-table th {
+  color: var(--text-secondary);
+  font-weight: 600;
+  background: var(--surface-raised, var(--surface));
+}
+
+.arena-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.arena-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.arena-diff-box {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--app-bg, var(--surface));
+  overflow: hidden;
+  min-width: 0;
+}
+
+.arena-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised, var(--surface));
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.arena-diff-code {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 360px;
+  white-space: pre;
+}
+
+.arena-diff-line-add {
+  display: block;
+  background: var(--success-subtle);
+  color: var(--success);
+}
+
+.arena-diff-line-del {
+  display: block;
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+.arena-diff-line-hunk {
+  display: block;
+  color: var(--info, var(--accent));
+}
+
+.arena-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--fs-caption);
+  margin: 10px 0;
+  cursor: pointer;
+}
+
+.arena-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+.arena-cost-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised, var(--surface));
+  font-size: var(--fs-caption);
+}
+
+.arena-cost-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.arena-stat-add {
+  color: var(--success);
+}
+
+.arena-stat-del {
+  color: var(--danger);
+}
+
+.arena-muted {
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .arena-layout,
+  .arena-diff-grid,
+  .arena-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .arena-layer {
+    padding: 12px 10px 24px;
+  }
+}

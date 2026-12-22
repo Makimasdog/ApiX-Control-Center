@@ -27,10 +27,11 @@ const assets = new Map([
   ['xterm.css','node_modules/@xterm/xterm/css/xterm.css'],
   ['xterm.mjs','node_modules/@xterm/xterm/lib/xterm.mjs'],
   ['addon-fit.mjs','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'],
+  ['monaco-worker.js','web/monaco-worker.js'],
   ['index.html', 'web/index.html'],
   ['agent-os.js', 'web/agent-os.js'],
   ['owner-login.js','web/owner-login.js'],
-  ...['tokens', 'styles', 'phase4', 'director', 'coordinator', 'overview', 'desktop', 'assistant', 'design-system', 'components', 'agent-workbench', 'workflow-graph', 'knowledge', 'workspace-appearance', 'workspace-views', 'workspace-shell', 'navigation-focus', 'task-feedback']
+  ...['tokens', 'styles', 'phase4', 'director', 'coordinator', 'overview', 'desktop', 'assistant', 'design-system', 'components', 'agent-workbench', 'workflow-graph', 'flow-builder', 'knowledge', 'workspace-appearance', 'workspace-views', 'workspace-shell', 'navigation-focus', 'task-feedback', 'project-editor', 'checkpoints', 'session-handoff', 'arena', 'context-control', 'ssh-workspace']
     .map(name => [`${name}.css`, `web/styles/${name}.css`]),
 ]);
 
@@ -54,6 +55,14 @@ export function staticFilePath(root, relativePath) {
   // 允许访问 dist/ 下的构建产物 JS 文件（文件名只允许字母数字、-、_）
   if (relativePath === 'dist/src/assistant/assistant-result.js' || /^dist\/web\/[a-zA-Z0-9_-]+\.js$/.test(relativePath)) {
     return join(root, relativePath);
+  }
+  // 本地 Monaco Editor 静态资源白名单（离线可用，禁止目录穿越与非资源扩展名）
+  if (
+    !relativePath.includes('..') &&
+    !relativePath.includes('\\') &&
+    /^vendor\/monaco\/vs\/[a-zA-Z0-9_.\-/]+\.(?:js|css|ttf|woff2?|svg|json|wasm)$/.test(relativePath)
+  ) {
+    return join(root, 'node_modules/monaco-editor/min/vs', relativePath.slice('vendor/monaco/vs/'.length));
   }
   return null;
 }

@@ -1,4 +1,5 @@
-import {html} from './html.js';
+import { html } from './html.js';
+import { mountProjectEditor, type EditorFilePayload } from './project-editor.js';
 
 type FileEntry = {
   name: string;
@@ -8,35 +9,36 @@ type FileEntry = {
   size?: number;
 };
 
-type FilePreview = {
+type SearchMatch = {
+  line: number;
+  column: number;
+  endColumn: number;
+  matchText: string;
+  preview: string;
+};
+
+type SearchFileResult = {
   path: string;
-  name: string;
-  ext: string;
-  size: number;
-  lines: number;
-  binary: boolean;
-  truncated: boolean;
-  content: string;
+  version: string;
+  matchCount: number;
+  matches: SearchMatch[];
 };
 
 export type ProjectFilesController = {
-  openFile(path:string, restore?:boolean): Promise<void>;
+  openFile(path: string, restore?: boolean, jump?: { line?: number; column?: number; endColumn?: number }): Promise<void>;
   setProject(projectId: string): void;
   setOpen(open: boolean, persist?: boolean): void;
   isOpen(): boolean;
   toggle(): void;
   refresh(): void;
   setChangeCount(count: number): void;
+  hasDirty(path?: string): boolean;
+  discardFile(path: string): void;
+  confirmDiscard(path: string): boolean;
 };
 
 const STORAGE_KEY = 'apix.filesPanel';
 const WIDE_BREAKPOINT = 1201;
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function fileGlyph(entry: FileEntry): string {
   if (entry.kind === 'dir') {
@@ -69,12 +71,16 @@ export function mountProjectFiles(
     onToggleChange?: (open: boolean) => void;
     onOpenInspector?: () => void;
     previewHost?: HTMLElement;
-    onFile?: (path:string)=>void;
-    onCloseFile?: (path:string)=>void;
-    onReturn?: ()=>void;
-    onFileRestoreFailed?: (path:string, message:string)=>void;
-    onPreviewScroll?: (path:string, scrollTop:number)=>void;
-    getPreviewScroll?: (path:string)=>number;
+    onFile?: (path: string) => void;
+    onCloseFile?: (path: string) => void;
+    onReturn?: () => void;
+    onFileRestoreFailed?: (path: string, message: string) => void;
+    onPreviewScroll?: (path: string, scrollTop: number) => void;
+    getPreviewScroll?: (path: string) => number;
+    onDirtyChange?: (path: string, dirty: boolean) => void;
+    onInsertDraft?: (snippet: string, actionLabel: string) => void;
+    onStatus?: (message: string) => void;
+    onFileRenamed?: (oldPath: string, newPath: string) => void;
   } = {},
 ): ProjectFilesController {
   host.innerHTML = html`
@@ -82,6 +88,9 @@ export function mountProjectFiles(
       <div class="workspace-files-tabs">
         <button type="button" class="files-bar-btn is-active" data-files-tab="tree" aria-label="搜索文件树" title="搜索文件树">
           <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+        </button>
+        <button type="button" class="files-bar-btn" data-project-search-toggle aria-label="项目搜索与替换" title="项目搜索与替换" aria-expanded="false">
+          <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
         </button>
         <button type="button" class="files-bar-btn" data-files-open-inspector aria-label="打开工作详情与会话改动" title="工作详情与会话改动">
           <svg class="icon" aria-hidden="true"><use href="#icon-file"/></svg>
@@ -102,6 +111,8 @@ export function mountProjectFiles(
         <header class="file-tree-head">
           <span class="file-tree-title">文件树</span>
           <div class="file-tree-actions">
+            <button type="button" class="file-tree-tool" data-tree-new-file aria-label="新建文件" title="新建文件">+文</button>
+            <button type="button" class="file-tree-tool" data-tree-new-dir aria-label="新建文件夹" title="新建文件夹">+夹</button>
             <button type="button" class="file-tree-tool" data-tree-filter-toggle aria-label="筛选文件" title="筛选文件" aria-expanded="false">
               <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
             </button>
@@ -119,12 +130,27 @@ export function mountProjectFiles(
         <div class="file-tree-search" data-tree-search-wrap hidden>
           <input type="search" class="file-tree-search-input" data-tree-filter placeholder="过滤文件名…" aria-label="过滤文件树中的文件" autocomplete="off">
         </div>
+        <div class="project-search-panel" data-project-search-panel hidden>
+          <input type="search" class="project-search-input" data-ps-query placeholder="在项目中搜索…" aria-label="项目搜索关键词" autocomplete="off">
+          <input type="text" class="project-search-input" data-ps-replace placeholder="替换为（先预览再确认）" aria-label="替换内容" autocomplete="off">
+          <div class="project-search-flags">
+            <label><input type="checkbox" data-ps-case>区分大小写</label>
+            <label><input type="checkbox" data-ps-word>全词</label>
+            <label><input type="checkbox" data-ps-regex>正则</label>
+          </div>
+          <div class="project-search-buttons">
+            <button type="button" class="editor-sel-btn" data-ps-run>搜索预览</button>
+            <button type="button" class="editor-sel-btn is-danger" data-ps-apply disabled>确认替换</button>
+          </div>
+          <p class="project-search-status" data-ps-status role="status"></p>
+          <div class="project-search-results" data-ps-results></div>
+        </div>
         <div class="file-tree-list" data-tree-list role="tree" aria-label="项目文件列表">
           <p class="file-tree-empty">选择项目后浏览文件</p>
         </div>
       </section>
-      <section class="workspace-files-preview" data-files-preview aria-label="文件预览">
-        <div class="file-preview-empty">选择要预览的文件</div>
+      <section class="workspace-files-preview" data-files-preview aria-label="文件编辑器">
+        <div class="file-preview-empty">选择要打开的文件</div>
       </section>
     </div>
   `;
@@ -137,10 +163,20 @@ export function mountProjectFiles(
   const hiddenBtn = host.querySelector<HTMLButtonElement>('[data-tree-hidden]')!;
   const previewToggleBtn = host.querySelector<HTMLButtonElement>('[data-files-toggle-preview]')!;
   const badgeEl = host.querySelector<HTMLElement>('[data-files-change-badge]')!;
+  const psToggleBtn = host.querySelector<HTMLButtonElement>('[data-project-search-toggle]')!;
+  const psPanel = host.querySelector<HTMLElement>('[data-project-search-panel]')!;
+  const psQuery = host.querySelector<HTMLInputElement>('[data-ps-query]')!;
+  const psReplace = host.querySelector<HTMLInputElement>('[data-ps-replace]')!;
+  const psCase = host.querySelector<HTMLInputElement>('[data-ps-case]')!;
+  const psWord = host.querySelector<HTMLInputElement>('[data-ps-word]')!;
+  const psRegex = host.querySelector<HTMLInputElement>('[data-ps-regex]')!;
+  const psApplyBtn = host.querySelector<HTMLButtonElement>('[data-ps-apply]')!;
+  const psStatus = host.querySelector<HTMLElement>('[data-ps-status]')!;
+  const psResults = host.querySelector<HTMLElement>('[data-ps-results]')!;
 
   let projectId = '';
   let open = defaultOpen();
-  if(options.previewHost) options.previewHost.after(previewEl);
+  if (options.previewHost) options.previewHost.after(previewEl);
   let showHidden = false;
   let selectedPath = '';
   let filterText = '';
@@ -148,7 +184,43 @@ export function mountProjectFiles(
   let previewGeneration = 0;
   const expanded = new Set<string>();
   const dirCache = new Map<string, FileEntry[]>();
-  let currentPreview: FilePreview | null = null;
+  let lastSearchResults: SearchFileResult[] = [];
+  let lastSearchParams: { query: string; isRegex: boolean; caseSensitive: boolean; wholeWord: boolean } | null = null;
+
+  const editor = mountProjectEditor(previewEl, {
+    onClose: () => {
+      if (selectedPath && !confirmDiscard(selectedPath)) return;
+      const closedPath = selectedPath;
+      if (projectId && closedPath) editor.discardBuffer(projectId, closedPath);
+      previewGeneration++;
+      selectedPath = '';
+      renderTree();
+      syncVisibility();
+      options.onCloseFile?.(closedPath);
+    },
+    onDirtyChange: (path, dirty) => {
+      options.onDirtyChange?.(path, dirty);
+      renderTree();
+    },
+    onSaved: () => {
+      refresh();
+    },
+    onInsertDraft: (snippet, label) => {
+      options.onInsertDraft?.(snippet, label);
+    },
+    onStatus: message => {
+      options.onStatus?.(message);
+    },
+  });
+
+  function notify(message: string) {
+    options.onStatus?.(message);
+  }
+
+  function confirmDiscard(path: string): boolean {
+    if (!editor.hasDirty(path)) return true;
+    return window.confirm(`「${path}」有未保存的更改，确定放弃这些更改吗？`);
+  }
 
   function syncVisibility() {
     host.hidden = !open || !projectId;
@@ -176,6 +248,13 @@ export function mountProjectFiles(
         const isExpanded = isDir && expanded.has(entry.path);
         const children = isDir ? dirCache.get(entry.path) : undefined;
         const matchesSelf = !query || entry.name.toLowerCase().includes(query) || entry.path.toLowerCase().includes(query);
+        const dirtyDot = !isDir && editor.hasDirty(entry.path) ? '<span class="workspace-tab-dirty" title="未保存">●</span>' : '';
+        const actionBtns =
+          `<span class="file-tree-row-actions">` +
+          `<button type="button" class="file-tree-mini-btn" data-tree-rename="${escapeAttr(entry.path)}" title="重命名" aria-label="重命名 ${escapeAttr(entry.name)}">改</button>` +
+          `<button type="button" class="file-tree-mini-btn" data-tree-move="${escapeAttr(entry.path)}" title="移动" aria-label="移动 ${escapeAttr(entry.name)}">移</button>` +
+          `</span>`;
+
         if (isDir) {
           const childRows: string[] = [];
           if (isExpanded && children) {
@@ -185,19 +264,25 @@ export function mountProjectFiles(
           }
           if (matchesSelf || childRows.length > 0) {
             rows.push(
-              `<button type="button" class="file-tree-item is-dir ${isExpanded ? 'is-expanded' : ''}" role="treeitem" aria-expanded="${isExpanded}" data-tree-dir="${escapeAttr(entry.path)}" style="--depth:${depth}">` +
+              `<div class="file-tree-row">` +
+                `<button type="button" class="file-tree-item is-dir ${isExpanded ? 'is-expanded' : ''}" role="treeitem" aria-expanded="${isExpanded}" data-tree-dir="${escapeAttr(entry.path)}" style="--depth:${depth}">` +
                 `<span class="file-tree-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>` +
                 fileGlyph(entry) +
-                `<span class="file-tree-name">${escapeText(entry.name)}</span></button>`,
+                `<span class="file-tree-name">${escapeText(entry.name)}</span></button>` +
+                actionBtns +
+                `</div>`,
             );
             rows.push(...childRows);
           }
         } else if (matchesSelf) {
           rows.push(
-            `<button type="button" class="file-tree-item is-file ${selectedPath === entry.path ? 'is-selected' : ''}" role="treeitem" aria-selected="${selectedPath === entry.path}" data-tree-file="${escapeAttr(entry.path)}" style="--depth:${depth}">` +
+            `<div class="file-tree-row">` +
+              `<button type="button" class="file-tree-item is-file ${selectedPath === entry.path ? 'is-selected' : ''}" role="treeitem" aria-selected="${selectedPath === entry.path}" data-tree-file="${escapeAttr(entry.path)}" style="--depth:${depth}">` +
               `<span class="file-tree-chevron is-spacer" aria-hidden="true"></span>` +
               fileGlyph(entry) +
-              `<span class="file-tree-name">${escapeText(entry.name)}</span></button>`,
+              `<span class="file-tree-name">${escapeText(entry.name)}</span>${dirtyDot}</button>` +
+              actionBtns +
+              `</div>`,
           );
         }
       }
@@ -205,32 +290,6 @@ export function mountProjectFiles(
 
     visit(rootEntries, 0);
     listEl.innerHTML = rows.length ? rows.join('') : `<p class="file-tree-empty">${query ? '没有匹配的文件' : '当前目录为空'}</p>`;
-  }
-
-  function renderPreview() {
-    if (!currentPreview) {
-      previewEl.innerHTML = '<div class="file-preview-empty">选择要预览的文件</div>';
-      return;
-    }
-    const preview = currentPreview;
-    const meta = preview.binary
-      ? `${formatSize(preview.size)} · 二进制文件`
-      : `${preview.lines} 行 · ${formatSize(preview.size)}${preview.truncated ? ' · 仅预览前 200 KB' : ''}`;
-    const body = preview.binary
-      ? '<div class="file-preview-empty">二进制文件暂不支持文本预览</div>'
-      : `<div class="file-preview-code-wrap"><pre class="file-preview-code">${preview.content
-          .split(/\r?\n/)
-          .map(
-            (line, index) =>
-              `<span class="file-preview-line"><span class="file-preview-lineno" aria-hidden="true">${index + 1}</span><span class="file-preview-text">${escapeText(line)}</span></span>`,
-          )
-          .join('')}</pre></div>`;
-
-    previewEl.innerHTML =
-      html`<header class="file-preview-head"><div class="file-preview-meta"><strong class="file-preview-path" title="${preview.path}">${preview.path}</strong><small>${meta}</small></div><div class="file-preview-actions">` +
-      (preview.binary ? '' : '<button type="button" class="file-tree-tool" data-preview-copy aria-label="复制文件内容" title="复制文件内容">复制</button>') +
-      '<button type="button" class="file-tree-tool" data-preview-close aria-label="关闭文件预览" title="关闭文件预览"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div></header>' +
-      body;
   }
 
   async function fetchDir(relPath: string) {
@@ -254,43 +313,37 @@ export function mountProjectFiles(
     }
   }
 
-  async function openFile(relPath: string, restore = false) {
+  async function openFile(
+    relPath: string,
+    restore = false,
+    jump?: { line?: number; column?: number; endColumn?: number },
+  ) {
     if (!projectId) return;
     selectedPath = relPath;
-    currentPreview = null;
     if (!restore) options.onFile?.(relPath);
     if (!restore && window.innerWidth < WIDE_BREAKPOINT) open = false;
     syncVisibility();
     renderTree();
     const id = projectId;
     const gen = ++previewGeneration;
-    previewEl.innerHTML = '<div class="file-preview-empty">正在读取文件…</div>';
     try {
       const response = await fetch(`/api/projects/${encodeURIComponent(id)}/files/content?path=${encodeURIComponent(relPath)}`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? '读取文件失败');
       if (id !== projectId || gen !== previewGeneration) return;
-      currentPreview = data as FilePreview;
       if (restore) options.onFile?.(relPath);
-      renderPreview();
-      const savedTop = options.getPreviewScroll?.(relPath) ?? 0;
-      if (savedTop > 0) {
-        const scroller = previewEl.querySelector<HTMLElement>('.file-preview-code-wrap');
-        if (scroller) scroller.scrollTop = Math.min(savedTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
-      }
+      await editor.openFile(id, data as EditorFilePayload, jump);
     } catch (error) {
       if (id !== projectId || gen !== previewGeneration) return;
-      currentPreview = null;
       const msg = error instanceof Error ? error.message : String(error);
       if (restore) {
         selectedPath = '';
         renderTree();
-        renderPreview();
         syncVisibility();
         options.onFileRestoreFailed?.(relPath, msg);
         return;
       }
-      previewEl.innerHTML = html`<div class="file-preview-empty">${msg}</div>`;
+      notify(msg);
     }
   }
 
@@ -302,8 +355,161 @@ export function mountProjectFiles(
     for (const dir of expanded) void fetchDir(dir);
   }
 
+  async function postJson(endpoint: string, body: unknown) {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? '操作失败');
+    return data;
+  }
+
+  async function createEntry(kind: 'file' | 'dir') {
+    if (!projectId) return;
+    const label = kind === 'dir' ? '新建文件夹路径（相对于项目根目录）' : '新建文件路径（相对于项目根目录）';
+    const relPath = window.prompt(label, kind === 'dir' ? 'src/new-folder' : 'src/new-file.ts')?.trim();
+    if (!relPath) return;
+    try {
+      const result = await postJson('/files/create', { kind, path: relPath });
+      refresh();
+      notify(`已创建${kind === 'dir' ? '文件夹' : '文件'}：${result.path}`);
+      if (kind === 'file') await openFile(result.path);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function renameEntry(relPath: string) {
+    if (!projectId) return;
+    const currentName = relPath.split('/').pop() ?? relPath;
+    const nextName = window.prompt(`重命名「${relPath}」`, currentName)?.trim();
+    if (!nextName || nextName === currentName) return;
+    try {
+      const result = await postJson('/files/rename', { path: relPath, newName: nextName });
+      editor.handleRenamed(projectId, relPath, result.path);
+      if (selectedPath === relPath) selectedPath = result.path;
+      options.onFileRenamed?.(relPath, result.path);
+      refresh();
+      notify(`已重命名为：${result.path}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function moveEntry(relPath: string) {
+    if (!projectId) return;
+    const toDir = window.prompt(`将「${relPath}」移动到目标目录（留空表示根目录）`, '');
+    if (toDir === null) return;
+    try {
+      const result = await postJson('/files/move', { fromPath: relPath, toDir: toDir.trim() });
+      if (result.moved) {
+        editor.handleRenamed(projectId, relPath, result.path);
+        if (selectedPath === relPath) selectedPath = result.path;
+        options.onFileRenamed?.(relPath, result.path);
+        refresh();
+        notify(`已移动到：${result.path}`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function runProjectSearch() {
+    if (!projectId) return;
+    const query = psQuery.value;
+    if (!query.trim()) {
+      psStatus.textContent = '请输入搜索关键词';
+      return;
+    }
+    const params = {
+      query,
+      isRegex: psRegex.checked,
+      caseSensitive: psCase.checked,
+      wholeWord: psWord.checked,
+    };
+    psStatus.textContent = '正在搜索…';
+    psApplyBtn.disabled = true;
+    try {
+      const data = await postJson('/files/search', params);
+      lastSearchParams = params;
+      lastSearchResults = Array.isArray(data.files) ? data.files : [];
+      const skippedText = data.skippedSensitive > 0 ? `（已跳过 ${data.skippedSensitive} 个敏感文件）` : '';
+      const truncText = data.truncated ? '（已达结果上限）' : '';
+      psStatus.textContent = `${lastSearchResults.length} 个文件 · ${data.totalMatches} 处匹配${truncText}${skippedText}`;
+      psApplyBtn.disabled = lastSearchResults.length === 0;
+      psResults.innerHTML = lastSearchResults.length
+        ? lastSearchResults
+            .map(
+              file =>
+                `<div class="project-search-file"><span title="${escapeAttr(file.path)}">${escapeText(file.path)}</span><span>${file.matchCount}</span></div>` +
+                file.matches
+                  .slice(0, 10)
+                  .map(
+                    hit =>
+                      `<button type="button" class="project-search-hit" data-ps-jump-path="${escapeAttr(file.path)}" data-ps-jump-line="${hit.line}" data-ps-jump-col="${hit.column}" data-ps-jump-end="${hit.endColumn}">L${hit.line}: ${escapeText(hit.preview.trim())}</button>`,
+                  )
+                  .join(''),
+            )
+            .join('')
+        : '<p class="file-tree-empty">未找到匹配内容</p>';
+    } catch (err) {
+      psStatus.textContent = err instanceof Error ? err.message : String(err);
+      lastSearchResults = [];
+      lastSearchParams = null;
+    }
+  }
+
+  async function applyProjectReplace() {
+    if (!projectId || !lastSearchParams || lastSearchResults.length === 0) return;
+    const replacement = psReplace.value;
+    const totalMatches = lastSearchResults.reduce((acc, f) => acc + f.matchCount, 0);
+    if (!window.confirm(`确认在 ${lastSearchResults.length} 个文件中将「${lastSearchParams.query}」替换为「${replacement}」（约 ${totalMatches} 处）吗？`)) {
+      return;
+    }
+    try {
+      const data = await postJson('/files/replace', {
+        ...lastSearchParams,
+        replacement,
+        files: lastSearchResults.map(f => ({ path: f.path, expectedVersion: f.version })),
+      });
+      const conflictCount = Array.isArray(data.conflicts) ? data.conflicts.length : 0;
+      const summary = `已替换 ${data.replacedFiles?.length ?? 0} 个文件共 ${data.totalReplacements ?? 0} 处` +
+        (conflictCount > 0 ? `；${conflictCount} 个文件因冲突跳过` : '');
+      psStatus.textContent = summary;
+      notify(summary);
+      if (selectedPath && data.replacedFiles?.some((f: { path: string }) => f.path === selectedPath)) {
+        void openFile(selectedPath, true);
+      }
+      refresh();
+      await runProjectSearch();
+    } catch (err) {
+      psStatus.textContent = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   host.addEventListener('click', event => {
     const target = event.target as Element;
+    const renameBtn = target.closest<HTMLButtonElement>('[data-tree-rename]');
+    if (renameBtn) {
+      void renameEntry(renameBtn.dataset.treeRename ?? '');
+      return;
+    }
+    const moveBtn = target.closest<HTMLButtonElement>('[data-tree-move]');
+    if (moveBtn) {
+      void moveEntry(moveBtn.dataset.treeMove ?? '');
+      return;
+    }
+    const jumpBtn = target.closest<HTMLButtonElement>('[data-ps-jump-path]');
+    if (jumpBtn) {
+      void openFile(jumpBtn.dataset.psJumpPath ?? '', false, {
+        line: Number(jumpBtn.dataset.psJumpLine) || 1,
+        column: Number(jumpBtn.dataset.psJumpCol) || 1,
+        endColumn: Number(jumpBtn.dataset.psJumpEnd) || 1,
+      });
+      return;
+    }
     const dirBtn = target.closest<HTMLButtonElement>('[data-tree-dir]');
     if (dirBtn) {
       const dir = dirBtn.dataset.treeDir ?? '';
@@ -320,6 +526,29 @@ export function mountProjectFiles(
     const fileBtn = target.closest<HTMLButtonElement>('[data-tree-file]');
     if (fileBtn) {
       void openFile(fileBtn.dataset.treeFile ?? '');
+      return;
+    }
+    if (target.closest('[data-tree-new-file]')) {
+      void createEntry('file');
+      return;
+    }
+    if (target.closest('[data-tree-new-dir]')) {
+      void createEntry('dir');
+      return;
+    }
+    if (target.closest('[data-project-search-toggle]')) {
+      const next = psPanel.hidden;
+      psPanel.hidden = !next;
+      psToggleBtn.setAttribute('aria-expanded', String(next));
+      if (next) psQuery.focus();
+      return;
+    }
+    if (target.closest('[data-ps-run]')) {
+      void runProjectSearch();
+      return;
+    }
+    if (target.closest('[data-ps-apply]')) {
+      void applyProjectReplace();
       return;
     }
     if (target.closest('[data-tree-filter-toggle]')) {
@@ -369,36 +598,13 @@ export function mountProjectFiles(
       return;
     }
   });
-  previewEl.addEventListener('click', event => {
-    const target = event.target as Element;
-    if (target.closest('[data-preview-close]')) {
-      const closedPath = selectedPath;
-      previewGeneration++;
-      selectedPath = '';
-      currentPreview = null;
-      renderTree();
-      renderPreview();
-      syncVisibility();
-      options.onCloseFile?.(closedPath);
-      return;
-    }
-    const copyBtn = target.closest<HTMLButtonElement>('[data-preview-copy]');
-    if (copyBtn && currentPreview && !currentPreview.binary) {
-      void navigator.clipboard?.writeText(currentPreview.content).then(() => {
-        copyBtn.textContent = '已复制';
-        setTimeout(() => {
-          copyBtn.textContent = '复制';
-        }, 1200);
-      });
+
+  psQuery.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void runProjectSearch();
     }
   });
-
-  previewEl.addEventListener('scroll', event => {
-    const target = event.target;
-    if (selectedPath && target instanceof HTMLElement && target.classList.contains('file-preview-code-wrap')) {
-      options.onPreviewScroll?.(selectedPath, target.scrollTop);
-    }
-  }, {capture: true, passive: true});
 
   searchInput.addEventListener('input', () => {
     filterText = searchInput.value;
@@ -416,18 +622,27 @@ export function mountProjectFiles(
     openFile,
     setProject(nextProjectId: string) {
       if (nextProjectId === projectId) return;
+      if (projectId && editor.hasDirty()) {
+        const keep = !window.confirm('当前项目有未保存的文件更改，确定切换项目并放弃这些更改吗？');
+        if (keep) return;
+      }
+      if (projectId) editor.clearProject(projectId);
       projectId = nextProjectId;
       previewGeneration++;
       loadGeneration++;
       filterText = searchInput.value = '';
       searchWrap.hidden = true;
-      filterBtn.setAttribute('aria-expanded','false');
+      filterBtn.setAttribute('aria-expanded', 'false');
+      psPanel.hidden = true;
+      psToggleBtn.setAttribute('aria-expanded', 'false');
+      psResults.innerHTML = '';
+      psStatus.textContent = '';
+      lastSearchResults = [];
+      lastSearchParams = null;
       expanded.clear();
       dirCache.clear();
       selectedPath = '';
-      currentPreview = null;
       renderTree();
-      renderPreview();
       syncVisibility();
       if (open && projectId) refresh();
     },
@@ -454,6 +669,11 @@ export function mountProjectFiles(
       badgeEl.hidden = count <= 0;
       badgeEl.textContent = count > 99 ? '99+' : String(count);
     },
+    hasDirty: path => editor.hasDirty(path),
+    discardFile: path => {
+      if (projectId) editor.discardBuffer(projectId, path);
+    },
+    confirmDiscard,
   };
 
   syncVisibility();

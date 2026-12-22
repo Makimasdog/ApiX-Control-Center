@@ -1,4 +1,4 @@
-import { saveProjectMemorySettings, assistantCompact, assistantOptimization, assistantNpmProposal, assistantApproveNpm, saveConversationModel, assistantStartTask, assistantReviewDelivery, changeChatHistory, createCoordinationSession, answerCoordinationSession, confirmCoordinationSession, dispatchCoordinationSession, reviseCoordinationSession, discussCoordinationSession, setCoordinationInteractionMode, editCoordinationPlan, instructCoordinationEmployee, runPlanningMeeting, applyPlanningMeeting, stopCoordinationSession, resumeAutonomySession, createAssistantSession, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantUndoChanges, assistantSwitchBot, assistantSetWorkMode } from '../../control-plane.mjs';
+import { saveProjectMemorySettings, assistantCompact, assistantOptimization, assistantUpsertContextPin, assistantRemoveContextPin, assistantSetContextExcluded, saveProjectContextRule, removeProjectContextRule, assistantNpmProposal, assistantApproveNpm, saveConversationModel, assistantStartTask, assistantReviewDelivery, changeChatHistory, createCoordinationSession, answerCoordinationSession, confirmCoordinationSession, dispatchCoordinationSession, reviseCoordinationSession, discussCoordinationSession, setCoordinationInteractionMode, editCoordinationPlan, instructCoordinationEmployee, runPlanningMeeting, applyPlanningMeeting, stopCoordinationSession, resumeAutonomySession, createAssistantSession, assistantMedia, assistantMessage, assistantReply, assistantStop, assistantResume, assistantEditMemory, assistantUndoChanges, assistantSwitchBot, assistantSetWorkMode, createAssistantCheckpoint, previewAssistantCheckpointRestore, restoreAssistantCheckpoint, forkAssistantCheckpoint } from '../../control-plane.mjs';
 import { get, post, messageLimit, configLimit } from './route-definition.mjs';
 
 export const conversationsRoutes = [
@@ -31,9 +31,19 @@ export const conversationsRoutes = [
   // 助手会话：优化/压缩/记忆编辑/记忆设置
   post(/^\/api\/assistant\/sessions\/([^/]+)\/optimization$/,({m,body})=>assistantOptimization(m[1],body),configLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/compact$/,async({m,body})=>assistantCompact(m[1],body),messageLimit),
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/context\/pins$/,({m,body})=>assistantUpsertContextPin(m[1],body),configLimit),
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/context\/pins\/([^/]+)\/remove$/,({m})=>assistantRemoveContextPin(m[1],m[2]),configLimit),
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/context\/exclusions$/,({m,body})=>assistantSetContextExcluded(m[1],body),configLimit),
+  post(/^\/api\/projects\/([^/]+)\/context-rules$/,({m,body})=>saveProjectContextRule(m[1],body),configLimit),
+  post(/^\/api\/projects\/([^/]+)\/context-rules\/([^/]+)\/remove$/,({m})=>removeProjectContextRule(m[1],m[2]),configLimit),
   post(/^\/api\/assistant\/sessions\/([^/]+)\/memory$/,({m,body})=>assistantEditMemory(m[1],body)),
   // 会话级撤销：只还原本会话文件工具改过、且此后没被别人改过的文件
   post(/^\/api\/assistant\/sessions\/([^/]+)\/changes\/undo$/,({m,body})=>assistantUndoChanges(m[1],body),configLimit),
+  // 主对话逐轮检查点：手动快照、预览恢复、确认恢复、从检查点开新会话
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/checkpoints$/,({m,body})=>createAssistantCheckpoint(m[1],body),configLimit),
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/checkpoints\/([^/]+)\/preview$/,({m,body})=>previewAssistantCheckpointRestore(m[1],m[2],body),configLimit),
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/checkpoints\/([^/]+)\/restore$/,({m,body})=>restoreAssistantCheckpoint(m[1],m[2],body),configLimit),
+  post(/^\/api\/assistant\/sessions\/([^/]+)\/checkpoints\/([^/]+)\/fork$/,({m,body})=>forkAssistantCheckpoint(m[1],m[2],body),configLimit),
   post(/^\/api\/projects\/([^/]+)\/memory-settings$/,({m,body})=>saveProjectMemorySettings(m[1],body),configLimit),
   // 协调会话：创建/讨论/切换交互模式/编辑计划
   post(/^\/api\/coordination\/sessions$/,({body})=>createCoordinationSession(body)),

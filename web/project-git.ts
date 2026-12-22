@@ -8,6 +8,7 @@ import {
   type GitWorktreeListPayload,
 } from './project-git-worktrees.js';
 import {mountProjectGitSync} from './project-git-sync.js';
+import {mountProjectGitHub} from './project-github.js';
 import {
   type GitConflictPayload,
   type GitMergeConfirmTarget,
@@ -147,12 +148,14 @@ export function mountProjectGit(
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="stashes">储藏</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="history">历史</button>
       <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="worktrees">工作树</button>
+      <button type="button" class="git-subtab" role="tab" aria-selected="false" data-git-tab="github">GitHub</button>
     </div>
     <div class="git-pane-banner" data-git-banner role="alert" hidden></div>
     <section class="git-sync-section" data-git-sync-section hidden aria-label="Git 远程同步"></section>
     <div class="git-pane-body" data-git-body>
       <p class="file-tree-empty">请先选择项目后管理 Git 源代码</p>
     </div>
+    <div class="git-pane-body git-gh-pane" data-git-github-body hidden aria-label="GitHub 协作"></div>
     <section class="git-diff-preview" data-git-diff-preview aria-label="Git 差异预览">
       <div class="file-preview-empty">选择变更文件查看差异</div>
     </section>
@@ -162,6 +165,7 @@ export function mountProjectGit(
   const bannerEl = host.querySelector<HTMLElement>('[data-git-banner]')!;
   const syncEl = host.querySelector<HTMLElement>('[data-git-sync-section]')!;
   const bodyEl = host.querySelector<HTMLElement>('[data-git-body]')!;
+  const githubEl = host.querySelector<HTMLElement>('[data-git-github-body]')!;
   const diffEl = host.querySelector<HTMLElement>('[data-git-diff-preview]')!;
   const subtabButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-git-tab]')];
 
@@ -170,7 +174,7 @@ export function mountProjectGit(
   let projectId = '';
   let open = false;
   let reopenAfterDiff = false;
-  let activeTab: 'changes' | 'branches' | 'stashes' | 'history' | 'worktrees' = 'changes';
+  let activeTab: 'changes' | 'branches' | 'stashes' | 'history' | 'worktrees' | 'github' = 'changes';
   let status: GitStatusPayload | null = null;
   let commits: GitCommitEntry[] | null = null;
   let worktreesData: GitWorktreeListPayload | null = null;
@@ -204,6 +208,16 @@ export function mountProjectGit(
     },
     onBanner: (text, kind) => {
       setBanner(text, kind);
+    },
+  });
+
+  const githubController = mountProjectGitHub(githubEl, {
+    onBanner: (text, kind) => {
+      setBanner(text, kind);
+    },
+    onBranchChanged: () => {
+      commits = null;
+      void refresh();
     },
   });
 
@@ -375,6 +389,15 @@ export function mountProjectGit(
       return;
     }
 
+    if (activeTab === 'github') {
+      bodyEl.hidden = true;
+      githubEl.hidden = false;
+      githubController.render();
+      return;
+    }
+    bodyEl.hidden = false;
+    githubEl.hidden = true;
+
     if (activeTab === 'worktrees') {
       bodyEl.innerHTML = renderWorktreesTabHtml({
         currentProjectId: projectId,
@@ -468,6 +491,8 @@ export function mountProjectGit(
         void loadHistory();
       } else if (activeTab === 'worktrees' && status.isRepo) {
         void loadWorktrees();
+      } else if (activeTab === 'github') {
+        void githubController.refresh();
       }
     } catch (error) {
       if (id !== projectId || gen !== statusGen) return;
@@ -656,7 +681,7 @@ export function mountProjectGit(
 
     const tabBtn = target.closest<HTMLButtonElement>('[data-git-tab]');
     if (tabBtn) {
-      const nextTab = tabBtn.dataset.gitTab as 'changes' | 'branches' | 'stashes' | 'history' | 'worktrees';
+      const nextTab = tabBtn.dataset.gitTab as 'changes' | 'branches' | 'stashes' | 'history' | 'worktrees' | 'github';
       if (nextTab !== activeTab) {
         activeTab = nextTab;
         setBanner('');
@@ -665,6 +690,8 @@ export function mountProjectGit(
           void loadHistory();
         } else if (activeTab === 'worktrees' && status?.isRepo) {
           void loadWorktrees();
+        } else if (activeTab === 'github' && projectId) {
+          void githubController.refresh();
         }
       }
       return;
@@ -1084,6 +1111,7 @@ export function mountProjectGit(
     if (selectedWorktreeAgentId !== 'assistant' && !worktreeAgents.some(a => a.id === selectedWorktreeAgentId)) {
       selectedWorktreeAgentId = 'assistant';
     }
+    githubController.setAgents(worktreeAgents, selectedWorktreeAgentId);
     if (activeTab === 'worktrees' && open) {
       const select = host.querySelector<HTMLSelectElement>('[data-git-worktree-agent]');
       if (!select) renderBody();
@@ -1122,6 +1150,7 @@ export function mountProjectGit(
       renderDiff();
       renderBody();
       syncController.setProject(projectId);
+      githubController.setProject(projectId);
       if (projectId) void refresh();
     },
     setOpen(nextOpen: boolean) {

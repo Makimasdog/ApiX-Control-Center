@@ -2,6 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { sensitiveMemory } from '../../dist/src/assistant/project-memory.js';
 import { projectDirectory, sameProjectDirectory } from './project-folders.mjs';
 import { listProjectFiles, readProjectFilePreview } from './project-files.mjs';
+import {
+  saveProjectFile,
+  createProjectEntry,
+  renameProjectEntry,
+  moveProjectEntry,
+  searchProjectFiles,
+  replaceInProjectFiles,
+  getProjectFileGitMarkers,
+} from './project-editor.mjs';
 
 export function createProjectService({ db, row, rows, now }, ensureMailbox) {
   // ===== 对话管理 =====
@@ -86,5 +95,56 @@ export function createProjectService({ db, row, rows, now }, ensureMailbox) {
     return readProjectFilePreview(project.path, relativePath);
   }
 
-  return { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent, safeProfile, projectAtDirectory };
+  function requireProject(projectId) {
+    const project = row('SELECT * FROM projects WHERE id=?', projectId);
+    if (!project) throw new Error('项目不存在');
+    return project;
+  }
+
+  function projectFileSave(projectId, payload = {}) {
+    return saveProjectFile(requireProject(projectId).path, payload);
+  }
+
+  function projectFileCreate(projectId, payload = {}) {
+    return createProjectEntry(requireProject(projectId).path, payload);
+  }
+
+  function projectFileRename(projectId, payload = {}) {
+    return renameProjectEntry(requireProject(projectId).path, payload);
+  }
+
+  function projectFileMove(projectId, payload = {}) {
+    return moveProjectEntry(requireProject(projectId).path, payload);
+  }
+
+  function projectFileSearch(projectId, payload = {}) {
+    return searchProjectFiles(requireProject(projectId).path, payload);
+  }
+
+  function projectFileReplace(projectId, payload = {}) {
+    return replaceInProjectFiles(requireProject(projectId).path, payload);
+  }
+
+  function projectFileGitMarkers(projectId, relativePath = '') {
+    return getProjectFileGitMarkers(requireProject(projectId).path, relativePath);
+  }
+
+  return {
+    createConversation,
+    renameConversation,
+    createProject,
+    updateProject,
+    saveProjectProfile,
+    projectFileTree,
+    projectFileContent,
+    projectFileSave,
+    projectFileCreate,
+    projectFileRename,
+    projectFileMove,
+    projectFileSearch,
+    projectFileReplace,
+    projectFileGitMarkers,
+    safeProfile,
+    projectAtDirectory,
+  };
 }

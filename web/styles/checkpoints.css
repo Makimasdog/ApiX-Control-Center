@@ -1,0 +1,487 @@
+/* 检查点面板样式：仅消费外观系统令牌，适配全部 13 套主题与 390px 窄屏。 */
+
+.workspace-checkpoints-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--ws-panel, var(--surface));
+  color: var(--ws-text, var(--text-primary));
+  font-size: var(--ws-fs, 13px);
+}
+
+.workspace-checkpoints-pane[hidden] {
+  display: none !important;
+}
+
+.cp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cp-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cp-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ws-border, var(--border));
+  flex: 0 0 auto;
+  overflow-x: auto;
+}
+
+.cp-subtab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ws-text-2, var(--text-secondary));
+  border-radius: var(--ws-r-sm, 6px);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cp-subtab:hover {
+  background: var(--ws-panel-3, var(--surface-hover));
+  color: var(--ws-text, var(--text-primary));
+}
+
+.cp-subtab.is-active,
+.cp-subtab[aria-selected="true"] {
+  background: var(--ws-accent-soft, var(--accent-subtle));
+  color: var(--ws-accent-ink, var(--accent));
+  border-color: var(--ws-border, var(--border));
+}
+
+.cp-head-chip {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--ws-panel-2, var(--surface-raised));
+  color: var(--ws-text-2, var(--text-secondary));
+  border: 1px solid var(--ws-border, var(--border));
+  white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-status {
+  margin: 8px 10px 0;
+  padding: 7px 10px;
+  border-radius: var(--ws-r-sm, 6px);
+  border: 1px solid var(--ws-border, var(--border));
+  background: var(--ws-panel-2, var(--surface-raised));
+  color: var(--ws-text, var(--text-primary));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.cp-status[data-tone="ok"] {
+  border-color: var(--ws-ok, var(--success));
+  color: var(--ws-ok, var(--success));
+}
+
+.cp-status[data-tone="warn"] {
+  border-color: var(--ws-warn, var(--warning));
+  color: var(--ws-warn, var(--warning));
+}
+
+.cp-status[data-tone="err"] {
+  border-color: var(--ws-danger, var(--danger));
+  color: var(--ws-danger, var(--danger));
+}
+
+.cp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-item {
+  border: 1px solid var(--ws-border, var(--border));
+  border-radius: var(--ws-r-md, 8px);
+  background: var(--ws-panel-2, var(--surface-raised));
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cp-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cp-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cp-time {
+  font-size: 11px;
+  color: var(--ws-text-3, var(--text-muted));
+  flex: 0 0 auto;
+}
+
+.cp-phase,
+.cp-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--ws-border, var(--border));
+  background: var(--ws-panel, var(--surface));
+  color: var(--ws-text-2, var(--text-secondary));
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.cp-phase[data-phase="before"] {
+  color: var(--ws-accent-ink, var(--accent));
+  background: var(--ws-accent-soft, var(--accent-subtle));
+}
+
+.cp-phase[data-phase="after"] {
+  color: var(--ws-ok, var(--success));
+}
+
+.cp-badge[data-status="clean"] {
+  color: var(--ws-ok, var(--success));
+}
+
+.cp-badge[data-status="conflict"],
+.cp-badge[data-status="untracked_added"] {
+  color: var(--ws-warn, var(--warning));
+}
+
+.cp-badge[data-status="sensitive"],
+.cp-badge[data-status="oversized"],
+.cp-badge[data-status="missing_blob"] {
+  color: var(--ws-danger, var(--danger));
+}
+
+.cp-item-summary,
+.cp-reason,
+.cp-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ws-text-2, var(--text-secondary));
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.cp-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ws-text-3, var(--text-muted));
+}
+
+.cp-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cp-btn {
+  border: 1px solid var(--ws-border-2, var(--border-control));
+  background: var(--ws-panel, var(--surface));
+  color: var(--ws-text, var(--text-primary));
+  border-radius: var(--ws-r-sm, 6px);
+  padding: 3px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cp-btn:hover {
+  background: var(--ws-panel-3, var(--surface-hover));
+}
+
+.cp-btn.is-selected {
+  border-color: var(--ws-accent, var(--accent));
+  background: var(--ws-accent-soft, var(--accent-subtle));
+  color: var(--ws-accent-ink, var(--accent));
+}
+
+.cp-skipped {
+  font-size: 11.5px;
+  color: var(--ws-text-2, var(--text-secondary));
+}
+
+.cp-skipped summary {
+  cursor: pointer;
+}
+
+.cp-skipped ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.cp-card {
+  border: 1px solid var(--ws-border-2, var(--border-control));
+  border-radius: var(--ws-r-md, 8px);
+  background: var(--ws-panel-2, var(--surface-raised));
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cp-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ws-text-2, var(--text-secondary));
+}
+
+.cp-field select,
+.cp-field input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--ws-border-2, var(--border-control));
+  background: var(--ws-panel, var(--surface));
+  color: var(--ws-text, var(--text-primary));
+  border-radius: var(--ws-r-sm, 6px);
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.cp-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ws-text-2, var(--text-secondary));
+  line-height: 1.4;
+}
+
+.cp-alert {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--ws-r-sm, 6px);
+  border: 1px solid var(--ws-border, var(--border));
+  background: var(--ws-panel, var(--surface));
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.cp-alert[data-tone="warn"] {
+  border-color: var(--ws-warn, var(--warning));
+  color: var(--ws-warn, var(--warning));
+}
+
+.cp-alert[data-tone="err"] {
+  border-color: var(--ws-danger, var(--danger));
+  color: var(--ws-danger, var(--danger));
+}
+
+.cp-diff-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ws-border, var(--border));
+}
+
+.cp-diff-btns {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.cp-diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--ws-text-2, var(--text-secondary));
+}
+
+.cp-diff-files,
+.cp-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-diff-file,
+.cp-preview-file {
+  border: 1px solid var(--ws-border, var(--border));
+  border-radius: var(--ws-r-sm, 6px);
+  background: var(--ws-panel, var(--surface));
+  overflow: hidden;
+  min-width: 0;
+}
+
+.cp-diff-file-head,
+.cp-preview-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  flex-wrap: wrap;
+}
+
+.cp-preview-file .cp-reason {
+  padding: 0 8px 6px;
+}
+
+.cp-diff-file-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ws-text, var(--text-primary));
+  font-size: 12px;
+  padding: 0;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.cp-path {
+  font-family: var(--ws-mono, var(--font-mono));
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.cp-kind {
+  font-family: var(--ws-mono, var(--font-mono));
+  font-weight: 700;
+  width: 14px;
+  text-align: center;
+  flex: 0 0 auto;
+}
+
+.cp-kind[data-kind="added"] { color: var(--ws-ok, var(--success)); }
+.cp-kind[data-kind="deleted"] { color: var(--ws-danger, var(--danger)); }
+.cp-kind[data-kind="modified"] { color: var(--ws-warn, var(--warning)); }
+
+.cp-stat {
+  font-size: 11px;
+  color: var(--ws-text-3, var(--text-muted));
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.cp-diff-pre {
+  margin: 0;
+  padding: 6px 0;
+  border-top: 1px solid var(--ws-border, var(--border));
+  background: var(--ws-bg, var(--app-bg));
+  font-family: var(--ws-mono, var(--font-mono));
+  font-size: var(--ws-code-fs, 11.5px);
+  line-height: 1.45;
+  overflow-x: auto;
+  max-height: 260px;
+}
+
+.cp-diff-line {
+  display: block;
+  padding: 0 8px;
+  white-space: pre;
+}
+
+.cp-diff-hunk {
+  color: var(--ws-accent-ink, var(--accent));
+  background: var(--ws-accent-soft, var(--accent-subtle));
+}
+
+.cp-diff-add {
+  color: var(--ws-ok, var(--success));
+}
+
+.cp-diff-del {
+  color: var(--ws-danger, var(--danger));
+}
+
+.cp-diff-ctx {
+  color: var(--ws-text-2, var(--text-secondary));
+}
+
+.cp-muted {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ws-text-3, var(--text-muted));
+  line-height: 1.5;
+}
+
+.cp-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px dashed var(--ws-border, var(--border));
+  border-radius: var(--ws-r-md, 8px);
+}
+
+@media (max-width: 520px) {
+  .cp-item-top {
+    flex-wrap: wrap;
+  }
+  .cp-head-chip {
+    max-width: 110px;
+  }
+  .cp-item-actions .cp-btn {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  .cp-diff-btns button,
+  .cp-card-actions button {
+    flex: 1 1 auto;
+  }
+}

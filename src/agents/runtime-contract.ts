@@ -22,6 +22,8 @@ export interface RuntimeInput {
   fullAccess?:boolean;model?:string;resumeSessionId?:string;configArgs?:string[];
   /** 员工或 ApiX 显式选了只读：ACP 代理没有文件沙箱，只读下不启动。 */
   readOnly?:boolean;
+  /** 工作流节点级工具白名单（仅 claude-agent-sdk / claude CLI 真实执行）。 */
+  allowedTools?:string[];
   /** 会话来自显式导入时，在 session/load 前用 session/list 复核该会话仍属于当前工作目录。 */
   verifyResumedSession?:boolean;
   acpProbe?:(summary:{protocolVersion:number|null;agentName:string|null;agentVersion:string|null;loadSession:boolean})=>void;

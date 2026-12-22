@@ -13,11 +13,18 @@ export function openClaudeAgentSdk(input:RuntimeInput):RunHandle{
   function close(){return closing??=(async()=>{stopping=true;const evidence=await stopRuntimeTree(child,details=>channel.runtime('runtime.stop',details));wake?.();questions.cancel();done=true;try{session?.close();}catch{return {evidence:'unknown' as const};}return {evidence};})();}
   async function run(){
     const {query}=await import('@anthropic-ai/claude-agent-sdk');if(stopping)return;
-    session=query({prompt:messages(),options:{cwd:input.cwd,env:input.env,pathToClaudeCodeExecutable:input.command.prefix[0]??input.command.executable,model:input.model||undefined,resume:input.resumeSessionId,settingSources:[],settings:{disableAllHooks:true},tools:['Read','Glob','Grep','Edit','Write','Bash','AskUserQuestion'],permissionMode:'default',includePartialMessages:true,
+    const baseTools=['Read','Glob','Grep','Edit','Write','Bash','AskUserQuestion'];
+    const readOnlyTools=['Read','Glob','Grep','AskUserQuestion'];
+    const requestedTools=input.allowedTools?.length?input.allowedTools.filter(name=>baseTools.includes(name)):(input.readOnly?readOnlyTools:baseTools);
+    if(!requestedTools.length)throw runtimeError('TOOL_POLICY_EMPTY','节点工具白名单与 Claude SDK 支持工具无交集，拒绝启动',409);
+    const activeTools=input.readOnly?requestedTools.filter(name=>readOnlyTools.includes(name)):requestedTools;
+    if(!activeTools.length)throw runtimeError('PERMISSION_CONFLICT','只读模式下不允许启用写入或执行类工具，拒绝启动',409);
+    session=query({prompt:messages(),options:{cwd:input.cwd,env:input.env,pathToClaudeCodeExecutable:input.command.prefix[0]??input.command.executable,model:input.model||undefined,resume:input.resumeSessionId,settingSources:[],settings:{disableAllHooks:true},tools:activeTools,permissionMode:'default',includePartialMessages:true,
       spawnClaudeCodeProcess(options){if(stopping)throw new Error('运行已停止，不再启动原生进程');const process=spawn(options.command,options.args,{cwd:options.cwd,env:options.env,windowsHide:true,detached:globalThis.process.platform!=='win32',stdio:['pipe','pipe','pipe']});child=process;channel.runtime('runtime.process',{pid:process.pid??null});return process;},
       async canUseTool(name,args){
-        if(!['Read','Glob','Grep','Edit','Write','Bash','AskUserQuestion'].includes(name))return {behavior:'deny',message:'工具不在 ApiX 本次运行范围内'};
+        if(!activeTools.includes(name))return {behavior:'deny',message:'工具不在 ApiX 本次运行允许的节点范围内'};
         if(name==='AskUserQuestion'){const answer=await questions.ask('question',{questions:args.questions,answerFormat:'claude'});return {behavior:'allow',updatedInput:{...args,answers:answer.answers}};}
+        if(input.readOnly)return {behavior:'deny',message:'只读模式不允许调用修改或未授权工具'};
         if(input.fullAccess)return {behavior:'allow',updatedInput:args};
         const answer=await questions.ask('approval',{operation:name,summary:JSON.stringify(args).slice(0,4000)});return answer.decision==='approve'?{behavior:'allow',updatedInput:args}:{behavior:'deny',message:'ApiX 用户拒绝本次操作'};
       }

@@ -48,6 +48,30 @@ export const moduleSchemas: Record<string, string> = {
     CREATE INDEX IF NOT EXISTS agent_delegations_parent ON agent_delegations(project_id,parent_run_id,status);`,
   // 来源：src/agents/runtime-interactions.ts
   "agents-runtime-interactions": `CREATE TABLE IF NOT EXISTS agent_runtime_interactions(id TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload_json TEXT NOT NULL,permission_version TEXT NOT NULL,state TEXT NOT NULL,answer_request_id TEXT,answer_hash TEXT,answer_delivery TEXT NOT NULL DEFAULT 'not_sent',expires_at TEXT NOT NULL,answered_at TEXT);`,
+  // 来源：src/agents/session-handoff.ts
+  "agents-session-handoffs": `CREATE TABLE IF NOT EXISTS session_handoffs(
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+    target_agent_id TEXT NOT NULL,
+    target_agent_name TEXT NOT NULL,
+    target_runtime TEXT NOT NULL,
+    target_conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+    target_task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    status TEXT NOT NULL,
+    authorization_mode TEXT NOT NULL,
+    packet_json TEXT NOT NULL,
+    redaction_count INTEGER NOT NULL DEFAULT 0,
+    redacted_fields_json TEXT NOT NULL DEFAULT '[]',
+    preview_digest TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    confirmed_at TEXT,
+    returned_at TEXT,
+    return_summary TEXT
+  );
+  CREATE INDEX IF NOT EXISTS session_handoffs_session ON session_handoffs(source_session_id, created_at);
+  CREATE INDEX IF NOT EXISTS session_handoffs_project ON session_handoffs(project_id, created_at);`,
   // 来源：src/assistant/assistant-context.ts
   "assistant-assistant-context": `CREATE TABLE IF NOT EXISTS assistant_outputs(id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES assistant_sessions(id),event_id INTEGER NOT NULL,body TEXT NOT NULL,sha256 TEXT NOT NULL,created_at TEXT NOT NULL)`,
   // 来源：src/assistant/assistant-effects.ts
@@ -68,6 +92,26 @@ export const moduleSchemas: Record<string, string> = {
     session_id TEXT PRIMARY KEY REFERENCES assistant_sessions(id) ON DELETE CASCADE,
     input_signature TEXT NOT NULL,effective_watermark INTEGER NOT NULL,checkpoint_through INTEGER NOT NULL,
     generation TEXT,reason TEXT NOT NULL CHECK(reason IN ('in_progress','failed','no_gain')),created_at TEXT NOT NULL);`,
+  // 来源：src/assistant/context-control.ts
+  "assistant-context-control": `CREATE TABLE IF NOT EXISTS assistant_context_pins(
+    id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('file','directory','git_commit')),
+    target TEXT NOT NULL,label TEXT NOT NULL,sha256 TEXT,content_preview TEXT NOT NULL DEFAULT '',
+    pinned INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+    UNIQUE(session_id,kind,target));
+    CREATE INDEX IF NOT EXISTS assistant_context_pins_session ON assistant_context_pins(session_id,project_id);
+    CREATE TABLE IF NOT EXISTS assistant_context_exclusions(
+    session_id TEXT NOT NULL REFERENCES assistant_sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    event_id INTEGER NOT NULL REFERENCES assistant_events(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,PRIMARY KEY(session_id,event_id));
+    CREATE TABLE IF NOT EXISTS assistant_project_rules(
+    id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,content TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+    UNIQUE(project_id,title));
+    CREATE INDEX IF NOT EXISTS assistant_project_rules_project ON assistant_project_rules(project_id);`,
   // 来源：src/assistant/knowledge-base.ts
   "assistant-knowledge-base": `CREATE TABLE IF NOT EXISTS kb_spaces(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),name TEXT NOT NULL,description TEXT NOT NULL,version INTEGER NOT NULL,created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS kb_grants(space_id TEXT NOT NULL REFERENCES kb_spaces(id) ON DELETE CASCADE,subject TEXT NOT NULL,PRIMARY KEY(space_id,subject));
@@ -176,8 +220,74 @@ export const moduleSchemas: Record<string, string> = {
     CREATE INDEX IF NOT EXISTS decision_gates_project ON decision_gates(project_id,state,created_at);
     CREATE TABLE IF NOT EXISTS decision_gate_policies(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS decision_gate_failures(task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,project_id TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at TEXT NOT NULL)`,
+  // 来源：src/coordination/arena.mjs（Arena 并行多方案比较）
+  "coordination-arena": `CREATE TABLE IF NOT EXISTS arenas(
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    prompt TEXT NOT NULL,
+    base_sha TEXT NOT NULL,
+    base_branch TEXT,
+    test_command TEXT,
+    budget_currency TEXT,
+    budget_total_limit_minor INTEGER,
+    status TEXT NOT NULL DEFAULT 'draft',
+    authorized_at TEXT,
+    authorized_snapshot_json TEXT,
+    selected_slot_id TEXT,
+    applied_commit TEXT,
+    applied_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS arenas_project ON arenas(project_id,created_at);
+  CREATE TABLE IF NOT EXISTS arena_slots(
+    id TEXT PRIMARY KEY,
+    arena_id TEXT NOT NULL REFERENCES arenas(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    employee_id TEXT NOT NULL REFERENCES employees(id),
+    label TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'candidate' CHECK(role IN ('candidate','synthesizer')),
+    branch_name TEXT NOT NULL,
+    worktree_path TEXT,
+    base_sha TEXT NOT NULL,
+    task_id TEXT REFERENCES tasks(id),
+    status TEXT NOT NULL DEFAULT 'draft',
+    estimate_minor INTEGER,
+    currency TEXT,
+    cost_source TEXT NOT NULL DEFAULT 'unknown',
+    reported_cost_minor INTEGER,
+    reported_currency TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    duration_ms INTEGER,
+    files_added INTEGER NOT NULL DEFAULT 0,
+    files_modified INTEGER NOT NULL DEFAULT 0,
+    files_deleted INTEGER NOT NULL DEFAULT 0,
+    lines_added INTEGER NOT NULL DEFAULT 0,
+    lines_deleted INTEGER NOT NULL DEFAULT 0,
+    test_status TEXT,
+    test_exit_code INTEGER,
+    test_duration_ms INTEGER,
+    test_output TEXT,
+    head_sha TEXT,
+    diff_fingerprint TEXT,
+    error TEXT,
+    started_at TEXT,
+    ended_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS arena_slots_arena ON arena_slots(arena_id,ordinal);
+  CREATE UNIQUE INDEX IF NOT EXISTS arena_slots_task ON arena_slots(task_id) WHERE task_id IS NOT NULL;`,
   // 来源：src/coordination/workflow.ts
   "coordination-workflow": `CREATE TABLE IF NOT EXISTS apix_workflows(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL)`,
+  // 来源：src/coordination/flow-builder.ts
+  "coordination-flow-builder": `CREATE TABLE IF NOT EXISTS flow_templates(id TEXT NOT NULL,project_id TEXT NOT NULL REFERENCES projects(id),version INTEGER NOT NULL,name TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',definition TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,id,version));
+    CREATE INDEX IF NOT EXISTS flow_templates_project ON flow_templates(project_id,updated_at);
+    CREATE TABLE IF NOT EXISTS flow_runs(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),template_id TEXT,template_version INTEGER,plan_id TEXT NOT NULL REFERENCES plans(id),goal TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,node_task_map TEXT NOT NULL,status TEXT NOT NULL,retry_counts TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS flow_runs_project ON flow_runs(project_id,created_at);
+    CREATE TABLE IF NOT EXISTS flow_node_policies(task_id TEXT PRIMARY KEY REFERENCES tasks(id),run_id TEXT NOT NULL REFERENCES flow_runs(id),project_id TEXT NOT NULL REFERENCES projects(id),node_id TEXT NOT NULL,node_type TEXT NOT NULL,label TEXT NOT NULL,model TEXT NOT NULL DEFAULT '',allowed_tools TEXT NOT NULL DEFAULT '[]',permission_mode TEXT NOT NULL DEFAULT 'inherit',inputs_json TEXT NOT NULL DEFAULT '[]',outputs_json TEXT NOT NULL DEFAULT '[]',cost_limit_minor INTEGER,currency TEXT NOT NULL DEFAULT '',retry_max_attempts INTEGER NOT NULL DEFAULT 0,acceptance TEXT NOT NULL DEFAULT '',human_gate INTEGER NOT NULL DEFAULT 0,outputs_extracted_json TEXT NOT NULL DEFAULT '{}',acceptance_status TEXT NOT NULL DEFAULT 'none',acceptance_note TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS flow_node_policies_run ON flow_node_policies(run_id);`,
   // 来源：src/messaging/agent-mailbox.ts
   // bot_wakeups 是 Bot 主循环的唤醒队列：工作项评论与回答先入队，由主循环取用。
   "messaging-agent-mailbox": `CREATE TABLE IF NOT EXISTS apix_agent_tokens(token_hash TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id),project_id TEXT NOT NULL,agent_id TEXT NOT NULL,created_at TEXT NOT NULL);

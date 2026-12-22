@@ -1,5 +1,6 @@
 import {mountWorkspaceViews, type WorkspaceView} from './workspace-views.js';
 import {mountAppearance, THEMES, type AppearanceTheme} from './workspace-appearance.js';
+import {mountSshWorkspace} from './ssh-workspace.js';
 
 const element = (id:string) => document.getElementById(id)!;
 const viewNames = ['A','B','C'] as const;
@@ -11,6 +12,7 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
   let projectId:string|null=null;
   const views=mountWorkspaceViews({navigate:next=>navigate(next)});
   mountAppearance();
+  const sshWorkspace=mountSshWorkspace(()=>projectId);
   const buttons=document.querySelectorAll<HTMLButtonElement>('[data-workspace-view-target]');
   const assistant=element('page-assistant');
   const rail=element('workspace-rail');
@@ -64,9 +66,10 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
     if(name.textContent!==project?.name)name.textContent=name.title=project?.name??'未选择项目';
     if(path.textContent!==project?.path)path.textContent=path.title=project?.path??'';
     const next=id||null;
-    if(projectId!==next){projectId=next;views.show(view,projectId);}
+    if(projectId!==next){projectId=next;sshWorkspace.setProjectId(next);views.show(view,projectId);}
   }) as EventListener);
   element('ws-side-project-switch').onclick=()=>go('projects');
+  element('ws-ssh-open').onclick=()=>sshWorkspace.open();
   rail.onclick=event=>{
     const button=(event.target as Element).closest('button');
     if(!button)return;
