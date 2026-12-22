@@ -221,6 +221,8 @@ function scopedEmployee(id) {
 const runtimeSettings = id => isSubagent(id) ? {backend:'cli',version:0} : runtimeController.settings(id);
 // Permission, quota and history tables refer to the existing actor ID. Runtime identities are provisioned by discovery.
 function runtimeIdentity(runtime) { return `runtime:${runtime}`; }
+// v1 迁移的 CLI 任务没有员工 ID，执行和授权快照均按同一运行时身份检查。
+function taskPolicySubject(task) { return task.employee_id ?? runtimeIdentity(task.runtime); }
 function ensureRuntimeIdentities() {
   const save = db.prepare(`INSERT INTO employees(id,name,runtime,role,created_at,updated_at) VALUES (?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at WHERE employees.name<>excluded.name`);
@@ -663,7 +665,8 @@ async function launch(task) {
     }
   } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
   finally{preparingRuns.delete(runId);}
-  const policy = !isSubagent(task.employee_id) ? permissions.decision(task.project_id, task.employee_id) : 'deny';
+  const policySubject = taskPolicySubject(task);
+  const policy = isSubagent(policySubject) ? 'deny' : permissions.decision(task.project_id, policySubject);
   const fullAccess = policy === "allow";
   // ACP 代理没有文件沙箱：只读下不能启动，「只读」否则只是名义上的。
   // 逐次确认（ask）与全自动都放行，工具审批由交互层处理。
@@ -1400,14 +1403,14 @@ setInterval(() => {
   catch { process.stderr.write('决策门监督发生错误，请检查待办记录。\n'); }
 }, supervisionTickMs).unref();
 runtimeController.setHooks({
-  snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id),backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeSettings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,task.employee_id),decision:permissions.decision(task.project_id,task.employee_id),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:backend==='acp'?acpExecutor(task.employee_id):runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
+  snapshot:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=row('SELECT * FROM tasks WHERE id=?',run.task_id),backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';return {employee:task.employee_id,runtime:task.runtime,prompt:task.prompt,plan:task.plan_id,profile:task.employee_id?scheduling.profile(task.employee_id):null,backend:task.employee_id?runtimeSettings(task.employee_id):null,permission:permissions.get(task.project_id),employeePermission:permissions.get(task.project_id,taskPolicySubject(task)),decision:permissions.decision(task.project_id,taskPolicySubject(task)),provider:agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys()).provider,executor:backend==='acp'?acpExecutor(task.employee_id):runtimeExecutor(task.runtime),sdkVersion:'0.3.314'};},
   assert:id=>{const run=row('SELECT * FROM runs WHERE id=?',id),task=run?row('SELECT * FROM tasks WHERE id=?',run.task_id):null;if(!task||run.status!=='running'||task.status!=='running')throw new ToolError('RUN_NOT_ACTIVE','运行不再接收输入','inspect_result',{},409);coordinator.assertExecution(task);},
   reviewQuestion:reviewNativeWorkerQuestion,
   // 默认全自动：只有权限判定为 allow 的运行才代答工具审批；
   // 用户显式选了逐次确认或只读时，审批照旧停下来等人。
   autoApprove:runId=>{
     const task=row("SELECT t.project_id,t.employee_id FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
-    return !!task&&!isSubagent(task.employee_id)&&permissions.decision(task.project_id,task.employee_id)==='allow';
+    return !!task?.employee_id && !isSubagent(task.employee_id) && permissions.decision(task.project_id,task.employee_id)==='allow';
   },
   queueCliReply:(runId,questionId,content,source)=>{
     const question=row("SELECT * FROM agent_messages WHERE id=? AND source_run_id=? AND to_agent='apix-director' AND type='request' AND json_extract(payload,'$.kind')='worker_question' AND status IN ('queued','processing')",questionId,runId);
