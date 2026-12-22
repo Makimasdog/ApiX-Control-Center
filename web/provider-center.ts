@@ -17,7 +17,7 @@ function drawerFormValues(form:HTMLFormElement){return [...form.elements].filter
 function restoreDrawerValues(form:HTMLFormElement,values:{t:string;v:string;c:boolean}[]){const fields=[...form.elements].filter((el): el is HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement=>el instanceof HTMLInputElement||el instanceof HTMLSelectElement||el instanceof HTMLTextAreaElement);values.forEach((value,index)=>{const el=fields[index];if(!el||el.tagName!==value.t)return;if(el instanceof HTMLInputElement&&(el.type==='checkbox'||el.type==='radio'))el.checked=value.c;else el.value=value.v;});}
 export function providerCenter(container:HTMLElement,options:Options){
   const root=document.createElement('section');root.className='provider-center surface-card';
-  root.innerHTML=html`<div class="provider-heading"><h2>供应商中心</h2><button type="button" class="text-action" data-provider-refresh>刷新</button></div><p role="status" aria-live="polite" data-provider-status>正在读取供应商…</p><div data-provider-content></div><dialog class="provider-drawer" data-provider-drawer aria-label="供应商编辑抽屉"></dialog>`;
+  root.innerHTML=html`<div class="provider-heading"><h2>供应商中心</h2><button type="button" class="text-action" data-provider-refresh>刷新</button></div><p role="status" aria-live="polite" data-provider-status>正在读取供应商…</p><div data-provider-content></div><dialog class="provider-drawer" data-provider-drawer aria-labelledby="provider-editor-title"></dialog>`;
   container.prepend(root);const status=root.querySelector<HTMLElement>('[data-provider-status]')!,content=root.querySelector<HTMLElement>('[data-provider-content]')!,drawer=root.querySelector<HTMLDialogElement>('[data-provider-drawer]')!;
   let data:Catalog|null=null;let manager:ManagerSettings|null=null;let presets:Preset[]=[];let editingId='';let applyTarget='';let busy=false;let testPending=false;let restoreControls=()=>{};
   let showEditor=false,showCatalog=false,filter='',editorTrigger='';
@@ -111,27 +111,45 @@ export function providerCenter(container:HTMLElement,options:Options){
     if(editorVisible){
       const authHeader=editing?.apiType==='anthropic-messages'?editing.authHeader??'default':'default';
       drawer.innerHTML=html`
-        <div class="provider-drawer-head"><h3>${editing?'编辑供应商':'新建供应商'}</h3><button type="button" class="icon-button" data-provider-close-editor aria-label="关闭编辑抽屉"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
-        <p role="status" data-drawer-status></p><label>编辑供应商<select data-provider-editor><option value="">新建供应商</option>` + (data.providers.map(p=>html`<option value="${p.id}" ${editingId===p.id?'selected':''}>${p.name} · ${p.model}</option>`).join('')) + html`</select></label>
-        <form data-provider-form class="stacked-form">
-          <label>从内置预设填充<select data-provider-preset><option value="">手动填写</option>` + (presets.map(p=>html`<option value="${p.id}">${p.name} · ${p.baseUrl}</option>`).join('')) + html`</select></label>
-          <label>名称<input name="name" maxlength="100" required value="${editing?.name??''}" placeholder="例如：百炼工作通道"></label>
-          <label>接口与认证<select name="apiType">` + (Object.entries(protocolNames).map(([value,label])=>html`<option value="${value}" ${editing?.apiType===value?'selected':''}>${label}</option>`).join('')) + html`</select></label>
-          <label data-provider-auth-header ${editing?.apiType==='anthropic-messages'?'':'hidden'}>Anthropic 认证方式<select name="authHeader"><option value="default" ${authHeader==='default'?'selected':''}>API Key（x-api-key，标准协议）</option><option value="bearer" ${authHeader==='bearer'?'selected':''}>Bearer Token（仅 Claude 角色）</option></select></label>
-          <label data-provider-url ${editing?.apiType==='codex-login'?'hidden':''}>Base URL<input name="baseUrl" type="url" value="${editing?.baseUrl??''}" placeholder="供应商控制台提供的 API 基础地址"></label>
-          <label data-provider-key ${editing?.apiType==='codex-login'?'hidden':''}>API Key<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="${editing?.hasKey?'留空保留已保存的密钥':'本地回环服务可留空'}"><small>${editing?.hasKey?'密钥仅保存在本机应用数据目录，不回显；更换地址或协议需要重新填写。':'远程服务必须填写；本地回环服务可留空。'}</small></label>
-          <section data-provider-catalog hidden>
-            <div class="provider-heading"><strong data-provider-model-count>模型目录</strong><button type="button" class="text-action" data-provider-discover>刷新模型</button></div>
-            <p data-provider-discovery-status class="coord-muted" role="status"></p>
-            <input type="search" data-provider-model-search aria-label="搜索模型" placeholder="搜索模型名称或 ID" hidden>
-            <div data-provider-model-list></div>
-          </section>
-          <datalist id="provider-local-models"></datalist>
-          <label>默认模型 ID（可手填）<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
-          <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
-          <p data-provider-auth-hint class="coord-muted">${editing?.apiType==='codex-login'?'仅供 Codex 角色使用，读取已有 ChatGPT 登录；请填写该订阅支持的模型。不会执行登录、充值或更改本机配置。':''}</p>
-          <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label><p data-provider-target-hint class="coord-muted" role="status"></p><div class="provider-actions"><button class="primary-button">保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button><button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button></div>
-        </form>` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p><label class="settings-toggle"><input type="checkbox" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'');
+        <div class="provider-drawer-head"><h3 id="provider-editor-title">${editing?'编辑供应商':'新建供应商'}</h3><button type="button" class="icon-button" data-provider-close-editor aria-label="关闭编辑抽屉"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+        <form data-provider-form>
+          <div class="provider-scroll">
+            <label>切换供应商<select data-provider-editor form=""><option value="">新建供应商</option>` + (data.providers.map(p=>html`<option value="${p.id}" ${editingId===p.id?'selected':''}>${p.name} · ${p.model}</option>`).join('')) + html`</select></label>
+            <section class="provider-connection">
+              <h4>连接与认证</h4>
+              <label>从内置预设填充<select data-provider-preset><option value="">手动填写</option>` + (presets.map(p=>html`<option value="${p.id}">${p.name} · ${p.baseUrl}</option>`).join('')) + html`</select></label>
+              <label>名称<input name="name" maxlength="100" required value="${editing?.name??''}" placeholder="例如：百炼工作通道"></label>
+              <label>接口与认证<select name="apiType">` + (Object.entries(protocolNames).map(([value,label])=>html`<option value="${value}" ${editing?.apiType===value?'selected':''}>${label}</option>`).join('')) + html`</select></label>
+              <label data-provider-auth-header ${editing?.apiType==='anthropic-messages'?'':'hidden'}>Anthropic 认证方式<select name="authHeader"><option value="default" ${authHeader==='default'?'selected':''}>API Key（x-api-key，标准协议）</option><option value="bearer" ${authHeader==='bearer'?'selected':''}>Bearer Token（仅 Claude 角色）</option></select></label>
+              <label data-provider-url ${editing?.apiType==='codex-login'?'hidden':''}>Base URL<input name="baseUrl" type="url" value="${editing?.baseUrl??''}" placeholder="供应商控制台提供的 API 基础地址"></label>
+              <label data-provider-key ${editing?.apiType==='codex-login'?'hidden':''}>API Key<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="${editing?.hasKey?'留空保留已保存的密钥':'本地回环服务可留空'}"><small>${editing?.hasKey?'密钥仅保存在本机应用数据目录，不回显；更换地址或协议需要重新填写。':'远程服务必须填写；本地回环服务可留空。'}</small></label>
+              <p data-provider-auth-hint class="coord-muted">${editing?.apiType==='codex-login'?'仅供 Codex 角色使用，读取已有 ChatGPT 登录；请填写该订阅支持的模型。不会执行登录、充值或更改本机配置。':''}</p>
+            </section>
+            <section class="provider-models">
+              <h4>默认模型</h4>
+              <div data-provider-selection role="status"></div>
+              <section data-provider-catalog hidden>
+                <div class="provider-heading"><strong data-provider-model-count>模型目录</strong><button type="button" class="text-action" data-provider-discover>刷新模型</button></div>
+                <p data-provider-discovery-status class="coord-muted" role="status"></p>
+                <input type="search" data-provider-model-search aria-label="搜索模型" placeholder="搜索模型名称或 ID" hidden>
+                <div data-provider-model-list></div>
+              </section>
+              <datalist id="provider-local-models"></datalist>
+              <label>默认模型 ID（可手填）<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
+            </section>
+            <section class="provider-advanced">
+              <h4>高级参数</h4>
+              <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
+              <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label><p data-provider-target-hint class="coord-muted" role="status"></p>
+            </section>
+            ` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p><label class="settings-toggle"><input type="checkbox" form="" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'') + html`
+            <button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button>
+          </div>
+          <footer class="provider-actions">
+            <p role="status" data-drawer-status></p>
+            <button class="primary-button">保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
+          </footer>
+        </form>`;
       if(!drawer.open)drawer.showModal();
       const draft=drawerDrafts.get(editingId);
       if(draft){const form=drawer.querySelector<HTMLFormElement>('[data-provider-form]')!;restoreDrawerValues(form,draft);drawerDrafts.delete(editingId);}
@@ -204,27 +222,51 @@ export function providerCenter(container:HTMLElement,options:Options){
     const list=panel.querySelector<HTMLElement>('[data-provider-model-list]')!;
     const model=field('model'),context=field('contextWindow'),key=field('apiKey');
     let models:Model[]=[],previewId:string|undefined,timer=0,generation=0,connection='',touched=!!model.value;
+    const selection=form.querySelector<HTMLElement>('[data-provider-selection]')!;
+    function revealSelected(){
+      const selected=list.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if(!selected||!list.clientHeight)return;
+      const row=selected.getBoundingClientRect(),box=list.getBoundingClientRect();
+      if(row.top<box.top||row.bottom>box.bottom)list.scrollTop+=row.top-box.top-(box.height-row.height)/2;
+    }
     function drawModels(){
+      const current=editing?.model,chosen=model.value.trim();
+      selection.textContent=(current?'当前默认 · '+current:'')+
+        (current===chosen?'':(current?' → ':'')+(chosen?'待保存 · '+chosen:'请选择或手填模型 ID'))+
+        (chosen&&models.length&&!models.some(m=>m.id===chosen)?'（目录外）':'');
       const term=query.value.trim().toLowerCase();
       const visible=models.filter(m=>(m.id+' '+m.name).toLowerCase().includes(term));
       panel.querySelector('[data-provider-model-count]')!.textContent=models.length?(term?visible.length+' / ':'')+models.length+' 个模型':'模型目录';
       query.hidden=!models.length;
       (context as HTMLInputElement).readOnly=!!models.find(m=>m.id===model.value)?.contextWindow;
+      const scrollTop=list.scrollTop;
+      const focused=list.querySelector<HTMLButtonElement>(':focus')?.dataset.providerModel;
       list.replaceChildren();
       for(const item of visible){
         const button=document.createElement('button');
         button.type='button';button.dataset.providerModel=item.id;
         button.setAttribute('aria-pressed',String(model.value===item.id));
-        button.textContent=(model.value===item.id?'✓ ':'')+item.id+(item.name!==item.id?' · '+item.name:'')+(item.contextWindow?' · '+item.contextWindow+' tokens':'');
+        const info=document.createElement('span');
+        info.textContent=item.id;
+        const detail=[item.name!==item.id?item.name:'',item.contextWindow?item.contextWindow+' tokens':''].filter(Boolean).join(' · ');
+        if(detail){const meta=document.createElement('small');meta.textContent=detail;info.append(meta);}
+        button.append(info);
+        if(model.value===item.id||editing?.model===item.id){
+          const badge=document.createElement('strong');
+          badge.textContent=editing?.model===item.id?'当前默认':'已选择';button.append(badge);
+        }
         button.onclick=()=>{
           model.value=item.id;model.dispatchEvent(new Event('input'));
           list.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({preventScroll:true});
         };
         list.append(button);
+        if(focused===item.id)button.focus({preventScroll:true});
       }
+      list.scrollTop=scrollTop;
+      if(focused)revealSelected();
       if(term&&!visible.length)list.textContent='没有匹配的模型，可手填 ID。';
     }
-    query.oninput=drawModels;
+    query.oninput=()=>{list.scrollTop=0;drawModels();if(!query.value)revealSelected();};
     query.onkeydown=event=>{if(event.key==='Enter')event.preventDefault();};
     model.addEventListener('input',()=>{
       touched=true;context.value=String(models.find(m=>m.id===model.value)?.contextWindow??'');
@@ -245,6 +287,7 @@ export function providerCenter(container:HTMLElement,options:Options){
       }
       panel.hidden=!['openai-completions','openai-responses','anthropic-messages'].includes(apiType);
       if(panel.hidden)return;
+      if(!refresh)revealSelected();
       discover.disabled=true;
       let url:URL|undefined;try{url=new URL(baseUrl);}catch{}
       if(!url||!/^https?:\/\//i.test(baseUrl)||url.username||url.password||/[?#{}<>]/.test(baseUrl)){
@@ -260,13 +303,17 @@ export function providerCenter(container:HTMLElement,options:Options){
           const result=await request('/api/agent-providers/preview',{id:editing?.id,version:editing?.version??0,baseUrl,apiType,authHeader,apiKey:key.value});
           if(serial!==generation||!form.isConnected||!drawer.open)return;
           models=result.models;previewId=result.previewId;
-          if(!touched&&!model.value)model.value=models[0]!.id;
+          if(!touched&&!model.value)model.value=models[0]?.id??'';
           const chosen=models.find(m=>m.id===model.value);
           if(chosen?.contextWindow)context.value=String(chosen.contextWindow);
           else if((context as HTMLInputElement).readOnly)context.value='';
-          drawModels();message.textContent=chosen?'选择默认模型，保存后可在对话中切换。':'已保留手填模型，可从目录另选。';
+          drawModels();
+          if(!refresh&&!query.value)revealSelected();
+          const savedCount=same?(editing?.models?.length||1):0;
+          message.textContent=(chosen?'选择默认模型。':(model.value?'已保留目录外的默认值。':'请手填模型 ID。'))+
+            (savedCount?'已保存 '+savedCount+' 个，':'')+'本次探测到 '+models.length+' 个模型，保存后将更新供应商目录。';
         }catch(error){
-          if(serial===generation&&form.isConnected)message.textContent='读取失败：'+(error instanceof Error?error.message:String(error))+'。可刷新或手填模型 ID。';
+          if(serial===generation&&form.isConnected)message.textContent=(previewId?'仍沿用上次预览。':'')+'读取失败：'+(error instanceof Error?error.message:String(error))+'。可刷新或手填模型 ID。';
         }
       },refresh?0:500);
     }
