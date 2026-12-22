@@ -1015,10 +1015,10 @@ export function deleteEmployee(id) {
 }
 
 const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
-  projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers,
+  projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory,
   safeProfile, projectAtDirectory } = createProjectService(store, ensureMailbox);
 export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
-  projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers };
+  projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory };
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
 const { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
   createTaskService(store, {

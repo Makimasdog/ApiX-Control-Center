@@ -139,6 +139,31 @@ type FailedLogResult = {
   truncated: boolean;
 };
 
+type PrDiffResult = {
+  prNumber: number;
+  diff: string;
+  truncated: boolean;
+  totalChars: number;
+  files: string[];
+  additions: number;
+  deletions: number;
+  externalCommentAllowed: boolean;
+  note: string;
+};
+
+type BriefPreview = {
+  title: string;
+  agentId: string;
+  prompt: string;
+  requireAuthConfirm?: boolean;
+  localOnly?: boolean;
+  autoCommentGitHub?: boolean;
+  unauthorizedNoExternalSend?: boolean;
+  diffIncluded?: boolean;
+  ciSummary?: string;
+  targetFingerprint?: string;
+};
+
 export type ProjectGitHubController = {
   setProject(projectId: string): void;
   setAgents(agents: GitAgentCandidate[], selectedAgentId?: string): void;
@@ -191,6 +216,7 @@ export function mountProjectGitHub(
   let prs: PrListItem[] | null = null;
   let selectedPr: PrDetail | null = null;
   let failedLog: FailedLogResult | null = null;
+  let prDiff: PrDiffResult | null = null;
   let newPrOpen = false;
   let newPrBase = '';
   let newPrTitle = '';
@@ -198,7 +224,8 @@ export function mountProjectGitHub(
   let newPrDraft = false;
   let prPreview: PrPreview | null = null;
 
-  let briefPreview: {title: string; agentId: string; prompt: string} | null = null;
+  let briefPreview: BriefPreview | null = null;
+  let briefAuthConfirmed = false;
   let busy = false;
   let statusGen = 0;
   let listGen = 0;
@@ -442,6 +469,20 @@ export function mountProjectGitHub(
       `
       : '';
 
+    const prDiffHtml = prDiff
+      ? `
+        <div class="git-gh-log-box" data-gh-pr-diff>
+          <div class="git-gh-detail-head">
+            <span class="git-gh-subtitle">PR #${prDiff.prNumber} 脱敏代码差异（+${prDiff.additions} / -${prDiff.deletions}）</span>
+            <button type="button" class="outline-button git-gh-btn-xs" data-gh-close-diff>收起</button>
+          </div>
+          <div class="git-gh-note">${escapeText(prDiff.note)}${prDiff.truncated ? `（已从 ${prDiff.totalChars} 字符截断）` : ''}</div>
+          ${prDiff.files.length ? `<div class="git-gh-labels">${prDiff.files.slice(0, 12).map(f => `<span class="git-gh-pill">${escapeText(f)}</span>`).join('')}</div>` : ''}
+          <pre class="git-gh-pre is-compact" data-gh-pr-diff-text>${escapeText(prDiff.diff || '（空差异）')}</pre>
+        </div>
+      `
+      : '';
+
     const detailHtml = selectedPr
       ? `
         <div class="git-gh-detail" data-gh-pr-detail>
@@ -455,6 +496,14 @@ export function mountProjectGitHub(
             ${safeHref(selectedPr.url) ? `<a href="${safeHref(selectedPr.url)}" target="_blank" rel="noopener noreferrer">远端链接</a>` : ''}
           </div>
           <pre class="git-gh-pre">${escapeText(selectedPr.body || '（无正文）')}</pre>
+          <div class="git-gh-sublist">
+            <div class="git-gh-detail-head">
+              <span class="git-gh-subtitle">代码差异（按需读取）</span>
+              <button type="button" class="outline-button git-gh-btn-xs" data-gh-fetch-diff="${selectedPr.number}" ${busy ? 'disabled' : ''}>读取脱敏 PR 差异</button>
+            </div>
+            <div class="git-gh-note">仅在你主动点击后拉取受限脱敏 diff，不会自动外发。</div>
+          </div>
+          ${prDiffHtml}
           <div class="git-gh-sublist">
             <div class="git-gh-subtitle">CI 检查 (${selectedPr.checks.length})</div>
             ${
@@ -486,9 +535,15 @@ export function mountProjectGitHub(
           </div>
           <div class="git-gh-action-box">
             <label class="git-gh-label">
-              <span>按 Review / CI 意见继续修改（生成安全简报，不自动运行）</span>
+              <span>本地代码审查（读取脱敏差异，确认后经原授权流程进入本地会话，禁止自动向 GitHub 写评论）</span>
               <div class="git-gh-inline-row">
-                <select class="git-sync-select git-gh-agent-select" data-gh-agent-select aria-label="选择修复 Agent" ${busy ? 'disabled' : ''}>${agentOptionsMarkup()}</select>
+                <select class="git-sync-select git-gh-agent-select" data-gh-agent-select aria-label="选择审查或修复 Agent" ${busy ? 'disabled' : ''}>${agentOptionsMarkup()}</select>
+                <button type="button" class="outline-button git-gh-btn" data-gh-pr-review-brief="${selectedPr.number}" ${busy ? 'disabled' : ''}>发起代码审查</button>
+              </div>
+            </label>
+            <label class="git-gh-label">
+              <span>按 Review / CI 意见返工（自动附带相关 CI 失败摘要，不自动运行）</span>
+              <div class="git-gh-inline-row">
                 <button type="button" class="primary-button git-gh-btn" data-gh-pr-fix-brief="${selectedPr.number}" ${busy ? 'disabled' : ''}>生成修复简报</button>
               </div>
             </label>
@@ -520,16 +575,28 @@ export function mountProjectGitHub(
 
   function renderBriefBox(): string {
     if (!briefPreview) return '';
+    const badges = [
+      briefPreview.localOnly ? '<span class="git-gh-pill is-info">仅本地会话输出</span>' : '',
+      briefPreview.autoCommentGitHub === false ? '<span class="git-gh-pill is-ok">禁止自动写 GitHub 评论</span>' : '',
+      briefPreview.unauthorizedNoExternalSend ? '<span class="git-gh-pill is-error">未授权不外发</span>' : '',
+    ].filter(Boolean).join('');
+    const confirmHtml = briefPreview.requireAuthConfirm
+      ? `<label class="git-gh-checkbox"><input type="checkbox" data-gh-brief-auth-confirm ${briefAuthConfirmed ? 'checked' : ''}> 我确认经本地授权流程将以上脱敏内容填入目标 Agent 会话草稿，不会自动发送到 GitHub 或外发。</label>`
+      : '';
+    const sendDisabled = briefPreview.requireAuthConfirm && !briefAuthConfirmed;
     return `
       <div class="git-gh-confirm" data-gh-brief-box role="region" aria-label="安全执行简报预览">
         <div class="git-gh-detail-head">
           <span class="git-gh-confirm-title">${escapeText(briefPreview.title)}</span>
           <button type="button" class="outline-button git-gh-btn-xs" data-gh-brief-close>收起</button>
         </div>
-        <p class="git-gh-note">远端文本已用不可信数据边界隔离；点击「填入 Agent」仅预填草稿，不会自动发送或消耗额度。</p>
+        ${badges ? `<div class="git-gh-labels">${badges}</div>` : ''}
+        ${briefPreview.ciSummary ? `<div class="git-gh-note">CI 摘要：${escapeText(briefPreview.ciSummary)}</div>` : ''}
+        <p class="git-gh-note">远端文本已用不可信数据边界隔离；点击「填入 Agent 对话」仅预填本地会话草稿，不会自动发送、不会向 GitHub 写入评论或消耗额度。</p>
         <pre class="git-gh-pre is-compact" data-gh-brief-prompt>${escapeText(briefPreview.prompt)}</pre>
+        ${confirmHtml}
         <div class="git-gh-confirm-actions">
-          <button type="button" class="primary-button git-gh-btn" data-gh-brief-send>填入 Agent 对话</button>
+          <button type="button" class="primary-button git-gh-btn" data-gh-brief-send ${sendDisabled ? 'disabled' : ''}>${briefPreview.requireAuthConfirm ? '确认并填入本地会话' : '填入 Agent 对话'}</button>
           <button type="button" class="outline-button git-gh-btn" data-gh-brief-copy>复制简报</button>
         </div>
       </div>
@@ -661,6 +728,11 @@ export function mountProjectGitHub(
     if (target.matches('[data-gh-pr-draft]')) {
       newPrDraft = (target as HTMLInputElement).checked;
       prPreview = null;
+      return;
+    }
+    if (target.matches('[data-gh-brief-auth-confirm]')) {
+      briefAuthConfirmed = (target as HTMLInputElement).checked;
+      render();
     }
   });
 
@@ -721,6 +793,7 @@ export function mountProjectGitHub(
       if (next !== section) {
         section = next;
         briefPreview = null;
+        briefAuthConfirmed = false;
         render();
         if (section === 'issues' && !issues) void loadIssues();
         if (section === 'prs' && !prs) void loadPrs();
@@ -801,6 +874,7 @@ export function mountProjectGitHub(
           agentId: selectedAgentId,
         });
         briefPreview = {title: `Issue #${num} 执行简报`, agentId: res.agentId, prompt: res.prompt};
+        briefAuthConfirmed = false;
       });
       return;
     }
@@ -849,12 +923,28 @@ export function mountProjectGitHub(
         const data = await requestJson<{pr: PrDetail}>(`/api/projects/${encodeURIComponent(projectId)}/github/prs/${num}`);
         selectedPr = data.pr;
         failedLog = null;
+        prDiff = null;
       });
       return;
     }
     if (target.closest('[data-gh-pr-close-detail]')) {
       selectedPr = null;
       failedLog = null;
+      prDiff = null;
+      render();
+      return;
+    }
+
+    const diffBtn = target.closest<HTMLButtonElement>('[data-gh-fetch-diff]');
+    if (diffBtn) {
+      const num = Number(diffBtn.dataset.ghFetchDiff);
+      void withBusy(async () => {
+        prDiff = await requestJson<PrDiffResult>(`/api/projects/${encodeURIComponent(projectId)}/github/prs/${num}/diff`);
+      });
+      return;
+    }
+    if (target.closest('[data-gh-close-diff]')) {
+      prDiff = null;
       render();
       return;
     }
@@ -873,32 +963,92 @@ export function mountProjectGitHub(
       return;
     }
 
+    const reviewBtn = target.closest<HTMLButtonElement>('[data-gh-pr-review-brief]');
+    if (reviewBtn) {
+      const num = Number(reviewBtn.dataset.ghPrReviewBrief);
+      void withBusy(async () => {
+        const res = await requestJson<{
+          agentId: string;
+          prompt: string;
+          localOnly: boolean;
+          autoCommentGitHub: boolean;
+          unauthorizedNoExternalSend: boolean;
+          diffIncluded: boolean;
+          ciSummary: string;
+          targetFingerprint: string;
+        }>(`/api/projects/${encodeURIComponent(projectId)}/github/prs/${num}/review-brief`, {
+          agentId: selectedAgentId,
+          includeDiff: true,
+          includeFailedLog: true,
+          runId: failedLog?.runId ?? undefined,
+        });
+        briefAuthConfirmed = false;
+        briefPreview = {
+          title: `PR #${num} 本地代码审查简报`,
+          agentId: res.agentId,
+          prompt: res.prompt,
+          requireAuthConfirm: true,
+          localOnly: res.localOnly,
+          autoCommentGitHub: res.autoCommentGitHub,
+          unauthorizedNoExternalSend: res.unauthorizedNoExternalSend,
+          diffIncluded: res.diffIncluded,
+          ciSummary: res.ciSummary,
+          targetFingerprint: res.targetFingerprint,
+        };
+      });
+      return;
+    }
+
     const fixBtn = target.closest<HTMLButtonElement>('[data-gh-pr-fix-brief]');
     if (fixBtn) {
       const num = Number(fixBtn.dataset.ghPrFixBrief);
       void withBusy(async () => {
-        const res = await requestJson<{agentId: string; prompt: string}>(`/api/projects/${encodeURIComponent(projectId)}/github/prs/${num}/review-fix-brief`, {
+        const res = await requestJson<{
+          agentId: string;
+          prompt: string;
+          localOnly: boolean;
+          autoCommentGitHub: boolean;
+          unauthorizedNoExternalSend: boolean;
+          diffIncluded: boolean;
+          ciSummary: string;
+        }>(`/api/projects/${encodeURIComponent(projectId)}/github/prs/${num}/review-fix-brief`, {
           agentId: selectedAgentId,
           runId: failedLog?.runId ?? undefined,
+          includeDiff: Boolean(prDiff),
         });
-        briefPreview = {title: `PR #${num} Review/CI 修复简报`, agentId: res.agentId, prompt: res.prompt};
+        briefAuthConfirmed = false;
+        briefPreview = {
+          title: `PR #${num} Review/CI 修复简报`,
+          agentId: res.agentId,
+          prompt: res.prompt,
+          localOnly: res.localOnly,
+          autoCommentGitHub: res.autoCommentGitHub,
+          unauthorizedNoExternalSend: res.unauthorizedNoExternalSend,
+          diffIncluded: res.diffIncluded,
+          ciSummary: res.ciSummary,
+        };
       });
       return;
     }
 
     if (target.closest('[data-gh-brief-close]')) {
       briefPreview = null;
+      briefAuthConfirmed = false;
       render();
       return;
     }
     if (target.closest('[data-gh-brief-send]') && briefPreview) {
+      if (briefPreview.requireAuthConfirm && !briefAuthConfirmed) {
+        options.onBanner?.('未授权不外发：请先勾选确认框再填入本地会话草稿', 'error');
+        return;
+      }
       const detail = {projectId, agentId: briefPreview.agentId, prompt: briefPreview.prompt};
       if (options.onAgentBrief) {
         options.onAgentBrief(detail);
       } else {
         document.dispatchEvent(new CustomEvent('apix:bind-agent-project', {detail}));
       }
-      options.onBanner?.('已将安全简报填入目标 Agent 对话（未自动发送）', 'info');
+      options.onBanner?.('已将安全简报填入本地会话草稿（未自动发送，未向 GitHub 写入评论）', 'info');
       return;
     }
     if (target.closest('[data-gh-brief-copy]') && briefPreview) {
@@ -920,8 +1070,10 @@ export function mountProjectGitHub(
       prs = null;
       selectedPr = null;
       failedLog = null;
+      prDiff = null;
       prPreview = null;
       briefPreview = null;
+      briefAuthConfirmed = false;
       newIssueOpen = false;
       newPrOpen = false;
       newPrBase = '';

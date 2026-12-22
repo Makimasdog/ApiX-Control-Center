@@ -204,6 +204,15 @@ const gitController=mountProjectGit($('#assistant-git-pane'),{
     gitBadge.hidden=count<=0;
     gitBadge.textContent=count>99?'99+':String(count);
   },
+  onAgentBrief:({prompt})=>{
+    const input=$<HTMLTextAreaElement>('#assistant-input');
+    const existing=input.value.trim();
+    input.value=existing?`${existing}\n\n${prompt}`:prompt;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    tabs.returnToChat();
+    if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+    input.focus();
+  },
 });
 // 文件预览、源代码管理和角色过程共用右栏，临时切换不覆盖文件栏偏好。
 document.addEventListener('apix:open-agent-run',((event:CustomEvent<{workspace?:boolean}>)=>{

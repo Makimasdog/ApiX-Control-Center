@@ -713,3 +713,118 @@ export async function getProjectFileGitMarkers(rootDir, relativePath) {
   const fileStatus = statusLine.startsWith('A ') || statusLine.startsWith(' A') ? 'added' : 'modified';
   return { inGitRepo: true, fileStatus, added, modified, deleted };
 }
+
+const MAX_HISTORY_LIMIT = 20;
+const MAX_HISTORY_PATCH_CHARS = 1500;
+const HISTORY_RECORD_SEP = '\x1e';
+const HISTORY_FIELD_SEP = '\x1f';
+
+function parseBoundedPositiveInt(value, { fallback = null, min = 1, max = 1000000 } = {}) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const parsed = Number.parseInt(String(value), 10);
+  if (!Number.isFinite(parsed) || parsed < min) return fallback;
+  return Math.min(parsed, max);
+}
+
+function parseGitHistoryLog(raw, limit) {
+  if (!raw || !raw.trim()) return { commits: [], truncated: false };
+  const chunks = raw.split(HISTORY_RECORD_SEP).map(item => item.trim()).filter(Boolean);
+  const truncated = chunks.length > limit;
+  const commits = [];
+  for (const chunk of chunks.slice(0, limit)) {
+    const firstNewline = chunk.indexOf('\n');
+    const header = firstNewline >= 0 ? chunk.slice(0, firstNewline) : chunk;
+    const patchRaw = firstNewline >= 0 ? chunk.slice(firstNewline + 1).trim() : '';
+    const [hash = '', shortHash = '', author = '', date = '', ...subjectParts] = header.split(HISTORY_FIELD_SEP);
+    if (!hash && !shortHash) continue;
+    const patchTruncated = patchRaw.length > MAX_HISTORY_PATCH_CHARS;
+    const patch = patchTruncated ? patchRaw.slice(0, MAX_HISTORY_PATCH_CHARS) + '\n…（差异已截断）' : patchRaw;
+    commits.push({
+      hash: hash.trim(),
+      shortHash: (shortHash || hash.slice(0, 7)).trim(),
+      author: author.trim(),
+      date: date.trim(),
+      subject: subjectParts.join(HISTORY_FIELD_SEP).trim(),
+      patch,
+      patchTruncated,
+    });
+  }
+  return { commits, truncated };
+}
+
+export async function getProjectFileGitHistory(rootDir, params = {}) {
+  const relativePath = params?.path ?? '';
+  const limit = parseBoundedPositiveInt(params?.limit, { fallback: 10, min: 1, max: MAX_HISTORY_LIMIT });
+  const rawStart = parseBoundedPositiveInt(params?.startLine, { fallback: null, min: 1 });
+  const rawEnd = parseBoundedPositiveInt(params?.endLine, { fallback: null, min: 1 });
+  const startLine = rawStart;
+  const endLine = rawStart !== null ? Math.max(rawStart, rawEnd ?? rawStart) : null;
+  const range = startLine !== null && endLine !== null ? { startLine, endLine } : null;
+
+  const { rootReal, rel } = resolveExistingTarget(rootDir, relativePath);
+  if (!rel) {
+    return { inGitRepo: false, file: '', range, commits: [], truncated: false, emptyReason: '请选择要查看历史的文件' };
+  }
+  if (isSensitiveProjectPath(rel)) {
+    return { inGitRepo: false, sensitive: true, file: rel, range, commits: [], truncated: false, emptyReason: '敏感文件受保护，禁止查看 Git 历史' };
+  }
+
+  let repoRoot = '';
+  try {
+    repoRoot = (await runGit(rootReal, ['rev-parse', '--show-toplevel'])).trim();
+  } catch {
+    return { inGitRepo: false, file: rel, range, commits: [], truncated: false, emptyReason: '当前项目不是 Git 仓库' };
+  }
+  const absFile = join(rootReal, ...rel.split('/'));
+  const gitRel = relative(repoRoot, absFile).replace(/\\/g, '/');
+  if (gitRel.startsWith('..')) {
+    return { inGitRepo: false, file: rel, range, commits: [], truncated: false, emptyReason: '文件位于 Git 仓库之外' };
+  }
+
+  const format = `%x1e%H%x1f%h%x1f%an%x1f%ad%x1f%s`;
+  const baseArgs = ['log', '-n', String(limit + 1), '--no-color', '--no-ext-diff', '--no-textconv', '--date=short', `--pretty=format:${format}`];
+
+  if (range) {
+    try {
+      const out = await runGit(repoRoot, [...baseArgs, '-L', `${range.startLine},${range.endLine}:${gitRel}`]);
+      const parsed = parseGitHistoryLog(out, limit);
+      return {
+        inGitRepo: true,
+        scope: 'selection',
+        file: rel,
+        range,
+        commits: parsed.commits,
+        truncated: parsed.truncated,
+        emptyReason: parsed.commits.length === 0 ? '所选代码行暂无 Git 提交历史' : '',
+      };
+    } catch {
+      // Untracked file, unborn HEAD, or line range outside HEAD: fall back to file-level history or empty state.
+    }
+  }
+
+  try {
+    const out = await runGit(repoRoot, [...baseArgs, '--follow', '--', gitRel]);
+    const parsed = parseGitHistoryLog(out, limit);
+    return {
+      inGitRepo: true,
+      scope: 'file',
+      file: rel,
+      range,
+      commits: parsed.commits,
+      truncated: parsed.truncated,
+      emptyReason: parsed.commits.length === 0
+        ? (range ? '所选代码行与当前文件暂无 Git 提交历史（可能是新建或未提交文件）' : '该文件暂无 Git 提交历史')
+        : '',
+    };
+  } catch {
+    return {
+      inGitRepo: true,
+      scope: range ? 'selection' : 'file',
+      file: rel,
+      range,
+      commits: [],
+      truncated: false,
+      emptyReason: '当前仓库尚无提交记录或无法读取 Git 历史',
+    };
+  }
+}

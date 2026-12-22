@@ -71,6 +71,17 @@ const initialState = {
   failedLogs: {
     9001: 'Run npm test\nsrc/auth.ts:18:5\nError: Token expired\nExit code 1\nGH_TOKEN=ghp_secretvalue1234567890',
   },
+  prDiffs: {
+    101: [
+      'diff --git a/src/auth.ts b/src/auth.ts',
+      '--- a/src/auth.ts',
+      '+++ b/src/auth.ts',
+      '@@ -10,2 +10,4 @@ export function checkAuth(tok: string) {',
+      '-  return Boolean(tok);',
+      '+  const debugKey = "GH_TOKEN=ghp_ui_diff_secret_1234567890";',
+      '+  return Boolean(tok && debugKey);',
+    ].join('\n'),
+  },
 };
 await writeFile(stateFile, JSON.stringify(initialState, null, 2), 'utf8');
 
@@ -102,6 +113,11 @@ if (args[0] === 'pr' && args[1] === 'view') {
   const found = state.prs.find(p => p.number === Number(args[2]));
   if (!found) { console.error('not found'); process.exit(1); }
   console.log(JSON.stringify(found)); process.exit(0);
+}
+if (args[0] === 'pr' && args[1] === 'diff') {
+  const diff = state.prDiffs?.[Number(args[2])] ?? '';
+  if (!diff) { console.error('not found'); process.exit(1); }
+  console.log(diff); process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'create') {
   const num = state.nextPr++;
@@ -192,11 +208,29 @@ async function runViewport(width) {
       assert.equal((await git(repoDir, ['symbolic-ref', '--short', 'HEAD'])).trim(), 'feat/gh-ui-42');
     }
 
-    // Switch to PR & CI view, open PR #101, fetch failed log & generate review fix brief
+    // Switch to PR & CI view, open PR #101, verify PR diff is on-demand, redacted, and code review requires confirmation
     await ghPane.locator('[data-gh-section="prs"]').click();
     await ghPane.locator('[data-gh-pr-list]').getByText('#101').waitFor();
     await ghPane.locator('[data-gh-pr-open="101"]').click();
     await ghPane.locator('[data-gh-pr-detail]').waitFor({ state: 'visible' });
+    assert.equal(await ghPane.locator('[data-gh-pr-diff]').count(), 0, 'PR diff must not auto-load');
+    await ghPane.locator('[data-gh-fetch-diff="101"]').click();
+    await ghPane.locator('[data-gh-pr-diff]').waitFor({ state: 'visible' });
+    const diffText = await ghPane.locator('[data-gh-pr-diff-text]').textContent();
+    assert.ok(diffText.includes('checkAuth'));
+    assert.ok(!diffText.includes('ghp_ui_diff_secret'), 'Token in PR diff must be redacted');
+
+    await ghPane.locator('[data-gh-pr-review-brief="101"]').click();
+    await ghPane.locator('[data-gh-brief-box]').waitFor({ state: 'visible' });
+    const reviewBoxText = await ghPane.locator('[data-gh-brief-box]').textContent();
+    assert.ok(reviewBoxText.includes('仅本地会话输出'));
+    assert.ok(reviewBoxText.includes('禁止自动写 GitHub 评论'));
+    assert.ok(reviewBoxText.includes('未授权不外发'));
+    assert.ok(await ghPane.locator('[data-gh-brief-send]').isDisabled(), 'Code review brief must require explicit confirmation');
+    await ghPane.locator('[data-gh-brief-auth-confirm]').check();
+    assert.ok(!(await ghPane.locator('[data-gh-brief-send]').isDisabled()), 'Code review confirm enables local session fill');
+    await ghPane.locator('[data-gh-brief-close]').click();
+
     await ghPane.locator('[data-gh-fetch-log="9001"]').click();
     await ghPane.locator('[data-gh-failed-log]').waitFor({ state: 'visible' });
     const logText = await ghPane.locator('[data-gh-failed-log]').textContent();
@@ -205,6 +239,8 @@ async function runViewport(width) {
 
     await ghPane.locator('[data-gh-pr-fix-brief="101"]').click();
     await ghPane.locator('[data-gh-brief-box]').waitFor({ state: 'visible' });
+    const fixBoxText = await ghPane.locator('[data-gh-brief-prompt]').textContent();
+    assert.ok(fixBoxText.includes('CI 失败摘要'));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), `prs viewport ${width} overflowed`);
     await page.screenshot({ path: join(output, `github-prs-${width}.png`), animations: 'disabled' });
 
@@ -221,7 +257,8 @@ async function runViewport(width) {
 }
 
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, channel: process.env.APIX_BROWSER_CHANNEL })
+    .catch(() => chromium.launch({ headless: true, channel: 'msedge' }));
   await runViewport(1280);
   await runViewport(390);
   console.log('verify-project-github passed');

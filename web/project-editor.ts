@@ -52,15 +52,38 @@ type EditorBuffer = {
   conflict: { message: string; currentVersion: string; currentContent: string } | null;
 };
 
-export type SelectionActionKind = 'explain' | 'refactor' | 'fix' | 'test' | 'draft';
+export type SelectionActionKind = 'explain' | 'refactor' | 'fix' | 'issues' | 'test' | 'history' | 'draft';
 
 const SELECTION_ACTIONS: Array<{ id: SelectionActionKind; label: string; promptPrefix: string }> = [
   { id: 'explain', label: '解释', promptPrefix: '请解释以下代码的作用与关键逻辑：' },
   { id: 'refactor', label: '重构', promptPrefix: '请在不改变行为的前提下重构以下代码，说明改进点：' },
   { id: 'fix', label: '修复', promptPrefix: '请检查并修复以下代码中可能存在的问题：' },
+  { id: 'issues', label: '查找问题', promptPrefix: '请审查以下代码，查找潜在 Bug、边界条件、安全与并发风险，按严重度列出问题、原因及最小修复建议：' },
   { id: 'test', label: '测试', promptPrefix: '请为以下代码编写单元测试用例：' },
+  { id: 'history', label: 'Git 历史', promptPrefix: '' },
   { id: 'draft', label: '加入对话草稿', promptPrefix: '引用代码片段：' },
 ];
+
+type GitHistoryCommit = {
+  hash: string;
+  shortHash: string;
+  author: string;
+  date: string;
+  subject: string;
+  patch: string;
+  patchTruncated: boolean;
+};
+
+type GitHistoryPayload = {
+  inGitRepo: boolean;
+  scope?: 'selection' | 'file';
+  file: string;
+  range: { startLine: number; endLine: number } | null;
+  commits: GitHistoryCommit[];
+  truncated: boolean;
+  sensitive?: boolean;
+  emptyReason?: string;
+};
 
 export type ProjectEditorController = {
   openFile(projectId: string, payload: EditorFilePayload, options?: { line?: number; column?: number; endColumn?: number }): Promise<void>;
@@ -127,10 +150,13 @@ export function mountProjectEditor(
         <button type="button" class="editor-sel-btn" data-editor-sel-action="explain">解释</button>
         <button type="button" class="editor-sel-btn" data-editor-sel-action="refactor">重构</button>
         <button type="button" class="editor-sel-btn" data-editor-sel-action="fix">修复</button>
+        <button type="button" class="editor-sel-btn" data-editor-sel-action="issues">查找问题</button>
         <button type="button" class="editor-sel-btn" data-editor-sel-action="test">测试</button>
+        <button type="button" class="editor-sel-btn" data-editor-sel-action="history">Git 历史</button>
         <button type="button" class="editor-sel-btn" data-editor-sel-action="draft">加入对话草稿</button>
       </div>
     </div>
+    <div class="editor-history-panel" data-editor-history-panel hidden role="region" aria-label="选区 Git 历史"></div>
     <div class="editor-panes" data-editor-panes>
       <div class="editor-pane is-primary" data-editor-primary>
         <div class="editor-monaco-host" data-monaco-primary></div>
@@ -160,6 +186,7 @@ export function mountProjectEditor(
   const bannerEl = host.querySelector<HTMLElement>('[data-editor-banner]')!;
   const selBarEl = host.querySelector<HTMLElement>('[data-editor-selection-bar]')!;
   const selLabelEl = host.querySelector<HTMLElement>('[data-editor-selection-label]')!;
+  const historyPanelEl = host.querySelector<HTMLElement>('[data-editor-history-panel]')!;
   const panesEl = host.querySelector<HTMLElement>('[data-editor-panes]')!;
   const primaryMount = host.querySelector<HTMLElement>('[data-monaco-primary]')!;
   const overlayEl = host.querySelector<HTMLElement>('[data-editor-overlay]')!;
@@ -177,6 +204,7 @@ export function mountProjectEditor(
   let secondaryKey = '';
   let disposed = false;
   let markerGen = 0;
+  let historyGen = 0;
 
   const buffers = new Map<string, EditorBuffer>();
   const modelListeners = new Map<string, { dispose(): void }>();
@@ -212,6 +240,7 @@ export function mountProjectEditor(
       copyBtn.disabled = true;
       bannerEl.hidden = true;
       selBarEl.hidden = true;
+      historyPanelEl.hidden = true;
       return;
     }
     pathEl.textContent = buf.path;
@@ -264,7 +293,86 @@ export function mountProjectEditor(
     return `${action.promptPrefix}\n文件：\`${buf.path}\`（${rangeLabel}）\n\`\`\`${buf.language}\n${code}\n\`\`\``;
   }
 
+  function renderGitHistoryLoading(path: string, startLine: number, endLine: number): void {
+    const rangeLabel = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`;
+    historyPanelEl.hidden = false;
+    historyPanelEl.innerHTML =
+      `<div class="editor-history-head">` +
+      `<span class="editor-history-title">Git 历史 · <code>${escapeText(path)}</code>（${escapeText(rangeLabel)}）</span>` +
+      `<button type="button" class="editor-sel-btn" data-editor-history-close>收起</button>` +
+      `</div>` +
+      `<p class="editor-history-empty">正在读取受限 Git 历史…</p>`;
+  }
+
+  function renderGitHistoryResult(data: GitHistoryPayload): void {
+    const rangeLabel = data.range
+      ? (data.range.startLine === data.range.endLine ? `L${data.range.startLine}` : `L${data.range.startLine}-L${data.range.endLine}`)
+      : '全文件';
+    const scopeText = data.scope === 'file' ? '（回退为文件历史）' : '';
+    const countBadge = data.commits.length
+      ? `${data.commits.length} 条${data.truncated ? '（已截断）' : ''}`
+      : '0 条';
+    historyPanelEl.hidden = false;
+    const header =
+      `<div class="editor-history-head">` +
+      `<span class="editor-history-title">Git 历史 · <code>${escapeText(data.file)}</code>（${escapeText(rangeLabel)}）${escapeText(scopeText)} · ${escapeText(countBadge)}</span>` +
+      `<button type="button" class="editor-sel-btn" data-editor-history-close>收起</button>` +
+      `</div>`;
+    if (!data.inGitRepo || data.commits.length === 0) {
+      const reason = data.emptyReason || (!data.inGitRepo ? '当前项目不是 Git 仓库' : '暂无 Git 提交历史');
+      historyPanelEl.innerHTML = header + `<p class="editor-history-empty" data-editor-history-empty>${escapeText(reason)}</p>`;
+      return;
+    }
+    const items = data.commits.map(c =>
+      `<details class="editor-history-item">` +
+      `<summary class="editor-history-summary">` +
+      `<code class="editor-history-sha">${escapeText(c.shortHash)}</code>` +
+      `<span class="editor-history-subject">${escapeText(c.subject || '（无提交说明）')}</span>` +
+      `<span class="editor-history-meta">${escapeText(c.author)} · ${escapeText(c.date)}</span>` +
+      `</summary>` +
+      (c.patch ? `<pre class="editor-history-patch">${escapeText(c.patch)}</pre>` : '') +
+      `</details>`,
+    ).join('');
+    historyPanelEl.innerHTML = header + `<div class="editor-history-list" data-editor-history-list>${items}</div>`;
+  }
+
+  async function viewSelectionGitHistory(sourceEditor?: MonacoEditorInstance): Promise<void> {
+    const editor = sourceEditor ?? primaryEditor;
+    const buf = getActiveBuffer();
+    if (!editor || !buf) return;
+    if (buf.sensitive) {
+      historyPanelEl.hidden = false;
+      historyPanelEl.innerHTML =
+        `<div class="editor-history-head"><span class="editor-history-title">Git 历史</span><button type="button" class="editor-sel-btn" data-editor-history-close>收起</button></div>` +
+        `<p class="editor-history-empty" data-editor-history-empty>敏感文件受保护，禁止查看 Git 历史</p>`;
+      return;
+    }
+    const sel = editor.getSelection();
+    const startLine = sel ? sel.startLineNumber : 1;
+    const endLine = sel ? sel.endLineNumber : startLine;
+    const gen = ++historyGen;
+    renderGitHistoryLoading(buf.path, startLine, endLine);
+    try {
+      const url = `/api/projects/${encodeURIComponent(buf.projectId)}/files/git-history?path=${encodeURIComponent(buf.path)}&startLine=${startLine}&endLine=${endLine}&limit=10`;
+      const res = await fetch(url);
+      const data = (await res.json()) as GitHistoryPayload & { error?: string };
+      if (gen !== historyGen || bufferKey(buf.projectId, buf.path) !== activeKey) return;
+      if (!res.ok) throw new Error(data.error ?? '读取 Git 历史失败');
+      renderGitHistoryResult(data);
+    } catch (err) {
+      if (gen !== historyGen) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      historyPanelEl.innerHTML =
+        `<div class="editor-history-head"><span class="editor-history-title">Git 历史</span><button type="button" class="editor-sel-btn" data-editor-history-close>收起</button></div>` +
+        `<p class="editor-history-empty" data-editor-history-empty>${escapeText(msg)}</p>`;
+    }
+  }
+
   function sendSelectionAction(actionId: SelectionActionKind, sourceEditor?: MonacoEditorInstance): void {
+    if (actionId === 'history') {
+      void viewSelectionGitHistory(sourceEditor);
+      return;
+    }
     const editor = sourceEditor ?? primaryEditor;
     const buf = getActiveBuffer();
     if (!editor || !buf || buf.sensitive) return;
@@ -759,6 +867,10 @@ export function mountProjectEditor(
     const selBtn = target.closest<HTMLButtonElement>('[data-editor-sel-action]');
     if (selBtn) {
       sendSelectionAction(selBtn.dataset.editorSelAction as SelectionActionKind);
+      return;
+    }
+    if (target.closest('[data-editor-history-close]')) {
+      historyPanelEl.hidden = true;
     }
   });
 

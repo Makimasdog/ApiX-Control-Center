@@ -10,6 +10,7 @@ import {
   searchProjectFiles,
   replaceInProjectFiles,
   getProjectFileGitMarkers,
+  getProjectFileGitHistory,
 } from './project-editor.mjs';
 
 export function createProjectService({ db, row, rows, now }, ensureMailbox) {
@@ -129,6 +130,10 @@ export function createProjectService({ db, row, rows, now }, ensureMailbox) {
     return getProjectFileGitMarkers(requireProject(projectId).path, relativePath);
   }
 
+  function projectFileGitHistory(projectId, params = {}) {
+    return getProjectFileGitHistory(requireProject(projectId).path, params);
+  }
+
   return {
     createConversation,
     renameConversation,
@@ -144,6 +149,7 @@ export function createProjectService({ db, row, rows, now }, ensureMailbox) {
     projectFileSearch,
     projectFileReplace,
     projectFileGitMarkers,
+    projectFileGitHistory,
     safeProfile,
     projectAtDirectory,
   };

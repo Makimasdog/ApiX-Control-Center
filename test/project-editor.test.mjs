@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   createProjectEntry,
+  getProjectFileGitHistory,
   getProjectFileGitMarkers,
   isSensitiveProjectPath,
   moveProjectEntry,
@@ -209,6 +210,50 @@ test('getProjectFileGitMarkers returns added, modified, deleted, and untracked m
     assert.deepEqual(untracked.added, [{ startLine: 1, endLine: 3 }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('getProjectFileGitHistory reads bounded selection history, supports non-Git empty state, and protects secrets', async () => {
+  const gitRoot = makeTempDir('apix-editor-history-');
+  const plainRoot = makeTempDir('apix-editor-nogit-');
+  try {
+    // Non-Git empty state
+    writeFileSync(join(plainRoot, 'notes.txt'), 'hello\nworld\n', 'utf8');
+    const nonGit = await getProjectFileGitHistory(plainRoot, { path: 'notes.txt', startLine: 1, endLine: 2 });
+    assert.equal(nonGit.inGitRepo, false);
+    assert.equal(nonGit.commits.length, 0);
+    assert.match(nonGit.emptyReason, /不是 Git 仓库/);
+
+    // Git repo with multiple commits
+    execFileSync('git', ['init'], { cwd: gitRoot, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.local'], { cwd: gitRoot, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: gitRoot, stdio: 'ignore' });
+    writeFileSync(join(gitRoot, 'calc.ts'), 'export function add(a: number, b: number) {\n  return a + b;\n}\n', 'utf8');
+    writeFileSync(join(gitRoot, '.env'), 'SECRET=1\n', 'utf8');
+    execFileSync('git', ['add', 'calc.ts'], { cwd: gitRoot, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: add initial calc'], { cwd: gitRoot, stdio: 'ignore' });
+
+    writeFileSync(join(gitRoot, 'calc.ts'), 'export function add(a: number, b: number) {\n  return Math.trunc(a + b);\n}\n', 'utf8');
+    execFileSync('git', ['add', 'calc.ts'], { cwd: gitRoot, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'fix: truncate result'], { cwd: gitRoot, stdio: 'ignore' });
+
+    const history = await getProjectFileGitHistory(gitRoot, { path: 'calc.ts', startLine: 2, endLine: 2, limit: 1 });
+    assert.equal(history.inGitRepo, true);
+    assert.equal(history.scope, 'selection');
+    assert.equal(history.commits.length, 1);
+    assert.equal(history.truncated, true);
+    assert.match(history.commits[0].subject, /truncate result/);
+    assert.ok(history.commits[0].patch.includes('Math.trunc'));
+
+    const sensitive = await getProjectFileGitHistory(gitRoot, { path: '.env', startLine: 1, endLine: 1 });
+    assert.equal(sensitive.inGitRepo, false);
+    assert.equal(sensitive.sensitive, true);
+    assert.equal(sensitive.commits.length, 0);
+
+    await assert.rejects(() => getProjectFileGitHistory(gitRoot, { path: '../outside.ts' }), /项目目录之外/);
+  } finally {
+    rmSync(gitRoot, { recursive: true, force: true });
+    rmSync(plainRoot, { recursive: true, force: true });
   }
 });
 

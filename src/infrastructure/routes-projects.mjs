@@ -1,4 +1,4 @@
-import { projectWorktrees, projectGit, projectGitSync, projectGitHub, sshWorkspace, projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
+import { projectWorktrees, projectGit, projectGitSync, projectGitHub, sshWorkspace, projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
 import { get, post, configLimit, messageLimit } from './route-definition.mjs';
 
 const editorSaveLimit = [2 * 1024 * 1024, true];
@@ -11,6 +11,7 @@ export const projectsRoutes = [
   post(/^\/api\/projects\/([^/]+)\/files\/search$/,({m,body})=>projectFileSearch(m[1],body),configLimit,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/files\/replace$/,({m,body})=>projectFileReplace(m[1],body),configLimit,{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/files\/git-markers$/,({m,query})=>projectFileGitMarkers(m[1],query.get('path')??''),{strictOwner:true}),
+  get(/^\/api\/projects\/([^/]+)\/files\/git-history$/,({m,query})=>projectFileGitHistory(m[1],{path:query.get('path')??'',startLine:query.get('startLine'),endLine:query.get('endLine'),limit:query.get('limit')}),{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/worktrees$/,({m,body})=>projectWorktrees(m[1],body),undefined,{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/git\/status$/,({m})=>projectGit.getStatus(m[1]),{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/git\/diff$/,({m,query})=>projectGit.getDiff(m[1],{path:query.get('path')??'',scope:query.get('scope')??'unstaged'}),{strictOwner:true}),
@@ -42,10 +43,12 @@ export const projectsRoutes = [
   post(/^\/api\/projects\/([^/]+)\/github\/issues\/(\d+)\/agent-brief$/,({m,body})=>projectGitHub.createIssueAgentBrief(m[1],Number(m[2]),body),undefined,{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/github\/prs$/,({m,query})=>projectGitHub.listPrs(m[1],{state:query.get('state')??'open',limit:query.get('limit')??30}),{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/github\/prs\/(\d+)$/,({m})=>projectGitHub.getPrDetail(m[1],Number(m[2])),{strictOwner:true}),
+  get(/^\/api\/projects\/([^/]+)\/github\/prs\/(\d+)\/diff$/,({m})=>projectGitHub.getPrDiff(m[1],Number(m[2])),{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/github\/prs\/(\d+)\/checks$/,({m})=>projectGitHub.getPrChecks(m[1],Number(m[2])),{strictOwner:true}),
   get(/^\/api\/projects\/([^/]+)\/github\/runs\/(\d+)\/failed-log$/,({m})=>projectGitHub.getFailedRunLog(m[1],Number(m[2])),{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/github\/prs\/preview$/,({m,body})=>projectGitHub.previewPr(m[1],body),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/github\/prs$/,({m,body})=>projectGitHub.createPr(m[1],body),undefined,{strictOwner:true}),
+  post(/^\/api\/projects\/([^/]+)\/github\/prs\/(\d+)\/review-brief$/,({m,body})=>projectGitHub.createPrReviewBrief(m[1],Number(m[2]),body),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/github\/prs\/(\d+)\/review-fix-brief$/,({m,body})=>projectGitHub.createReviewFixBrief(m[1],Number(m[2]),body),undefined,{strictOwner:true}),
   // SSH 远程项目工作区（全部要求 strictOwner + 项目 full_access）
   get(/^\/api\/projects\/([^/]+)\/ssh\/hosts$/,({m})=>sshWorkspace.listHosts(m[1]),{strictOwner:true}),

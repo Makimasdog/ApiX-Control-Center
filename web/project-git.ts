@@ -124,6 +124,7 @@ export function mountProjectGit(
     onDiffRestoreFailed?: (scope: string, path: string, message: string) => void;
     onDiffScroll?: (scope: string, path: string, scrollTop: number) => void;
     getDiffScroll?: (scope: string, path: string) => number;
+    onAgentBrief?: (detail: {projectId: string; agentId: string; prompt: string}) => void;
   } = {},
 ): ProjectGitController {
   host.innerHTML = html`
@@ -219,6 +220,7 @@ export function mountProjectGit(
       commits = null;
       void refresh();
     },
+    onAgentBrief: options.onAgentBrief,
   });
 
   function syncVisibility() {

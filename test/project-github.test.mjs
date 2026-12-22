@@ -80,6 +80,13 @@ if (args[0] === 'pr' && args[1] === 'view') {
   console.log(JSON.stringify(found));
   save(); process.exit(0);
 }
+if (args[0] === 'pr' && args[1] === 'diff') {
+  const num = Number(args[2]);
+  const diff = state.prDiffs?.[num] ?? '';
+  if (!diff) { console.error('diff not found'); save(); process.exit(1); }
+  console.log(diff);
+  save(); process.exit(0);
+}
 if (args[0] === 'pr' && args[1] === 'create') {
   const num = state.nextPr++;
   const url = 'https://github.com/' + state.repo.nameWithOwner + '/pull/' + num;
@@ -192,6 +199,18 @@ async function setupFixture({ mode = 'full_access', authenticated = true } = {})
     ],
     failedLogs: {
       9001: 'Run npm test\nsrc/auth.ts:18:5\nError: Token expired Bearer eyJhbGciOiJIUzI1NiJ9.abcdef\nExit code 1\nGH_TOKEN=ghp_99999999999999999999',
+    },
+    prDiffs: {
+      101: [
+        'diff --git a/src/auth.ts b/src/auth.ts',
+        '--- a/src/auth.ts',
+        '+++ b/src/auth.ts',
+        '@@ -15,3 +15,5 @@ export function verifyToken(token: string) {',
+        '-  return Boolean(token);',
+        '+  const fallback = "GH_TOKEN=ghp_diffsecret1234567890abcdef";',
+        '+  if (!token || !fallback) throw new Error("missing");',
+        '+  return token.length > 8;',
+      ].join('\n'),
     },
     calls: [],
   };
@@ -369,12 +388,50 @@ test('PR preview blocks unpushed branch without auto-push; creates after explici
     assert.doesNotMatch(logRes.log, /ghp_9999999999/);
     assert.doesNotMatch(logRes.log, /eyJhbGciOiJIUzI1NiJ9/);
 
-    // Review + CI fix brief
+    // Review + CI fix brief (explicit runId)
     const fixBrief = await fx.gh.createReviewFixBrief('p1', 101, { agentId: 'assistant', runId: 9001 });
     assert.equal(fixBrief.autoStarted, false);
+    assert.equal(fixBrief.autoCommentGitHub, false);
     assert.match(fixBrief.prompt, /请补单测并处理空值/);
     assert.match(fixBrief.prompt, /BEGIN_UNTRUSTED_GITHUB_DATA/);
     assert.doesNotMatch(fixBrief.prompt, /ghp_9999999999/);
+
+    // Review + CI fix brief auto-attaches failed CI summary even without explicit runId
+    const autoFixBrief = await fx.gh.createReviewFixBrief('p1', 101, { agentId: 'assistant' });
+    assert.equal(autoFixBrief.ciFailedCount, 1);
+    assert.deepEqual(autoFixBrief.ciRunIds, [9001]);
+    assert.match(autoFixBrief.ciSummary, /Run #9001/);
+    assert.match(autoFixBrief.prompt, /src\/auth\.ts:18:5/);
+    assert.doesNotMatch(autoFixBrief.prompt, /ghp_9999999999/);
+
+    // On-demand bounded redacted PR diff
+    const diffRes = await fx.gh.getPrDiff('p1', 101);
+    assert.equal(diffRes.prNumber, 101);
+    assert.equal(diffRes.externalCommentAllowed, false);
+    assert.deepEqual(diffRes.files, ['src/auth.ts']);
+    assert.equal(diffRes.additions, 3);
+    assert.equal(diffRes.deletions, 1);
+    assert.match(diffRes.diff, /verifyToken/);
+    assert.doesNotMatch(diffRes.diff, /ghp_diffsecret1234567890/);
+    assert.match(diffRes.diff, /REDACTED/);
+
+    // Local code review brief includes redacted diff & CI failure summary and forbids GitHub comments
+    const reviewBrief = await fx.gh.createPrReviewBrief('p1', 101, { agentId: 'assistant' });
+    assert.equal(reviewBrief.autoStarted, false);
+    assert.equal(reviewBrief.autoCommentGitHub, false);
+    assert.equal(reviewBrief.localOnly, true);
+    assert.equal(reviewBrief.unauthorizedNoExternalSend, true);
+    assert.equal(reviewBrief.diffIncluded, true);
+    assert.equal(reviewBrief.ciFailedCount, 1);
+    assert.match(reviewBrief.prompt, /禁止自动向 GitHub 写入评论/);
+    assert.match(reviewBrief.prompt, /未获用户明确授权不得外发/);
+    assert.match(reviewBrief.prompt, /src\/auth\.ts/);
+    assert.doesNotMatch(reviewBrief.prompt, /ghp_diffsecret1234567890/);
+    assert.doesNotMatch(reviewBrief.prompt, /ghp_9999999999/);
+
+    // Ensure no GitHub write comment/review calls were ever made
+    const calls = await fx.readCalls();
+    assert.equal(calls.some(args => args[0] === 'pr' && (args[1] === 'comment' || args[1] === 'review')), false);
   } finally {
     await fx.cleanup();
   }

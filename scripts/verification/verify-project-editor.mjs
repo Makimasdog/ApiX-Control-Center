@@ -25,7 +25,8 @@ try {
     /* ignore if git unavailable in minimal env */
   }
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, channel: process.env.APIX_BROWSER_CHANNEL })
+    .catch(() => chromium.launch({ headless: true, channel: 'msedge' }));
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   const cspErrors = [];
   const externalRequests = [];
@@ -117,7 +118,7 @@ try {
   const initialDisk = readFileSync(join(fixture.project, 'editor-demo.ts'), 'utf8');
   assert.match(initialDisk, /addedLine/);
 
-  // Verify selection action bar fills draft without auto-sending
+  // Verify selection action bar fills draft without auto-sending (explain & find issues)
   await page.locator('.monaco-editor').first().click();
   await page.keyboard.press('Control+A');
   await page.locator('[data-editor-selection-bar]').waitFor({ timeout: 5000 });
@@ -127,6 +128,19 @@ try {
   assert.match(draftValue, /editor-demo\.ts/);
   assert.equal(sentMessages.length, 0, '选区菜单不得自动发送消息');
 
+  await page.locator('[data-editor-sel-action="issues"]').click();
+  const issueDraft = await page.locator('#draft').inputValue();
+  assert.match(issueDraft, /查找潜在 Bug|风险/);
+  assert.equal(sentMessages.length, 0, '查找问题不得自动发送消息');
+
+  // Verify selection Git history panel loads bounded commits
+  await page.locator('[data-editor-sel-action="history"]').click();
+  await page.locator('[data-editor-history-panel]').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('[data-editor-history-list]').waitFor({ state: 'visible', timeout: 5000 });
+  const historyText = await page.locator('[data-editor-history-panel]').textContent();
+  assert.match(historyText, /init/);
+  await page.locator('[data-editor-history-close]').click();
+
   // Verify 390px narrow viewport does not blow out horizontally
   await page.setViewportSize({ width: 390, height: 844 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -135,7 +149,7 @@ try {
   assert.equal(externalRequests.length, 0, `不得联网加载资源: ${externalRequests.join(', ')}`);
   assert.equal(cspErrors.length, 0, `存在 CSP/Worker 错误: ${cspErrors.join(' | ')}`);
 
-  console.log('Monaco 编辑器隔离浏览器验收通过（零外链、零 CSP 错误、分栏/敏感文件/选区草稿/390px 通过）');
+  console.log('Monaco 编辑器隔离浏览器验收通过（零外链、零 CSP 错误、分栏/敏感文件/选区查找问题与Git历史/390px 通过）');
 } finally {
   await browser?.close();
   await fixture.close();
