@@ -9,6 +9,7 @@ import {mountAgentNavigator} from './dist/web/agent-navigator.js';
 import {html} from './dist/web/html.js';
 import './dist/web/agent-run-view.js';
 import {showTaskEvents} from './dist/web/task-events.js';
+import {mountWorkspaceShell} from './dist/web/workspace-shell.js';
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const icon = (name) => html`<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
@@ -105,6 +106,7 @@ function setNavigation(open, restoreFocus = false) {
   document.body.toggleAttribute("data-navigation-open", expanded);
   navigation.inert = compactNavigation.matches && !expanded;
   $("#main-content").inert = expanded;
+  $(".workspace-toolbar").inert = expanded;
   $("#assistant-menu")?.setAttribute("aria-expanded", String(expanded));
   navigationToggle.setAttribute("aria-expanded", String(expanded));
   navigationToggle.setAttribute("aria-label", expanded ? "关闭导航" : "打开导航");
@@ -428,7 +430,7 @@ document.addEventListener("click", async (event) => {
   }
   else if (d.selectProject) {
     await selectProject(d.selectProject);
-    if (!["workspace", "missions", "coordinator"].includes(currentPage)) go("assistant");
+    if (document.body.dataset.workspaceView === "A" && !["workspace", "missions", "coordinator"].includes(currentPage)) go("assistant");
     else if (document.body.hasAttribute("data-navigation-open")) setNavigation(false, true);
   }
   else if (d.editProject) openEditor("project", d.editProject);
@@ -828,6 +830,13 @@ async function openTask(id, showDetails = false) {
     $("#task-details-dialog").showModal();
   } catch (error) { toast(error.message); }
 }
+document.addEventListener("apix:open-external-conversation", async (event) => {
+  const { projectId, conversationId } = event.detail;
+  if (projectId !== selectedProjectId || !conversationId) return;
+  selectConversation(conversationId);
+  go('workspace');
+  await refresh();
+});
 document.addEventListener("apix:select-project", (event) => void selectProject(event.detail));
 document.addEventListener("apix:bind-agent-project", (event) => {
   const { projectId, agentId } = event.detail ?? {};
@@ -948,3 +957,6 @@ document.addEventListener("keydown", (event) => {
     archivedPopover.querySelector("summary")?.focus();
   }
 });
+
+// 工作台外壳：三视图切换、导航轨、右侧面板入口与外观入口接线。
+window.apixWorkspaceShell = mountWorkspaceShell(go);

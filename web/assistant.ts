@@ -1,3 +1,4 @@
+import {sessionAccess} from './session-tools.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
 import {systemMessage} from './display-terms.js';
 import {interactionForm,type RuntimeInteraction} from './runtime-interaction-form.js';
@@ -43,6 +44,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
   </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-compose-toolbar">
   <div class="assistant-compose-mode">
+    <label class="ws-agent-pick" title="选择执行任务的 Agent"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><select id="assistant-agent-select" aria-label="执行 Agent"><option value="builtin">内置助手 ApiX</option></select></label><span id="assistant-agent-hint" class="ws-agent-hint" role="status"></span>
     <div class="assistant-work-mode">
       <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
         <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
@@ -67,7 +69,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
     <button type="submit" class="send-button" aria-label="发送给 ApiX"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg><span aria-hidden="true">…</span></button>
   </div>
 </div>
-</form><div class="workspace-context"><p id="assistant-compose-project" class="assistant-compose-project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><button type="button" class="text-action" id="assistant-compose-project-name">选择项目</button></p><span id="assistant-msg-count" class="assistant-msg-count" hidden></span><strong hidden id="assistant-project">主对话</strong><span id="assistant-status" class="assistant-status"><i class="assistant-status-dot" data-status="idle" aria-hidden="true"></i><span id="assistant-status-text">等待消息</span></span></div><p id="assistant-mode-source" class="assistant-mode-source" hidden></p><small id="assistant-mode-hint" title="自动执行可修改文件、运行命令和测试，可能产生模型费用。">自动执行（可修改文件、运行命令）· 可能产生费用</small><p id="assistant-channel-hint" hidden>此对话来自外部渠道，请通过原渠道继续。</p></div></section><aside id="assistant-files-pane" class="workspace-files-pane" aria-label="项目文件树与预览" hidden></aside><aside id="assistant-git-pane" class="workspace-git-pane" aria-label="源代码管理" hidden></aside><aside id="assistant-inspector" class="assistant-inspector"><header class="workspace-files-bar"><button type="button" class="files-bar-btn" id="inspector-files" title="切换到文件树" aria-label="切换到文件树"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></button><h2>工作详情</h2><button type="button" class="files-bar-btn" id="inspector-close" title="收起详情" aria-label="收起详情"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header><section><h3>Node/npm 项目接入</h3><button id="npm-diagnose" type="button" class="outline-button">只读诊断项目</button><div id="npm-diagnosis"></div><form id="npm-proposal"><label>允许修改的源码路径（逗号分隔）<input name="paths" value="src" maxlength="1000" required></label><label><input name="network" type="checkbox">批准 npm 公共仓库下载（不包含安装脚本或模型费用）</label><button type="submit" class="outline-button">生成准备与检查方案</button></form><div id="npm-plan"></div></section><p id="assistant-inspect-status">选择项目后开始对话。</p><section><h3>工具与角色</h3><div id="assistant-activity"></div><div id="assistant-child"></div></section><section><h3>本任务交付</h3><div id="assistant-delivery"></div><details><summary>开始下一任务</summary><form id="assistant-task-form"><input name="description" maxlength="4000" placeholder="下一任务目标" aria-label="下一任务目标" required><button type="submit" class="outline-button">开始下一任务并发送</button></form></details></section><section><h3>本会话文件改动</h3><div id="assistant-changes" aria-live="polite">打开详情后读取本会话改过的文件。</div></section><section><h3>Token 用量与优化</h3><button id="assistant-usage-refresh" type="button" class="outline-button">刷新任务用量</button><div id="assistant-usage" aria-live="polite">选择对话后查看任务用量。</div><form id="assistant-optimization"><label>上下文模式<select name="mode"><option value="standard">标准</option><option value="saving">节省</option></select></label><label id="assistant-prompt-strategy" hidden>输入布局<select name="promptStrategy"><option value="legacy">现有布局</option><option value="stable-prefix-v1">稳定布局（试验）</option></select></label><button type="submit" class="outline-button">应用模式</button><small>节省模式按需加载工具参数并折叠较旧结果；完整记录可回读。空闲且安全状态已确认时可修改。</small></form><p id="assistant-optimization-status" role="status"></p></section><section><h3>上下文占用</h3><button id="assistant-context-refresh" type="button" class="outline-button">查看上下文占用</button><div id="assistant-budget" aria-live="polite"></div><form id="assistant-compact"><label>压缩时重点保留<textarea name="focus" maxlength="2000" placeholder="例如：验收标准、未完成事项和文件引用"></textarea></label><button type="submit" class="outline-button">压缩历史</button><small>调用当前模型，按现有费用预算执行；原始记录保留。</small></form></section><section><h3>工作摘要</h3><pre id="assistant-context">暂无压缩摘要；原始记录持续保存。</pre></section><section><h3>项目记忆</h3><div id="assistant-notes"></div><details><summary>添加或修改记忆</summary><form id="assistant-memory"><input name="title" placeholder="记忆标题" maxlength="120" required aria-label="记忆标题"><textarea name="content" placeholder="项目约定或偏好" maxlength="3000" required aria-label="记忆内容"></textarea><button type="submit" class="outline-button">保存记忆</button></form></details></section></aside></div><dialog id="assistant-dialog" class="assistant-dialog" aria-labelledby="assistant-question"><form id="assistant-request"><h2 id="assistant-question"></h2><div id="assistant-options"></div><p id="assistant-request-error" role="alert"></p><textarea id="assistant-choice-text" maxlength="4000" placeholder="也可以补充说明" aria-label="补充回答"></textarea><div class="assistant-request-actions"><button id="assistant-request-dismiss" type="button" class="text-action">稍后处理</button>
+</form><div class="workspace-context"><p id="assistant-compose-project" class="assistant-compose-project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><button type="button" class="text-action" id="assistant-compose-project-name">选择项目</button></p><span id="assistant-msg-count" class="assistant-msg-count" hidden></span><strong hidden id="assistant-project">主对话</strong><span id="assistant-status" class="assistant-status"><i class="assistant-status-dot" data-status="idle" aria-hidden="true"></i><span id="assistant-status-text">等待消息</span></span></div><p id="assistant-mode-source" class="assistant-mode-source" hidden></p><small id="assistant-mode-hint" title="自动执行可修改文件、运行命令和测试，可能产生模型费用。">自动执行（可修改文件、运行命令）· 可能产生费用</small><p id="assistant-channel-hint" hidden>此对话来自外部渠道，请通过原渠道继续。</p></div><div class="ws-terminal-dock" id="ws-terminal-dock" data-open="false"><button type="button" class="ws-terminal-dock-toggle" id="ws-terminal-dock-toggle" aria-expanded="false" aria-controls="ws-terminal-dock" title="展开或折叠底部终端 (Ctrl+&#96;)"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg><span>终端</span><span class="ws-terminal-dock-status" id="ws-terminal-dock-status">已折叠</span><svg class="icon ws-terminal-dock-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg></button><button type="button" class="ws-terminal-dock-close" id="ws-terminal-dock-close" aria-label="收起终端" title="收起终端" hidden><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div></section><aside class="ws-splitter" id="ws-right-splitter" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度" aria-controls="ws-right" tabindex="0"></aside><aside class="ws-right" id="ws-right" aria-label="右侧面板"><div class="ws-right-tabs" role="tablist" aria-label="右侧面板视图"><button type="button" class="ws-right-tab" role="tab" data-ws-right-tab="files" aria-selected="false" title="项目文件"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>文件</span><span class="ws-tab-count" id="ws-right-files-count" hidden></span></button><button type="button" class="ws-right-tab" role="tab" data-ws-right-tab="git" aria-selected="false" title="Git 变更"><svg class="icon" aria-hidden="true"><use href="#icon-git-branch"/></svg><span>Git</span><span class="ws-tab-count" id="ws-right-git-count" hidden></span></button><button type="button" class="ws-right-tab" role="tab" data-ws-right-tab="process" aria-selected="false" title="执行过程与详情"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span>过程</span></button></div><div class="ws-right-body"><p class="ws-right-empty" id="ws-right-empty">右侧面板：查看项目文件、Git 变更或执行过程。</p><aside id="assistant-files-pane" class="workspace-files-pane" aria-label="项目文件树与预览" hidden></aside><aside id="assistant-git-pane" class="workspace-git-pane" aria-label="源代码管理" hidden></aside><aside id="assistant-inspector" class="assistant-inspector"><header class="workspace-files-bar"><button type="button" class="files-bar-btn" id="inspector-files" title="切换到文件树" aria-label="切换到文件树"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></button><h2>工作详情</h2><button type="button" class="files-bar-btn" id="inspector-close" title="收起详情" aria-label="收起详情"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header><section><h3>Node/npm 项目接入</h3><button id="npm-diagnose" type="button" class="outline-button">只读诊断项目</button><div id="npm-diagnosis"></div><form id="npm-proposal"><label>允许修改的源码路径（逗号分隔）<input name="paths" value="src" maxlength="1000" required></label><label><input name="network" type="checkbox">批准 npm 公共仓库下载（不包含安装脚本或模型费用）</label><button type="submit" class="outline-button">生成准备与检查方案</button></form><div id="npm-plan"></div></section><p id="assistant-inspect-status">选择项目后开始对话。</p><section><h3>工具与角色</h3><div id="assistant-activity"></div><div id="assistant-child"></div></section><section><h3>本任务交付</h3><div id="assistant-delivery"></div><details><summary>开始下一任务</summary><form id="assistant-task-form"><input name="description" maxlength="4000" placeholder="下一任务目标" aria-label="下一任务目标" required><button type="submit" class="outline-button">开始下一任务并发送</button></form></details></section><section><h3>本会话文件改动</h3><div id="assistant-changes" aria-live="polite">打开详情后读取本会话改过的文件。</div></section><section><h3>Token 用量与优化</h3><button id="assistant-usage-refresh" type="button" class="outline-button">刷新任务用量</button><div id="assistant-usage" aria-live="polite">选择对话后查看任务用量。</div><form id="assistant-optimization"><label>上下文模式<select name="mode"><option value="standard">标准</option><option value="saving">节省</option></select></label><label id="assistant-prompt-strategy" hidden>输入布局<select name="promptStrategy"><option value="legacy">现有布局</option><option value="stable-prefix-v1">稳定布局（试验）</option></select></label><button type="submit" class="outline-button">应用模式</button><small>节省模式按需加载工具参数并折叠较旧结果；完整记录可回读。空闲且安全状态已确认时可修改。</small></form><p id="assistant-optimization-status" role="status"></p></section><section><h3>上下文占用</h3><button id="assistant-context-refresh" type="button" class="outline-button">查看上下文占用</button><div id="assistant-budget" aria-live="polite"></div><form id="assistant-compact"><label>压缩时重点保留<textarea name="focus" maxlength="2000" placeholder="例如：验收标准、未完成事项和文件引用"></textarea></label><button type="submit" class="outline-button">压缩历史</button><small>调用当前模型，按现有费用预算执行；原始记录保留。</small></form></section><section><h3>工作摘要</h3><pre id="assistant-context">暂无压缩摘要；原始记录持续保存。</pre></section><section><h3>项目记忆</h3><div id="assistant-notes"></div><details><summary>添加或修改记忆</summary><form id="assistant-memory"><input name="title" placeholder="记忆标题" maxlength="120" required aria-label="记忆标题"><textarea name="content" placeholder="项目约定或偏好" maxlength="3000" required aria-label="记忆内容"></textarea><button type="submit" class="outline-button">保存记忆</button></form></details></section></aside></div></aside></div><dialog id="assistant-dialog" class="assistant-dialog" aria-labelledby="assistant-question"><form id="assistant-request"><h2 id="assistant-question"></h2><div id="assistant-options"></div><p id="assistant-request-error" role="alert"></p><textarea id="assistant-choice-text" maxlength="4000" placeholder="也可以补充说明" aria-label="补充回答"></textarea><div class="assistant-request-actions"><button id="assistant-request-dismiss" type="button" class="text-action">稍后处理</button>
   <button id="assistant-deny" type="button" class="outline-button">拒绝</button>
   <button id="assistant-approve" type="submit" class="primary-button">提交选择</button></div></form></dialog><dialog id="bot-dialog" class="assistant-dialog bot-dialog" aria-labelledby="bot-dialog-title"><form method="dialog"><h2 id="bot-dialog-title">智能体</h2><p class="bot-dialog-intro">选择主对话身份。每个智能体有独立的记忆和工作目录。切换只影响之后的消息，已有记录保留。</p><button type="button" class="text-action" data-close>关闭</button></form><p id="bot-current" class="bot-current" role="status"></p><div class="bot-shortcuts" role="group" aria-label="当前智能体工具">
     <button type="button" data-tool="assistant-items">工作项</button>
@@ -138,6 +140,115 @@ document.addEventListener('apix:open-agent-run',((event:CustomEvent<{workspace?:
 }) as EventListener);
 $('#inspector-files').onclick=()=>filesToggle.click();
 $('#inspector-close').onclick=()=>$('#assistant-details').click();
+
+// ---- 工作台外壳：右栏标签、拖宽与底部终端折叠 ----
+const rightSplitter=$('#ws-right-splitter');
+const rightPanel=$('#ws-right');
+const rightTabs=[...root.querySelectorAll<HTMLButtonElement>('[data-ws-right-tab]')];
+const rightEmpty=$('#ws-right-empty');
+function syncRightPanel(){
+  const active=root.classList.contains('show-files')?'files':root.classList.contains('show-git')?'git':root.classList.contains('show-inspector')?'process':'';
+  root.dataset.wsRightActive=active;
+  for(const button of document.querySelectorAll<HTMLElement>('[data-rail-panel]'))button.setAttribute('aria-pressed',String(button.dataset.railPanel===active));
+  for(const tab of rightTabs){
+    const on=tab.dataset.wsRightTab===active;
+    tab.classList.toggle('is-active',on);
+    tab.setAttribute('aria-selected',String(on));
+  }
+  if(rightEmpty){const hide=Boolean(active);if(rightEmpty.hidden!==hide)rightEmpty.hidden=hide;}
+}
+new MutationObserver(syncRightPanel).observe(root,{attributes:true,attributeFilter:['class']});
+for(const tab of rightTabs){
+  tab.addEventListener('click',()=>{
+    const id=tab.dataset.wsRightTab;
+    if(id==='files'){ if(root.classList.contains('show-files'))filesController.setOpen(false,true); else $('#assistant-files-toggle').click(); }
+    else if(id==='git'){ if(root.classList.contains('show-git'))gitController.setOpen(false); else $('#assistant-git-toggle').click(); }
+    else if(id==='process'){ $('#assistant-details').click(); }
+  });
+}
+
+syncRightPanel();
+
+// 文件栏与左栏默认等宽，拖动和键盘操作都可回到这一宽度。
+const RIGHT_W_KEY='apix.wsRightWidth';
+function clampRightWidth(value:number){
+  return Math.round(Math.min(560,Math.max(200,value)));
+}
+try{ const saved=Number(localStorage.getItem(RIGHT_W_KEY)); if(Number.isFinite(saved)&&saved>0)root.style.setProperty('--ws-right-w',clampRightWidth(saved)+'px'); }catch{ /* 忽略存储失败 */ }
+let rightDrag:{startX:number;startWidth:number;pointerId:number}|null=null;
+rightSplitter?.addEventListener('pointerdown',event=>{
+  if(event.button!==0)return;
+  const width=rightPanel?.getBoundingClientRect().width??280;
+  rightDrag={startX:event.clientX,startWidth:width,pointerId:event.pointerId};
+  rightSplitter.setPointerCapture(event.pointerId);
+  root.classList.add('resizing-right');
+  event.preventDefault();
+});
+rightSplitter?.addEventListener('pointermove',event=>{
+  if(!rightDrag||event.pointerId!==rightDrag.pointerId)return;
+  root.style.setProperty('--ws-right-w',clampRightWidth(rightDrag.startWidth+(rightDrag.startX-event.clientX))+'px');
+});
+function finishRightDrag(event:PointerEvent){
+  if(!rightDrag||event.pointerId!==rightDrag.pointerId)return;
+  rightDrag=null;
+  root.classList.remove('resizing-right');
+  const width=parseInt(root.style.getPropertyValue('--ws-right-w'),10);
+  if(Number.isFinite(width))try{ localStorage.setItem(RIGHT_W_KEY,String(width)); }catch{ /* 忽略存储失败 */ }
+}
+new ResizeObserver(()=>{
+  if(!rightPanel.clientWidth)return;
+  rightSplitter.setAttribute('aria-valuemin','200');
+  rightSplitter.setAttribute('aria-valuemax','560');
+  rightSplitter.setAttribute('aria-valuenow',String(rightPanel.offsetWidth));
+}).observe(rightPanel);
+rightSplitter?.addEventListener('pointerup',finishRightDrag);
+rightSplitter?.addEventListener('pointercancel',finishRightDrag);
+rightSplitter?.addEventListener('keydown',event=>{
+  if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+  const current=rightPanel?.getBoundingClientRect().width??280;
+  const next=clampRightWidth(current+(event.key==='ArrowLeft'?16:-16));
+  root.style.setProperty('--ws-right-w',next+'px');
+  try{ localStorage.setItem(RIGHT_W_KEY,String(next)); }catch{ /* 忽略存储失败 */ }
+  event.preventDefault();
+});
+
+// 底部终端折叠条：展开时激活或创建终端标签，折叠时回到会话标签。
+const terminalDock=$('#ws-terminal-dock');
+const terminalDockToggle=$('#ws-terminal-dock-toggle');
+const terminalDockClose=$('#ws-terminal-dock-close');
+const terminalDockStatus=$('#ws-terminal-dock-status');
+// 跨过抽屉断点或切回终端时，原先并排的面板不能覆盖终端工具条。
+const drawerLayout=matchMedia('(max-width: 1200px)');
+function revealTerminal(){
+  if(!drawerLayout.matches || !root.classList.contains('using-terminal'))return;
+  if(filesController.isOpen())filesController.setOpen(false);
+  if(gitController.isOpen())gitController.setOpen(false);
+  if(root.classList.contains('show-inspector')){
+    root.classList.remove('show-inspector');
+    $('#assistant-details').setAttribute('aria-expanded','false');
+  }
+}
+drawerLayout.addEventListener('change',revealTerminal);
+function syncTerminalDock(){
+  const open=root.classList.contains('using-terminal');
+  if(open && terminalDock.dataset.open!=='true')revealTerminal();
+  if(terminalDock&&terminalDock.dataset.open!==String(open))terminalDock.dataset.open=String(open);
+  if(terminalDockToggle&&terminalDockToggle.getAttribute('aria-expanded')!==String(open))terminalDockToggle.setAttribute('aria-expanded',String(open));
+  const statusText=open?'已展开':'已折叠';if(terminalDockStatus&&terminalDockStatus.textContent!==statusText)terminalDockStatus.textContent=statusText;
+  if(terminalDockClose&&terminalDockClose.hidden!==!open)terminalDockClose.hidden=!open;
+  if(root.classList.contains('ws-terminal-collapsed')===open)root.classList.toggle('ws-terminal-collapsed',!open);
+}
+function collapseTerminal(){
+  tabs.returnToChat();
+}
+terminalDockToggle?.addEventListener('click',()=>{
+  if(root.classList.contains('using-terminal')){collapseTerminal();return;}
+  const terminalTab=root.querySelector<HTMLButtonElement>('#workspace-tabs [data-tab^="terminal:"]');
+  if(terminalTab)terminalTab.click(); else $('#workspace-terminal').click();
+});
+terminalDockClose?.addEventListener('click',collapseTerminal);
+new MutationObserver(syncTerminalDock).observe(root,{attributes:true,attributeFilter:['class']});
+syncTerminalDock();
 filesToggle.addEventListener('click',()=>{
   const next=!filesController.isOpen();
   if(next){
@@ -280,7 +391,7 @@ $('#assistant-attachment-chips').addEventListener('click',event=>{
   if(target.closest('#assistant-attachments-clear')){pendingFiles=[];attachments.value='';updateAttachments();}
 });
 $('#assistant-input').addEventListener('paste',event=>{
-  if(posting||root.matches('.reading-file,.using-terminal')||current?.message_channel)return;
+  if(posting||root.matches('.reading-file,.reading-git-diff')||current?.message_channel)return;
   const images=extractClipboardImages(event.clipboardData,()=>++pasteImageSeq);
   if(!images.length)return;
   if(!event.clipboardData?.getData('text/plain'))event.preventDefault();
@@ -314,7 +425,7 @@ function updateWorkMode(){
   const saving=savingMode;
   workMode.value=saving||selected;
   const busy=current&&(isBusy(current)||current.child_session_id||current.pending);
-  workMode.disabled=posting||Boolean(threadId&&!current||busy||current?.message_channel);
+  workMode.disabled=posting||Boolean(threadId&&!current||busy||current?.message_channel)||root.classList.contains('ws-external-agent');
   workMode.title=workModes[selected];
   const modeHint=$('#work-mode-hint');
   modeHint.textContent=saving?'正在保存…':threadId&&!current?'载入中…':busy?'任务处理中，暂不可切换':'';
@@ -364,6 +475,7 @@ function setPosting(value:boolean){
   for(const button of $('#assistant-attachment-chips').querySelectorAll<HTMLButtonElement>('button'))button.disabled=value;
   send.setAttribute('aria-label',value?'正在发送给 ApiX':'发送给 ApiX');
   $<HTMLButtonElement>('#assistant-new').disabled=value;
+  syncAgentChoice();
 }
 async function api<T>(path:string,body?:unknown):Promise<T>{const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(systemMessage(value.error??'请求失败'));return value as T;}
 let botCatalog:BotCatalog={bots:[],templates:[],defaultBotId:''};
@@ -823,8 +935,52 @@ async function sendMessage(s:Session,content:string,format='plain',attachments:A
   if(messageRequests.get(s.id)?.requestId===pending.requestId)messageRequests.delete(s.id);
   return result;
 }
+// 仅新建外部直聊。继续既有会话必须在直聊列表明确选择，避免复用后台旧会话。
+type AgentData=Parameters<typeof sessionAccess>[0];
+const agentSelect=$<HTMLSelectElement>('#assistant-agent-select');
+let agentData:AgentData|undefined;
+function syncAgentChoice(){
+  const id=agentSelect.value;
+  const external=id!=='builtin';
+  const access=external&&agentData&&!agentSelect.selectedOptions[0]?.disabled?sessionAccess(agentData,projectId,id):null;
+  root.classList.toggle('ws-external-agent',external);
+  agentSelect.disabled=posting;
+  $('#assistant-agent-hint').textContent=external?'新建外部直聊 · '+(access?.label??'等待授权信息'):'';
+  const send=$<HTMLButtonElement>('#assistant-form button[type=submit]');
+  send.disabled=posting||Boolean(external&&!access?.enabled);
+  send.setAttribute('aria-label',posting?'正在提交':external?'发送到新外部直聊':'发送给 ApiX');
+  $<HTMLTextAreaElement>('#assistant-input').placeholder=external?'输入外部直聊任务…':'向 ApiX 描述任务，也可以在执行中补充要求…';
+  updateWorkMode();
+}
+agentSelect.onchange=syncAgentChoice;
+async function sendToExternalAgent(agentId:string,content:string){
+  const project=projectId,revision=generation;
+  if(!project||!agentData)return;
+  const access=sessionAccess(agentData,project,agentId);
+  if(!access.enabled){error(new Error(access.label));return;}
+  setPosting(true);
+  try{
+    const created=await api<{conversationId:string}>('/api/agent-sessions/turns',{projectId:project,conversationId:null,agentId,prompt:content});
+    if(revision!==generation||projectId!==project)return;
+    const input=$<HTMLTextAreaElement>('#assistant-input');
+    if(input.value.trim()===content)input.value='';
+    agentSelect.value='builtin';
+    $('#assistant-error').textContent='';
+    document.dispatchEvent(new CustomEvent('apix:open-external-conversation',{detail:{projectId:project,conversationId:created.conversationId}}));
+  }catch(e){if(revision===generation)error(e);}
+  finally{setPosting(false);}
+}
 $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
-  if(posting||root.matches('.reading-file,.using-terminal')||current?.message_channel)return;
+  if(posting||root.matches('.reading-file,.reading-git-diff')||current?.message_channel)return;
+  const externalAgent=agentSelect.value==='builtin'?'':agentSelect.value;
+  if(externalAgent){
+    const externalInput=$<HTMLTextAreaElement>('#assistant-input'),externalContent=externalInput.value.trim();
+    if(!externalContent||agentSelect.selectedOptions[0]?.disabled)return;
+    if(modeDirty&&executionMode.value!==agentData?.sessionPolicies.find(p=>p.project_id===projectId&&p.subject==='apix')?.mode){error(new Error('权限选择尚未应用，请先切回内置助手核对项目授权。'));return;}
+    if(pendingFiles.length){error(new Error('外部 Agent 直聊暂不支持附件，请移除附件后再发送。'));return;}
+    void sendToExternalAgent(externalAgent,externalContent);
+    return;
+  }
   if(threadId&&!current){error(new Error('正在载入对话，请稍后再发送。'));return;}
   const input=$<HTMLTextAreaElement>('#assistant-input'),content=input.value.trim();
   const fileInput=$<HTMLInputElement>('#assistant-attachments'),files=[...pendingFiles];
@@ -942,6 +1098,8 @@ document.addEventListener('apix:open-assistant',((event:CustomEvent<string|Assis
 }) as EventListener);
 function selectSession(id:string,nextProject=projectId){
   const input=$<HTMLTextAreaElement>('#assistant-input');
+  agentSelect.value='builtin';
+  syncAgentChoice();
   drafts.set(draftKey(),input.value);
   clearSession();
   delete $('#assistant-pending').dataset.request;
@@ -1002,9 +1160,31 @@ $('#assistant-request').addEventListener('submit',event=>{event.preventDefault()
 $('#assistant-deny').addEventListener('click',()=>{const dialog=$<HTMLDialogElement>('#assistant-dialog');if(dialog.dataset.attentionChild)void answerChildAttention(false);else void answer(false);});
 $('#assistant-memory').addEventListener('submit',event=>{event.preventDefault();if(!current)return;const data=new FormData(event.currentTarget as HTMLFormElement),title=String(data.get('title')),content=String(data.get('content')),old=current.notes.find(n=>n.title===title);void api<Session>('/api/assistant/sessions/'+current.id+'/memory',{title,content,version:old?.version??0}).then(applyCurrent).catch(error);});
 root.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLElement>('[data-approve-note]');if(button&&current)void api<Session>('/api/assistant/sessions/'+current.id+'/memory',{title:button.dataset.approveNote,version:Number(button.dataset.version),approve:true}).then(applyCurrent).catch(error);});
+document.addEventListener('apix:workspace-view',()=>{
+  active=document.body.dataset.workspaceView==='A'&&root.classList.contains('active-page');
+  if(active){
+    if(root.classList.contains('show-git'))void gitController.refresh();
+    void refresh();
+  }
+});
 document.addEventListener('apix:page',((event:CustomEvent<string>)=>{active=event.detail==='assistant';if(!active)$<HTMLDialogElement>('#assistant-dialog').close();else{lastChildAttention='';void refresh();}}) as EventListener);
-document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:{projects:{id:string;name:string}[]}}>)=>{
+document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:AgentData & {projects:{id:string;name:string}[]}}>)=>{
   const id=event.detail.projectId;
+  agentData=event.detail.data;
+  const candidates=agentData.agentConnections.filter(a=>id&&a.available&&a.id.startsWith('runtime:')&&a.backend!=='acp');
+  const options=html`<option value="builtin">内置助手 ApiX</option>`+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
+  if(agentSelect.dataset.options!==options){
+    const previous=agentSelect.value;
+    agentSelect.innerHTML=options;
+    agentSelect.dataset.options=options;
+    if(candidates.some(a=>a.id===previous))agentSelect.value=previous;
+    else if(previous!=='builtin'&&id===projectId){
+      const missing=new Option('连接不可用，请重选',previous,true,true);
+      missing.disabled=true;
+      agentSelect.add(missing);
+      agentSelect.value=previous;
+    }
+  }
   filesToggle.hidden=!id;
   filesController.setProject(id);
   gitController.setProject(id);
@@ -1015,6 +1195,7 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
     modeProject=id;modeDirty=false;executionMode.value='full_access';showExecutionRisk();
     selectSession(localStorage.getItem('apix.assistant.'+id)??'',id);
   }
+  syncAgentChoice();
   void refresh();
 }) as EventListener);
 setInterval(()=>void refresh(),1200);

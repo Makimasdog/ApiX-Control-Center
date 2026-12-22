@@ -1,0 +1,112 @@
+import {mountWorkspaceViews, type WorkspaceView} from './workspace-views.js';
+import {mountAppearance, THEMES, type AppearanceTheme} from './workspace-appearance.js';
+
+const element = (id:string) => document.getElementById(id)!;
+const viewNames = ['A','B','C'] as const;
+const panels = {files:'assistant-files-toggle',git:'assistant-git-toggle',process:'assistant-details'};
+type Snapshot = {projectId:string; data:{projects:{id:string; name:string; path:string}[]}};
+
+export function mountWorkspaceShell(go:(page:string)=>void) {
+  let view:WorkspaceView='A';
+  let projectId:string|null=null;
+  const views=mountWorkspaceViews({navigate:next=>navigate(next)});
+  mountAppearance();
+  const buttons=document.querySelectorAll<HTMLButtonElement>('[data-workspace-view-target]');
+  const assistant=element('page-assistant');
+  const rail=element('workspace-rail');
+  const switcher=document.querySelector<HTMLElement>('.workspace-view-switch')!;
+
+  // 旧页面保持挂载。切换视图时不重新创建会话、编辑器或终端。
+  function navigate(next:WorkspaceView,keepPage=false){
+    view=next;
+    document.body.dataset.workspaceView=view;
+    for(const button of buttons){
+      const active=button.dataset.workspaceViewTarget===view;
+      button.classList.toggle('is-active',active);
+      if(button.getAttribute('role')==='tab'){
+        button.setAttribute('aria-selected',String(active));
+        button.tabIndex=active?0:-1;
+      }else button.setAttribute('aria-pressed',String(active));
+    }
+    if(view==='A'&&!keepPage&&!assistant.classList.contains('active-page'))go('assistant');
+    views.show(view,projectId);
+    if(view!=='A'){
+      const label=view==='B'?'任务看板':'代码审查';
+      element('breadcrumb-page').textContent=label;
+      document.title=label+' · ApiX';
+    }else if(!keepPage&&assistant.classList.contains('active-page')){
+      element('breadcrumb-page').textContent='对话';
+      document.title='对话 · ApiX';
+    }
+    document.dispatchEvent(new CustomEvent('apix:workspace-view',{detail:view}));
+  }
+  for(const button of buttons)button.onclick=()=>navigate(button.dataset.workspaceViewTarget as WorkspaceView);
+  switcher.onkeydown=event=>{
+    const index=viewNames.indexOf(view);
+    const keys:Record<string,number>={ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2};
+    const next=keys[event.key];
+    if(next===undefined)return;
+    event.preventDefault();
+    navigate(viewNames[next]!);
+    switcher.querySelector<HTMLElement>('[aria-selected=true]')!.focus();
+  };
+  document.addEventListener('keydown',event=>{
+    if(!event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.repeat||document.querySelector('dialog[open],:popover-open')||document.body.hasAttribute('data-navigation-open'))return;
+    if(event.target instanceof Element&&event.target.closest('input,textarea,select,[contenteditable=true]'))return;
+    const next=viewNames[Number(event.key)-1];
+    if(next){event.preventDefault();navigate(next);}
+  });
+  document.addEventListener('apix:page',()=>{if(view!=='A')navigate('A',true);});
+  document.addEventListener('apix:snapshot',((event:CustomEvent<Snapshot>)=>{
+    const {data,projectId:id}=event.detail;
+    const project=data.projects.find(p=>p.id===id);
+    const name=element('ws-side-project-name'),path=element('ws-side-project-path');
+    if(name.textContent!==project?.name)name.textContent=name.title=project?.name??'未选择项目';
+    if(path.textContent!==project?.path)path.textContent=path.title=project?.path??'';
+    const next=id||null;
+    if(projectId!==next){projectId=next;views.show(view,projectId);}
+  }) as EventListener);
+  element('ws-side-project-switch').onclick=()=>go('projects');
+  rail.onclick=event=>{
+    const button=(event.target as Element).closest('button');
+    if(!button)return;
+    if(button.dataset.railPage){go(button.dataset.railPage);return;}
+    const panel=button.dataset.railPanel as keyof typeof panels;
+    if(!panel&&!button.dataset.railAction)return;
+    navigate('A');
+    if(panel){
+      const toggle=element(panels[panel]);
+      if(!toggle.hidden&&toggle.getAttribute('aria-expanded')!=='true')toggle.click();
+    }else element('ws-terminal-dock-toggle').click();
+  };
+  // Git 面板已经按项目请求状态，侧栏直接复用其分支和变更计数。
+  const pill=document.querySelector<HTMLElement>('[data-git-branch-pill]')!;
+  function syncBranch(){
+    const branch=element('ws-side-branch-name');
+    branch.title=branch.textContent=pill.hidden?'—':pill.textContent||'—';
+    element('ws-side-head-code').textContent=pill.dataset.head??'';
+  }
+  new MutationObserver(syncBranch).observe(pill,{childList:true,attributes:true});
+  syncBranch();
+  function mirrorCount(source:HTMLElement,targets:string[]){
+    function sync(){
+      for(const id of targets){
+        const badge=element(id);
+        badge.hidden=source.hidden;
+        badge.textContent=source.textContent;
+      }
+    }
+    new MutationObserver(sync).observe(source,{childList:true,attributeFilter:['hidden']});
+    sync();
+  }
+  mirrorCount(element('assistant-git-badge'),['ws-rail-git-badge','ws-rail-review-badge','ws-right-git-count']);
+  mirrorCount(document.querySelector<HTMLElement>('[data-files-change-badge]')!,['ws-right-files-count']);
+  function syncAppearance(){
+    const theme=document.documentElement.dataset.appearanceTheme as AppearanceTheme;
+    element('workspace-appearance-label').textContent='外观 · '+THEMES[theme].name;
+  }
+  new MutationObserver(syncAppearance).observe(document.documentElement,{attributeFilter:['data-appearance-theme']});
+  syncAppearance();
+  navigate('A');
+  return {setView:navigate,currentView:()=>view,currentProjectId:()=>projectId};
+}

@@ -245,6 +245,7 @@ export function mountProjectGit(
   }
 
   function renderHeader() {
+    branchPill.dataset.head = status?.isRepo && !status.detached ? status.head?.slice(0, 7) ?? '' : '';
     if (!projectId || !status) {
       branchPill.hidden = true;
       branchPill.textContent = '';

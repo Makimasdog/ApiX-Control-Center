@@ -130,7 +130,9 @@ try {
   await close();
   // 只在此页面隐藏夹具项目，保留真实角色、连接和智能体接口。
   await page.route('**/api/snapshot',async route=>{
-    const response=await route.fetch();
+    // 轮询可能携带旧 ETag，304 没有可供夹具裁剪的 JSON 正文。
+    const response=await route.fetch({headers:{'if-none-match':''}});
+    assert.equal(response.status(),200);
     await route.fulfill({response,json:{...await response.json(),projects:[]}});
   });
   await page.setViewportSize({width:360,height:740});
