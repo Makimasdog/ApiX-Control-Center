@@ -1,7 +1,8 @@
 /**
- * context-control-panel.ts - 上下文控制面板与 composer @引用补全
+ * context-control-panel.ts - 上下文控制面板
  *
  * 独立前端模块，通过最小接口挂载到 web/assistant.ts。
+ * 输入框 @ 引用弹层已统一收敛至 web/composer-mention-picker.ts。
  * 所有配色均使用现有设计系统 CSS 变量，兼容 13 套主题与 390px 窄屏。
  */
 import { html } from './html.js';
@@ -353,111 +354,6 @@ export function bindContextControlEvents(container: HTMLElement, host: ContextCo
         host.notifyError(e);
       } finally {
         removeRuleBtn.disabled = false;
-      }
-    }
-  });
-}
-
-/**
- * 挂载 Composer 的 @引用补全弹层（支持 @文件 / @目录 / @Git提交），选择后插入文本并可选固定引用。
- */
-export function mountContextMentionPicker(textarea: HTMLTextAreaElement, host: ContextControlHost) {
-  const picker = document.createElement('div');
-  picker.className = 'ctx-mention-picker';
-  picker.setAttribute('role', 'listbox');
-  picker.hidden = true;
-  textarea.parentElement?.appendChild(picker);
-
-  let activeKind: 'file' | 'directory' | 'git_commit' = 'file';
-  let lastQuery = '';
-  let mentionStart = -1;
-  let reqSeq = 0;
-
-  const close = () => {
-    picker.hidden = true;
-    mentionStart = -1;
-  };
-
-  async function load(q: string) {
-    const sessionId = host.getSessionId();
-    if (!sessionId) {
-      picker.innerHTML = html`<div class="ctx-mention-empty">请先选择或创建对话</div>`;
-      picker.hidden = false;
-      return;
-    }
-    const seq = ++reqSeq;
-    try {
-      const res = await host.api<{ items: { kind: string; target: string; label: string; detail?: string }[]; error?: string }>(
-        `/api/assistant/sessions/${sessionId}/context/candidates?kind=${encodeURIComponent(activeKind)}&q=${encodeURIComponent(q)}`,
-      );
-      if (seq !== reqSeq) return;
-      const tabs = (['file', 'directory', 'git_commit'] as const)
-        .map(
-          k => html`<button type="button" class="ctx-mention-tab ${k === activeKind ? 'active' : ''}" data-mention-kind="${k}">${KIND_LABELS[k]}</button>`,
-        )
-        .join('');
-      const body = res.items?.length
-        ? res.items
-            .map(
-              item => html`<button type="button" class="ctx-mention-item" data-mention-target="${item.target}" data-mention-kind="${item.kind}"><strong>${item.label}</strong><small>${item.detail ?? ''}</small></button>`,
-            )
-            .join('')
-        : html`<div class="ctx-mention-empty">${res.error ?? '无匹配候选'}</div>`;
-      picker.innerHTML = '<div class="ctx-mention-tabs">' + tabs + '</div><div class="ctx-mention-list">' + body + '</div>';
-      picker.hidden = false;
-    } catch {
-      if (seq === reqSeq) close();
-    }
-  }
-
-  textarea.addEventListener('input', () => {
-    const pos = textarea.selectionStart ?? textarea.value.length;
-    const before = textarea.value.slice(0, pos);
-    const m = before.match(/(?:^|\s)@([^\s@]*)$/);
-    if (!m) {
-      close();
-      return;
-    }
-    mentionStart = pos - m[1]!.length - 1;
-    lastQuery = m[1]!;
-    void load(lastQuery);
-  });
-
-  textarea.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !picker.hidden) {
-      e.preventDefault();
-      close();
-    }
-  });
-
-  picker.addEventListener('click', async e => {
-    const target = e.target as HTMLElement | null;
-    const tab = target?.closest<HTMLButtonElement>('[data-mention-kind].ctx-mention-tab');
-    if (tab) {
-      activeKind = tab.dataset.mentionKind as 'file' | 'directory' | 'git_commit';
-      void load(lastQuery);
-      return;
-    }
-    const item = target?.closest<HTMLButtonElement>('[data-mention-target]');
-    if (!item) return;
-    const kind = item.dataset.mentionKind as 'file' | 'directory' | 'git_commit';
-    const refTarget = item.dataset.mentionTarget ?? '';
-    const token = `@${kind === 'git_commit' ? 'git' : kind === 'directory' ? 'dir' : 'file'}:${refTarget} `;
-    if (mentionStart >= 0) {
-      const end = textarea.selectionStart ?? textarea.value.length;
-      textarea.value = textarea.value.slice(0, mentionStart) + token + textarea.value.slice(end);
-      const nextPos = mentionStart + token.length;
-      textarea.setSelectionRange(nextPos, nextPos);
-      textarea.focus();
-    }
-    close();
-    const sessionId = host.getSessionId();
-    if (sessionId) {
-      try {
-        await host.api(`/api/assistant/sessions/${sessionId}/context/pins`, { kind, target: refTarget, pinned: true });
-        await host.refreshContext();
-      } catch (err) {
-        host.notifyError(err);
       }
     }
   });

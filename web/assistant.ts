@@ -9,7 +9,8 @@ import {mountPersonalMemory} from './personal-memory.js';
 import {mountBotItems} from './bot-items.js';
 import {mountBotOps} from './bot-ops.js';
 import {tokenUsageView} from './token-usage-view.js';
-import {renderContextControl,bindContextControlEvents,mountContextMentionPicker} from './context-control-panel.js';
+import {renderContextControl,bindContextControlEvents} from './context-control-panel.js';
+import {mountComposerMentionPicker,type ComposerMentionHandle} from './composer-mention-picker.js';
 import {extractClipboardImages,formatAttachmentSize,readAttachments} from './assistant-media.js';
 import {html} from './html.js';
 import {deliveryView} from './delivery-view.js';
@@ -106,6 +107,7 @@ const gitBadge=$<HTMLElement>('#assistant-git-badge');
 let blankTab=false;
 let projectId='',current:Session|null=null,threadId='',active=false,loading=false,generation=0,lastRequest='',lastChildAttention='',posting=false;
 let restoringProjectState=false,restoredScrollFor='',secretToastShown='';
+let mentionPicker:ComposerMentionHandle|null=null;
 const tabs=mountWorkspaceTabs(root,tab=>{
   if(tab.kind==='file') { void filesController.openFile(tab.id); return; }
   if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict'); return; }
@@ -618,7 +620,7 @@ function setPosting(value:boolean){
   $<HTMLButtonElement>('#assistant-new').disabled=value;
   syncAgentChoice();
 }
-async function api<T>(path:string,body?:unknown):Promise<T>{const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw new Error(systemMessage(value.error??'请求失败'));return value as T;}
+async function api<T>(path:string,body?:unknown,signal?:AbortSignal):Promise<T>{const response=await fetch(path,body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});const value=await response.json();if(!response.ok)throw new Error(systemMessage(value.error??'请求失败'));return value as T;}
 let botCatalog:BotCatalog={bots:[],templates:[],defaultBotId:''};
 let activeBotId='',botsReady=false,botBusy=false,botListSignature='';
 const defaultDisplayName='ApiX 助手';
@@ -1215,7 +1217,7 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
     finally{setPosting(false);}
   })();
 });
-$('#assistant-input').addEventListener('keydown',event=>{if(event instanceof KeyboardEvent&&event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();$<HTMLFormElement>('#assistant-form').requestSubmit();}});
+$('#assistant-input').addEventListener('keydown',event=>{if(event instanceof KeyboardEvent&&!event.defaultPrevented&&event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();$<HTMLFormElement>('#assistant-form').requestSubmit();}});
 $('#assistant-new').addEventListener('click',()=>{if(posting)return;setPosting(true);void newSession(true).then(()=>refresh()).catch(error).finally(()=>setPosting(false));});
 function updateStopButton(){
   const stop=$<HTMLButtonElement>('#assistant-stop');
@@ -1299,6 +1301,7 @@ function clearSession(){
   telemetry.reset();
   $('.assistant-team').classList.remove('has-plan');
   $('.assistant-team-note').textContent='主会话统筹目标，角色过程与成果在此汇合。';
+  mentionPicker?.reset();
   destination=undefined;setThinking(false);transcript.reset();root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;pendingFiles=[];attachments.value='';updateAttachments();$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派角色任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派角色任务。向 ApiX 描述目标后，可在这里跟进参与协作的角色。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').replaceChildren();$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();contextGeneration++;contextPillGeneration=-1;$('#assistant-context-pill').hidden=true;$('#assistant-context-pill').textContent='';filesController.setChangeCount(0);}
 document.addEventListener('apix:open-assistant',((event:CustomEvent<string|AssistantDestination>)=>{
   const target=typeof event.detail==='string'?{id:event.detail}:event.detail;
@@ -1489,7 +1492,6 @@ $('#assistant-context-pill').addEventListener('keydown',event=>{
 });
 const contextControlHost={api,getSessionId:()=>current?.id??null,getProjectId:()=>current?.project_id??projectId??null,refreshContext:()=>showContext(),notifyError:(e:unknown)=>error(e)};
 bindContextControlEvents($('#assistant-budget'),contextControlHost);
-mountContextMentionPicker($<HTMLTextAreaElement>('#assistant-input'),contextControlHost);
 // 同时校验请求代次、会话和任务，防止慢响应覆盖切换后或更新后的用量视图。
 async function showContext(){const id=current?.id,taskId=current?.task_id,contextRequest=++contextGeneration;contextPillGeneration=contextRequest;const box=$('#assistant-budget');if(!id){box.textContent='请先选择或创建对话。';return;}box.textContent='正在计算…';$('#assistant-usage').textContent='正在读取任务用量…';try{const value=await api<any>('/api/assistant/sessions/'+id+'/context');if(contextRequest!==contextGeneration||current?.id!==id||current?.task_id!==taskId)return;if(value.error)throw new Error(value.error);if(value.optimization.promptSettingsVersion!==undefined&&current?.promptSettingsVersion!==undefined&&value.optimization.promptSettingsVersion<current.promptSettingsVersion)return;$('#assistant-usage').innerHTML=tokenUsageView(value.usage);$('#assistant-prompt-strategy').hidden=value.optimization.promptSettingsVersion===undefined;if(current){current.promptStrategy=value.optimization.promptStrategy;current.promptSettingsVersion=value.optimization.promptSettingsVersion;}$<HTMLSelectElement>('#assistant-optimization [name=promptStrategy]').value=value.optimization.promptStrategy??'legacy';$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=value.optimization.mode;$('#assistant-optimization-status').textContent=value.optimization.mode==='saving'?'节省模式：当前工具目录估算减少 '+value.optimization.estimatedReductionTokens+' Token；不代表任务总节省量。':'标准模式：保留完整工具目录。';const labels:Record<string,string>={stableCore:'稳定核心',currentState:'当前状态与结束契约',system:'系统提示',instructions:'指令记忆',memoryIndex:'自动记忆索引',recalled:'召回正文',skills:'Skill 元数据',tools:'工具目录',task:'当前任务',history:'历史事件',toolResults:'工具结果',other:'摘要与其他'};updateContextPill(value);const controlHtml=value.control?renderContextControl(value.control):'';box.innerHTML=(value.compaction?.blocked?html`<p>自动压缩已暂停：${value.compaction.reason==='no_gain'?'上次压缩没有缩小上下文':value.compaction.reason==='failed'?'上次压缩失败':'压缩进行中或上次结果未确认'}。新增有效用户/工具输入后重新评估，也可点击下方“压缩历史”明确重试；刷新和普通恢复不会重试压缩。</p>`:value.compaction?html`<p>已有新的有效输入，自动压缩可重新评估。</p>`:'')+html`<p>估算 ${value.usedTokens.toLocaleString()} / ${value.windowTokens.toLocaleString()} Token · 剩余 ${value.remainingTokens.toLocaleString()} · 整理阈值 ${value.targetTokens.toLocaleString()}</p>`+usageBar({label:'上下文占用',used:Number(value.usedTokens),max:Number(value.windowTokens),detail:`${Number(value.usedTokens).toLocaleString()} / ${Number(value.windowTokens).toLocaleString()} Token`})+controlHtml+html`<details><summary>原始预算字段</summary><dl>` + (Object.entries(value.categories).map(([key,tokens])=>html`<div><dt>${labels[key]??key}</dt><dd>${tokens} Token</dd></div>`).join('')) + html`</dl></details><details><summary>实际加载的指令文件</summary>` + (value.instructions.map((f:any)=>html`<p>${f.path} · ${f.layer} · ${f.bytes} B · ${f.truncated?'已截断':'未截断'} ${f.blocked??''}</p>`).join('')) + html`</details><details><summary>压缩历史 (${value.compressions.length})</summary>` + (value.compressions.map((c:any)=>html`<p>${c.reason==='manual'?'手动':'自动'} · ${c.estimatedBeforeTokens} → ${c.estimatedAfterTokens??'—'} Token<br>${c.preserve??''}</p>`).join('')) + html`</details>`;}catch(e){if(contextRequest!==contextGeneration||current?.id!==id||current?.task_id!==taskId)return;box.textContent=e instanceof Error?e.message:String(e);$('#assistant-usage').textContent='读取用量失败：'+box.textContent;}}
 $('#assistant-context-refresh').addEventListener('click',()=>void showContext());
@@ -1569,7 +1571,6 @@ async function showWorkers(s:Session,childId:string|null){
 root.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLElement>('[data-worker-run]');if(button?.dataset.workerRun)document.dispatchEvent(new CustomEvent('apix:open-agent-run',{detail:{runId:button.dataset.workerRun,taskId:button.dataset.workerTask,workspace:true}}));});
 const sessionHandoff=mountSessionHandoff({
   triggerButton:$<HTMLButtonElement>('#assistant-handoff-btn'),
-  input:$<HTMLTextAreaElement>('#assistant-input'),
   badgeEl:$('#assistant-handoff-badge'),
   getContext:()=>({projectId,sessionId:threadId}),
   ensureSession:async()=>{const s=current??await newSession();return s.id;},
@@ -1577,4 +1578,12 @@ const sessionHandoff=mountSessionHandoff({
   onOpenExternalConversation:(targetProjectId,conversationId)=>{
     document.dispatchEvent(new CustomEvent('apix:open-external-conversation',{detail:{projectId:targetProjectId,conversationId}}));
   },
+});
+mentionPicker=mountComposerMentionPicker($<HTMLTextAreaElement>('#assistant-input'),{
+  api,
+  getProjectId:()=>current?.project_id??projectId??null,
+  getSessionId:()=>current?.id??null,
+  onSelectAgent:agentId=>{void sessionHandoff.open(agentId,true);},
+  refreshContext:()=>showContext(),
+  notifyError:(e:unknown)=>error(e),
 });

@@ -1,0 +1,245 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { join, isAbsolute } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { startDeliveryFixture } from '../../test/delivery-fixture.mjs';
+
+const moduleName = process.env.APIX_PLAYWRIGHT_MODULE ?? 'playwright';
+const { chromium } = await import(isAbsolute(moduleName) ? pathToFileURL(moduleName).href : moduleName);
+const edgeCandidates = [
+  process.env.APIX_BROWSER_EXECUTABLE,
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+].filter(Boolean);
+const executablePath = edgeCandidates.find(p => existsSync(p));
+
+const capturedContexts = [];
+const fixture = await startDeliveryFixture({
+  legacy: false,
+  startupMs: 30000,
+  decide: ctx => {
+    capturedContexts.push(ctx);
+    return { action: 'finish', outcome: 'completed', message: '统一 @ 选择器交叉回归完成' };
+  },
+});
+
+let browser;
+try {
+  const projectDir = fixture.project;
+  await writeFile(join(projectDir, 'ctx-demo.md'), '# CTX_UNIFIED_MENTION_MARKER\n统一选择器固定引用验证', 'utf8');
+  await writeFile(join(projectDir, 'other-demo.md'), '# OTHER_DEMO_MARKER\n', 'utf8');
+  try {
+    execFileSync('git', ['init'], { cwd: projectDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'mention@example.com'], { cwd: projectDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Mention Test'], { cwd: projectDir, stdio: 'ignore' });
+    execFileSync('git', ['add', 'ctx-demo.md', 'other-demo.md'], { cwd: projectDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add mention demo files'], { cwd: projectDir, stdio: 'ignore' });
+  } catch {
+    // 夹具目录若已初始化 git 则忽略
+  }
+
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  const errors = [];
+  const postedMessages = [];
+  const invalidSessionRequests = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', req => {
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === 'POST' && /\/api\/assistant\/sessions\/[^/]+\/messages$/.test(pathname)) {
+      postedMessages.push(req.url());
+    }
+    if (/\/api\/assistant\/sessions\/(?:null|undefined)?\/context\/candidates/.test(pathname)) {
+      invalidSessionRequests.push(req.url());
+    }
+  });
+
+  await page.addInitScript(({ p }) => {
+    localStorage.setItem('apix.selectedProject', p);
+    localStorage.removeItem('apix.assistant.' + p);
+  }, { p: fixture.projectId });
+
+  await fixture.authorize(page);
+  await page.goto(fixture.origin);
+
+  const input = page.locator('#assistant-input');
+  await input.waitFor();
+  await page.waitForFunction(() => document.querySelector('#assistant-compose-project-name')?.textContent?.trim() !== '选择项目');
+
+  const picker = page.locator('.composer-mention-picker');
+
+  // 0. 无会话态：切换文件标签应提示先选择或创建对话，不发非法请求
+  await input.fill('@');
+  await picker.waitFor({ state: 'visible' });
+  await picker.locator('[data-mention-tab="file"]').click();
+  await picker.locator('.ctx-mention-empty', { hasText: '请先选择或创建对话' }).waitFor({ state: 'visible' });
+  assert.equal(invalidSessionRequests.length, 0, '无会话时不得请求非法 session candidates 接口');
+  await input.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+
+  // 建立两个隔离会话，用于延迟响应与跨会话切换回归
+  let s1 = await fixture.request('/api/assistant/sessions', { projectId: fixture.projectId });
+  await fixture.request(`/api/assistant/sessions/${s1.id}/messages`, {
+    content: '统一选择器会话一初始化',
+    format: 'plain',
+  });
+  s1 = await fixture.idle(s1.id);
+
+  let s2 = await fixture.request('/api/assistant/sessions', { projectId: fixture.projectId });
+  await fixture.request(`/api/assistant/sessions/${s2.id}/messages`, {
+    content: '统一选择器会话二初始化',
+    format: 'plain',
+  });
+  s2 = await fixture.idle(s2.id);
+
+  await page.evaluate(id => {
+    document.dispatchEvent(new CustomEvent('apix:open-assistant', { detail: { id } }));
+  }, s1.id);
+  await page.waitForFunction(() => document.body.textContent?.includes('统一选择器会话一初始化'));
+
+  // 1. 唯一 @ 弹层 + 四类标签可直接切换 + 旧 handoff-mention-menu 不再存在
+  await input.fill('@');
+  await picker.waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.handoff-mention-menu').count(), 0, '旧的独立 handoff-mention-menu 不应存在');
+  assert.equal(await page.locator('[role="listbox"]:visible').count(), 1, '页面同一时刻只应有一个可见 @ listbox');
+  for (const label of ['Agent', '文件', '目录', 'Git 提交']) {
+    await picker.locator('[data-mention-tab]', { hasText: label }).waitFor({ state: 'visible' });
+  }
+
+  // Escape 关闭，不误发消息
+  await input.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  assert.equal(await input.inputValue(), '@', 'Escape 应保留当前输入');
+  assert.equal(postedMessages.length, 0, 'Escape 不应触发发送');
+
+  // 2. 延迟响应竞态：打开文件候选后立即关闭 / 切回，过期响应不得覆写或重开弹层
+  let releaseDelayedFile = null;
+  let delayedFileHit = false;
+  await page.route(`**/api/assistant/sessions/${s1.id}/context/candidates*`, async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('kind') === 'file' && url.searchParams.get('q') === 'stale') {
+      delayedFileHit = true;
+      await new Promise(resolve => { releaseDelayedFile = resolve; });
+      try {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            items: [{ kind: 'file', target: 'STALE_LEAKED_FILE.md', label: 'STALE_LEAKED_FILE.md', detail: 'stale' }],
+          }),
+        });
+      } catch {
+        // 请求已被 AbortController 取消，属于预期行为
+      }
+      return;
+    }
+    await route.continue();
+  });
+
+  await input.fill('@stale');
+  await picker.waitFor({ state: 'visible' });
+  await picker.locator('[data-mention-tab="file"]').click();
+  await page.waitForFunction(() => true);
+  await page.waitForTimeout(100);
+  assert.ok(delayedFileHit, '应命中延迟的文件候选请求');
+
+  // 关闭弹层并切换到会话二，再释放会话一的延迟响应
+  await input.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  await page.evaluate(id => {
+    document.dispatchEvent(new CustomEvent('apix:open-assistant', { detail: { id } }));
+  }, s2.id);
+  await page.waitForTimeout(200);
+  releaseDelayedFile?.();
+  await page.waitForTimeout(200);
+  assert.equal(await picker.isVisible(), false, '过期延迟响应不得重新打开已关闭或已切换会话的弹层');
+  assert.ok(!(await picker.textContent())?.includes('STALE_LEAKED_FILE.md'), '过期延迟响应不得污染弹层内容');
+
+  // 3. @cla 键盘选择 Agent 进入交接预览，更新草稿且不误发
+  await input.fill('@cla');
+  const claudeItem = picker.locator('.handoff-mention-item', { hasText: 'Claude' }).first();
+  await claudeItem.waitFor({ state: 'visible' });
+  await input.press('Enter');
+  const dialog = page.locator('#session-handoff-dialog[open]');
+  await dialog.waitFor({ state: 'visible' });
+  assert.equal(postedMessages.length, 0, 'Enter 选择 Agent 不应触发发送消息');
+  assert.equal((await input.inputValue()).trim(), '', '选中 Agent 后应移除 @cla 令牌');
+  await dialog.locator('[data-handoff-close]').click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  // 4. 在同一会话切换到文件标签，键盘选择 ctx-demo.md，验证草稿更新、不误发且固定到实际下一轮
+  await input.fill('@ctx');
+  await picker.waitFor({ state: 'visible' });
+  await picker.locator('[data-mention-tab="file"]').click();
+  const demoItem = picker.locator('[data-mention-target="ctx-demo.md"]').first();
+  await demoItem.waitFor({ state: 'visible' });
+  await input.press('ArrowDown');
+  await input.press('ArrowUp');
+  await input.press('Enter');
+  await picker.waitFor({ state: 'hidden' });
+  assert.equal(postedMessages.length, 0, 'Enter 选择文件引用不应触发发送消息');
+  const draftValue = await input.inputValue();
+  assert.match(draftValue, /@file:ctx-demo\.md\s*$/, '选中文件应插入 @file: 令牌');
+
+  // 验证草稿事件已写入存储
+  const draftStored = await page.evaluate(({ p, sId }) => {
+    const raw = localStorage.getItem(`apix.draft.assistant.${p}.${sId}`) ?? '';
+    return raw || Object.entries(localStorage).filter(([k]) => k.includes('draft')).map(([, v]) => v).join('\n');
+  }, { p: fixture.projectId, sId: s2.id });
+  assert.match(draftStored, /@file:ctx-demo\.md/, '选择引用后应派发 input 事件更新草稿存储');
+
+  // 等待固定引用写入后端完成并核对下一轮真实请求上下文
+  await page.waitForTimeout(300);
+  capturedContexts.length = 0;
+  await fixture.request(`/api/assistant/sessions/${s2.id}/messages`, { content: '核对统一选择器固定文件引用' });
+  s2 = await fixture.idle(s2.id);
+  assert.equal(s2.status, 'completed');
+  const nextCtx = capturedContexts.at(-1);
+  assert.ok(nextCtx, '应捕获到下一轮真实请求上下文');
+  assert.match(JSON.stringify(nextCtx.contextReferences ?? []), /CTX_UNIFIED_MENTION_MARKER/, '下一轮请求应包含选中的固定文件引用');
+
+  // 5. 390px 窄屏不遮挡输入框、无横向溢出
+  await page.setViewportSize({ width: 390, height: 844 });
+  await input.fill('@');
+  await picker.waitFor({ state: 'visible' });
+  const layout = await page.evaluate(() => {
+    const p = document.querySelector('.composer-mention-picker')?.getBoundingClientRect();
+    const t = document.querySelector('#assistant-input')?.getBoundingClientRect();
+    return {
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      picker: p ? { left: p.left, right: p.right, top: p.top, bottom: p.bottom } : null,
+      input: t ? { left: t.left, right: t.right, top: t.top, bottom: t.bottom } : null,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    };
+  });
+  assert.equal(layout.overflow, false, '390px 窄屏不应横向溢出');
+  assert.ok(layout.picker && layout.input, '应存在弹层和输入框');
+  assert.ok(layout.picker.left >= 0 && layout.picker.right <= layout.vw + 1, '弹层应在 390px 视口水平范围内');
+  assert.ok(layout.picker.top >= 0 && layout.picker.bottom <= layout.vh + 1, '弹层应在 390px 视口垂直范围内');
+  const overlapsInput =
+    !(layout.picker.bottom <= layout.input.top + 1 || layout.picker.top >= layout.input.bottom - 1);
+  assert.equal(overlapsInput, false, '390px 窄屏弹层不得遮挡输入框');
+
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({
+    passed: [
+      'single-listbox-only',
+      'four-tabs-switchable',
+      'escape-no-send',
+      'stale-async-cancelled',
+      'agent-keyboard-enter-opens-handoff-no-send',
+      'file-keyboard-enter-updates-draft-pins-next-turn',
+      'no-session-empty-state',
+      'narrow-390px-no-overlap-no-overflow',
+      'no-browser-errors',
+    ],
+    paidModelCalls: 0,
+  }));
+} finally {
+  await browser?.close();
+  await fixture.close();
+}

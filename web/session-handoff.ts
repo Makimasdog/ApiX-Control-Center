@@ -3,7 +3,7 @@
  *
  * 挂接于开发助手主会话：
  *   - 工具栏「交接」按钮触发
- *   - 输入框键入 `@` 弹出可用 Agent 快捷选择，选中后直接打开对应交接预览
+ *   - 统一 @ 选择器（web/composer-mention-picker.ts）选中 Agent 后直接打开对应交接预览
  *   - 提供可编辑、自动脱敏的交接预览（原始目标、方案、文件清单、Git 变更、测试、未解决问题）
  *   - 必须显式勾选确认才按当前授权派发给真实 Agent（保留独立身份与运行记录）
  *   - 支持查看目标运行、处理待审批启动，以及返回原会话继续下一次交接
@@ -64,7 +64,6 @@ interface HandoffRecord {
 
 export interface SessionHandoffMountOptions {
   triggerButton: HTMLButtonElement;
-  input: HTMLTextAreaElement;
   badgeEl?: HTMLElement | null;
   getContext: () => { projectId: string; sessionId: string };
   ensureSession: () => Promise<string>;
@@ -211,32 +210,6 @@ export function mountSessionHandoff(options: SessionHandoffMountOptions) {
   `;
   document.body.append(dialog);
 
-  // @Agent 自动补全菜单，挂在 body 上并用 fixed 定位，避免被外层裁切或顶栏遮挡
-  const mentionMenu = document.createElement('div');
-  mentionMenu.className = 'handoff-mention-menu';
-  mentionMenu.setAttribute('role', 'listbox');
-  mentionMenu.setAttribute('aria-label', '选择要交接的 Agent');
-  mentionMenu.hidden = true;
-  document.body.append(mentionMenu);
-
-  function positionMentionMenu() {
-    const rect = options.input.getBoundingClientRect();
-    const margin = 8;
-    const width = Math.min(340, window.innerWidth - margin * 2);
-    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
-    const spaceAbove = rect.top - margin;
-    const spaceBelow = window.innerHeight - rect.bottom - margin;
-    mentionMenu.style.left = `${left}px`;
-    mentionMenu.style.width = `${width}px`;
-    if (spaceAbove >= 160 || spaceAbove >= spaceBelow) {
-      mentionMenu.style.top = '';
-      mentionMenu.style.bottom = `${Math.max(margin, window.innerHeight - rect.top + 6)}px`;
-    } else {
-      mentionMenu.style.bottom = '';
-      mentionMenu.style.top = `${Math.max(margin, rect.bottom + 6)}px`;
-    }
-  }
-
   const q = <T extends HTMLElement>(selector: string) => dialog.querySelector<T>(selector)!;
   const targetSelect = q<HTMLSelectElement>('[data-handoff-target]');
   const generateBtn = q<HTMLButtonElement>('[data-handoff-generate]');
@@ -261,8 +234,7 @@ export function mountSessionHandoff(options: SessionHandoffMountOptions) {
   let busy = false;
   let activeProjectId = '';
   let activeSessionId = '';
-  let mentionTargets: HandoffTarget[] = [];
-  let mentionTokenRange: { start: number; end: number } | null = null;
+  let syncSeq = 0;
 
   function setError(err: unknown) {
     const message = err instanceof Error ? err.message : (typeof err === 'string' ? err : '');
@@ -588,89 +560,6 @@ export function mountSessionHandoff(options: SessionHandoffMountOptions) {
     }
   }
 
-  // @Agent 自动补全逻辑
-  function closeMentionMenu() {
-    mentionMenu.hidden = true;
-    mentionMenu.replaceChildren();
-    mentionTokenRange = null;
-  }
-
-  async function handleMentionInput() {
-    const ctx = options.getContext();
-    if (!ctx.projectId) {
-      closeMentionMenu();
-      return;
-    }
-    const cursor = options.input.selectionStart ?? options.input.value.length;
-    const before = options.input.value.slice(0, cursor);
-    const match = /(^|\s)@([^\s@]{0,30})$/.exec(before);
-    if (!match) {
-      closeMentionMenu();
-      return;
-    }
-    const query = (match[2] ?? '').toLowerCase();
-    mentionTokenRange = { start: cursor - query.length - 1, end: cursor };
-    if (!mentionTargets.length || activeProjectId !== ctx.projectId) {
-      try {
-        activeProjectId = ctx.projectId;
-        const res = await requestJson<{ targets: HandoffTarget[] }>(`/api/projects/${encodeURIComponent(ctx.projectId)}/handoffs/targets`);
-        mentionTargets = res.targets;
-      } catch {
-        closeMentionMenu();
-        return;
-      }
-    }
-    const filtered = mentionTargets.filter(item =>
-      !query ||
-      item.name.toLowerCase().includes(query) ||
-      item.runtime.toLowerCase().includes(query) ||
-      item.id.toLowerCase().includes(query),
-    );
-    if (!filtered.length) {
-      closeMentionMenu();
-      return;
-    }
-    mentionMenu.innerHTML = filtered.slice(0, 8).map(item => html`
-      <button type="button" role="option" data-mention-agent="${item.id}" class="handoff-mention-item">
-        <strong>@${item.name}</strong>
-        <span>${item.runtime} · ${MODE_LABELS[item.mode]}</span>
-      </button>
-    `).join('');
-    mentionMenu.hidden = false;
-    positionMentionMenu();
-  }
-
-  mentionMenu.addEventListener('mousedown', event => {
-    // 防止点击菜单项时先触发 textarea blur 关闭菜单
-    event.preventDefault();
-  });
-
-  mentionMenu.addEventListener('click', event => {
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-mention-agent]');
-    if (!button) return;
-    const agentId = button.dataset.mentionAgent!;
-    if (mentionTokenRange) {
-      const value = options.input.value;
-      options.input.value = (value.slice(0, mentionTokenRange.start) + value.slice(mentionTokenRange.end)).trimStart();
-    }
-    closeMentionMenu();
-    void openDialog(agentId, true);
-  });
-
-  options.input.addEventListener('input', () => {
-    void handleMentionInput();
-  });
-  options.input.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !mentionMenu.hidden) {
-      event.preventDefault();
-      closeMentionMenu();
-    }
-  });
-  options.input.addEventListener('blur', () => {
-    // 延迟关闭以便点击菜单项生效
-    setTimeout(closeMentionMenu, 160);
-  });
-
   // 事件绑定
   options.triggerButton.addEventListener('click', () => {
     void openDialog();
@@ -777,19 +666,21 @@ export function mountSessionHandoff(options: SessionHandoffMountOptions) {
   return {
     async syncCount() {
       const ctx = options.getContext();
+      const seq = ++syncSeq;
       if (!ctx.projectId || !ctx.sessionId) {
         handoffs = [];
         updateBadge();
         return;
       }
       if (activeProjectId !== ctx.projectId) {
-        mentionTargets = [];
         activeProjectId = ctx.projectId;
       }
       try {
         const listRes = await requestJson<{ handoffs: HandoffRecord[] }>(
           `/api/assistant/sessions/${encodeURIComponent(ctx.sessionId)}/handoffs?projectId=${encodeURIComponent(ctx.projectId)}`,
         );
+        const latest = options.getContext();
+        if (seq !== syncSeq || latest.projectId !== ctx.projectId || latest.sessionId !== ctx.sessionId) return;
         handoffs = listRes.handoffs;
         updateBadge();
       } catch {

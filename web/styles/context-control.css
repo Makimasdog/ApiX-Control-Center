@@ -214,20 +214,28 @@
 }
 
 .ctx-mention-picker {
-  position: relative;
-  margin-top: 6px;
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  min-width: min(260px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
   border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
   border-radius: 8px;
   background: var(--surface, var(--bg, #fff));
   color: var(--text, inherit);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  z-index: 20;
-  max-height: 220px;
-  overflow: auto;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--text, #000) 16%, transparent);
+  z-index: 1000;
+  max-height: min(280px, 45vh);
+  overflow: hidden;
+}
+
+.ctx-mention-picker[hidden] {
+  display: none;
 }
 
 .ctx-mention-tabs {
   display: flex;
+  flex: 0 0 auto;
   gap: 4px;
   padding: 6px;
   border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.2));
@@ -242,17 +250,24 @@
   padding: 2px 8px;
   font-size: 12px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .ctx-mention-tab.active {
   border-color: var(--accent, #2563eb);
   color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
   font-weight: 600;
 }
 
 .ctx-mention-list {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+  gap: 2px;
 }
 
 .ctx-mention-item {
@@ -261,26 +276,43 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
+  border-radius: 6px;
   text-align: left;
   background: transparent;
   border: none;
   color: var(--text, inherit);
   cursor: pointer;
   font: inherit;
+  min-width: 0;
+}
+
+.ctx-mention-item strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ctx-mention-item:hover,
-.ctx-mention-item:focus-visible {
-  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+.ctx-mention-item:focus-visible,
+.ctx-mention-item.active {
+  background: color-mix(in srgb, var(--accent, #2563eb) 12%, transparent);
+  outline: none;
 }
 
-.ctx-mention-item small,
-.ctx-mention-empty {
-  color: var(--muted, #64748b);
+.ctx-mention-item small {
+  color: var(--text-muted, var(--muted, #64748b));
   font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 55%;
+  flex: 0 1 auto;
 }
 
 .ctx-mention-empty {
+  color: var(--text-muted, var(--muted, #64748b));
+  font-size: 11px;
+  white-space: normal;
   padding: 10px;
 }
 
