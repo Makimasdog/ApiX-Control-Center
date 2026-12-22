@@ -53,6 +53,8 @@ try {
   // 等开发助手工作台就绪并加载会话
   await page.locator('#assistant-handoff-btn').waitFor();
   await page.locator('#assistant-input').waitFor();
+  // 输入框会先于会话恢复挂载。等源对话就绪，避免把切会话时主动取消的请求当成交接失败。
+  await page.locator('#assistant-transcript').getByText('浏览器验收源会话已完成初步分析。', {exact:true}).first().waitFor();
 
   // 1. 验证 @Agent 提及弹窗可用，选中 Claude Code 直接打开脱敏预览
   await page.locator('#assistant-input').fill('@cla');
