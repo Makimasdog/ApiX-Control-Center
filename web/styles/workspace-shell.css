@@ -689,6 +689,7 @@ body:not([data-workspace-view="A"]) .main-shell > .page { display: none !importa
 #page-assistant.resizing-right { cursor: col-resize; user-select: none; }
 
 #page-assistant .ws-right {
+  container: workspace-right / inline-size;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -873,6 +874,19 @@ body:not([data-workspace-view="A"]) .main-shell > .page { display: none !importa
 #page-assistant.using-terminal .assistant-main:has(.cli-chat) > :is(.assistant-transcript-stage,.assistant-compose-wrap) { display: none !important; }
 #page-assistant.using-terminal .assistant-main > .terminal-pane:has(.cli-chat) { height: auto; flex: 1; }
 #page-assistant .ws-right-tabs { overflow-x: auto; }
+#assistant-files-pane .file-tree-head { flex-wrap: wrap; }
+#assistant-files-pane .file-tree-title { white-space: nowrap; }
+#assistant-files-pane .file-tree-actions { flex-wrap: wrap; }
+@container workspace-right (max-width: 314px) {
+  #page-assistant .ws-right-tabs { padding-inline: 4px; gap: 1px; flex-wrap: wrap; }
+  #page-assistant .ws-right-tab { flex: 1 0 auto; justify-content: center; padding-inline: 4px; gap: 3px; }
+  #page-assistant .ws-right-tab .icon { display: none; }
+}
+@container workspace-right (max-width: 240px) {
+  #assistant-files-pane .file-tree-head { padding-inline: 6px; }
+  #assistant-files-pane .file-tree-actions { width: 100%; justify-content: space-between; }
+  #assistant-files-pane .file-tree-tool { padding-inline: 2px; }
+}
 .ws-right-tab { flex: none; }
 #page-assistant .ws-right-body > #assistant-git-pane:not([hidden]) { overflow-y: auto; }
 #page-assistant #assistant-form .ws-agent-pick select { width: auto; min-width: 0; margin: 0; padding-right: 16px; }

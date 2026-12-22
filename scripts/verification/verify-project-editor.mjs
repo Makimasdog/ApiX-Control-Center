@@ -27,6 +27,24 @@ try {
 
   browser = await chromium.launch({ headless: true, channel: process.env.APIX_BROWSER_CHANNEL })
     .catch(() => chromium.launch({ headless: true, channel: 'msedge' }));
+  // Exercise the complete workbench as well as the standalone CSP harness below.
+  const workbench = await browser.newPage({ viewport: { width: 1366, height: 900 } });
+  await fixture.authorize(workbench);
+  await workbench.goto(fixture.origin);
+  await workbench.locator('[data-tree-file="check.cjs"]').waitFor();
+  const tree = workbench.locator('.file-tree-title');
+  assert(await tree.evaluate(el => el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight)) + 1), '文件树标题须单行显示');
+  assert(await workbench.locator('.ws-right-tabs').evaluate(el => el.scrollWidth <= el.clientWidth + 1), '右栏标签须全部可见');
+  await workbench.locator('[data-tree-file="check.cjs"]').click();
+  const editor = workbench.locator('.monaco-editor').first();
+  await editor.waitFor();
+  await editor.click();
+  await workbench.keyboard.press('Control+End');
+  await workbench.keyboard.insertText('\n// workspace editor save');
+  await workbench.locator('[data-editor-save]:enabled').click();
+  await workbench.locator('[data-editor-save]:disabled').waitFor();
+  assert.match(readFileSync(join(fixture.project, 'check.cjs'), 'utf8'), /workspace editor save/);
+  await workbench.close();
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   const cspErrors = [];
   const externalRequests = [];
