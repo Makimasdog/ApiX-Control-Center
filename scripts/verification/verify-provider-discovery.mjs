@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {isAbsolute} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {startDeliveryFixture,verifyInitialProbe} from '../../test/delivery-fixture.mjs';
+import {listenFixtureHttp} from '../../test/service-diagnostics.mjs';
+import {modelEndpoint} from '../../dist/src/models/model-endpoint.js';
+
+const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
+const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
+const secret='fixture-magpie-private',calls=[],errors=[];
+const data=[{id:'alpha',context_length:64000},{id:'beta',name:'Beta Flash',context_window:128000},{id:'unknown-window'}];
+let release,started;
+const delayed=new Promise(resolve=>{release=resolve;}),pending=new Promise(resolve=>{started=resolve;});
+const provider=createServer(async(req,res)=>{
+  const auth=req.headers.authorization;
+  calls.push({path:req.url,method:req.method,authenticated:auth==='Bearer '+secret});
+  if(req.url==='/slow/models'){started();await delayed;res.end(JSON.stringify({data:[{id:'stale'}]}));return;}
+  if(req.url==='/failure/models'){res.writeHead(401);res.end(secret);return;}
+  if(req.url!=='/v1/models'||auth!=='Bearer '+secret){res.writeHead(403);res.end();return;}
+  res.end(JSON.stringify({data:[...data,{id:secret}]}));
+});
+const fixture=await startDeliveryFixture({startupMs:20000,serverEnv:{APIX_OWNER_TOKEN_REQUIRED:'0',APIX_MESSAGE_CHANNELS:''}});
+let browser;
+try{
+  await verifyInitialProbe(fixture);
+  const baseUrl='http://127.0.0.1:'+await listenFixtureHttp(provider);
+  const endpoint='/api/agent-providers',preview=endpoint+'/preview';
+  const unauthorized=await fetch(fixture.origin+preview,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl,apiType:'openai-responses',version:0})});
+  assert.equal(unauthorized.status,401);assert.equal(calls.length,0);
+  browser=await chromium.launch({headless:true,args:['--no-proxy-server']});
+  const page=await browser.newPage({viewport:{width:1440,height:1000}});
+  page.setDefaultTimeout(10000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(fixture.origin);
+  await page.locator('#sidebar-quick-new').click();
+  await page.locator('#sidebar-more-popover > summary').click();
+  await page.locator('[data-page-target="settings"]').first().click();
+  await page.locator('#settings-theme').selectOption('dark');
+  const add=async()=>{await page.locator('[data-provider-add]').click();await page.locator('[data-provider-template="custom"]').click();};
+  const form=page.locator('[data-provider-form]'),field=name=>form.locator(`[name="${name}"]`);
+  const close=()=>page.locator('[data-provider-close-editor]').click();
+  const save=async()=>{
+    const request=page.waitForResponse(r=>r.url()===fixture.origin+endpoint&&r.request().method()==='POST');
+    await form.getByRole('button',{name:'保存供应商',exact:true}).click();
+    const result=await (await request).json();
+    assert(result.id,result.error);assert(!JSON.stringify(result).includes(secret));
+    await page.locator('[data-drawer-status]').filter({hasText:'供应商已保存'}).waitFor();
+    return result;
+  };
+  await add();await field('name').fill('Magpie');await field('apiType').selectOption('openai-responses');
+  await field('baseUrl').fill(baseUrl);await field('apiKey').fill(secret);
+  await form.locator('[data-provider-model="beta"]').waitFor();
+  assert.deepEqual(calls,[{path:'/v1/models',method:'GET',authenticated:true}]);
+  assert.equal((await fixture.request(endpoint)).providers.length,0);
+  assert.equal(await form.locator('[data-provider-model]').count(),3);
+  assert(!((await form.innerText()).includes(secret)));
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.locator('[data-provider-drawer]').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await form.locator('[data-provider-model-search]').fill('flash');
+  assert.equal(await form.locator('[data-provider-model]').count(),1);
+  await form.locator('[data-provider-model="beta"]').click();
+  assert.equal(await field('contextWindow').inputValue(),'128000');
+  await form.locator('[data-provider-discover]').click();
+  await form.locator('[data-provider-discovery-status]').filter({hasText:'选择默认模型'}).waitFor();
+  assert.equal(await field('model').inputValue(),'beta');
+  const saved=await save();assert.equal(saved.model,'beta');assert.equal(saved.contextWindow,128000);
+  assert.deepEqual(saved.models.map(m=>m.id),data.map(m=>m.id));
+  assert.equal(modelEndpoint(saved.baseUrl,saved.apiType).pathname,'/v1/responses');
+  await close();await page.setViewportSize({width:1440,height:1000});
+  assert.match(await page.locator('[data-provider-count]').innerText(),/3 个模型/);
+  const reread=page.waitForResponse(r=>r.url().endsWith(preview));
+  await page.locator(`[data-provider-edit="${saved.id}"]`).click();
+  const response=await reread;assert.equal(response.status(),200);assert(!response.request().postData().includes(secret));
+  assert(!((await response.text()).includes(secret)));assert(calls.at(-1).authenticated);
+  assert.equal(await field('apiKey').inputValue(),'');assert.equal(await field('model').inputValue(),'beta');
+  const count=calls.length;
+  await field('baseUrl').fill(baseUrl+'/changed');await page.waitForTimeout(650);
+  assert.equal(calls.length,count);assert.equal((await fixture.request(endpoint)).providers[0].version,1);
+  await close();await add();await field('name').fill('手填');
+  await field('baseUrl').fill(baseUrl+'/slow');await field('apiKey').fill(secret);
+  const slow=page.waitForResponse(r=>r.url().endsWith(preview)&&r.request().postData().includes('/slow'));
+  await Promise.race([pending,page.waitForTimeout(4000).then(()=>{throw Error('未启动慢请求');})]);
+  await field('baseUrl').fill(baseUrl+'/failure');assert.equal(await field('apiKey').inputValue(),'');
+  await field('model').fill('manual');await form.locator('[data-provider-discovery-status]').filter({hasText:'401'}).waitFor();
+  release();await slow;await page.waitForTimeout(150);
+  assert.equal(await field('model').inputValue(),'manual');assert.equal(await form.locator('[data-provider-model]').count(),0);
+  assert(!calls.at(-1).authenticated);assert(!(await form.innerText()).includes(secret));
+  assert.equal((await save()).model,'manual');await close();
+  await page.locator('#sidebar-quick-new').click();await page.locator('#assistant-model summary').click();
+  const menu=page.locator('[data-conversation-provider-model]');
+  const changed=page.waitForResponse(r=>r.url().includes('/api/conversation-models/assistant/')&&r.request().method()==='POST');
+  await menu.selectOption('alpha');
+  const config=await (await changed).json();assert.equal(config.selectedProviderId,saved.id);
+  assert.equal(config.settings.model,'alpha');assert.equal(config.settings.contextWindow,64000);
+  await page.waitForFunction(()=>document.querySelector('#assistant-model input')?.value==='alpha');
+  await page.locator('#assistant-model summary').click();
+  const switched=page.waitForResponse(r=>r.url().includes('/api/conversation-models/assistant/')&&r.request().method()==='POST');
+  await menu.selectOption('unknown-window');
+  const unknown=await (await switched).json();assert.equal(unknown.settings.contextWindow,null);
+  assert.equal((await fixture.request(endpoint)).providers[0].model,'beta');
+  assert(calls.every(c=>c.method==='GET'));assert.deepEqual(fixture.calls,[]);assert.deepEqual(errors,[]);
+  console.log('通过：严格鉴权、自动预览、暗色 390px、筛选、非首项、旧密钥、乱序、失败手填、主会话切换。推理请求 0');
+}finally{
+  release();await browser?.close();await fixture.close();provider.closeAllConnections();provider.close();
+}

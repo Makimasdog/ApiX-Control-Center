@@ -1,4 +1,4 @@
-import { saveAgentProvider, discoverAgentProvider, bindAgentProvider, removeAgentProvider, adoptAgentProvider, importEnvProviders, inspectEmployeeRuntime, saveAcpProvider, deleteAcpProvider, saveMcpServer, discoverMcpTools, scanRuntimes, saveProjectProfile, saveWorkflowPack, changePermission, saveManagerSettings, testManagerConnection, registerRuntimeAdapter, saveExecutionSettings, changeRuntimePause, schedulingAccount, resumeSchedulingAccount, saveEmployeeCapability, saveSchedulingPolicy, settleSchedulingCost, saveWorkflow, saveAutonomySettings } from '../../control-plane.mjs';
+import { saveAgentProvider, previewAgentProvider, discoverAgentProvider, bindAgentProvider, removeAgentProvider, adoptAgentProvider, importEnvProviders, inspectEmployeeRuntime, saveAcpProvider, deleteAcpProvider, saveMcpServer, discoverMcpTools, scanRuntimes, saveProjectProfile, saveWorkflowPack, changePermission, saveManagerSettings, testManagerConnection, registerRuntimeAdapter, saveExecutionSettings, changeRuntimePause, schedulingAccount, resumeSchedulingAccount, saveEmployeeCapability, saveSchedulingPolicy, settleSchedulingCost, saveWorkflow, saveAutonomySettings } from '../../control-plane.mjs';
 import { readLocalModels } from '../../dist/src/models/local-models.js';
 import { post, configLimit } from './route-definition.mjs';
 import { readExternalUsage } from '../../dist/src/agents/external-usage.js';
@@ -30,6 +30,7 @@ export const runtimeRoutes = [
   post(/^\/api\/manager\/settings$/,({body})=>saveManagerSettings(body),configLimit),
   // Agent 供应商管理：保存/绑定/接管/删除
   post(/^\/api\/agent-providers$/,({body})=>saveAgentProvider(body),configLimit),
+  post(/^\/api\/agent-providers\/preview$/,({body})=>previewAgentProvider(body),configLimit,{strictOwner:true}),
   // 读取供应商模型目录并自动保存（新连接或刷新已保存连接）
   post(/^\/api\/agent-providers\/discover$/,async({body})=>discoverAgentProvider(body),configLimit),
   post(/^\/api\/agent-providers\/bind$/,({body})=>bindAgentProvider(body),configLimit),

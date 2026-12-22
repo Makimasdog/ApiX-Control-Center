@@ -77,6 +77,59 @@ async function providers(work){
   try{return await work({db,dir,env,deps,service,store,save,restart:()=>createAgentProviders(deps)});}finally{db.close();assert(resolve(dir).startsWith(resolve(tmpdir())+sep));rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 }
 
+test('预览无持久化，保存只认匹配连接的服务端目录，旧密钥不能跨路由使用',async()=>{
+  const provider=await startProvider();
+  try{await providers(async({service,env,restart})=>{
+    const input={version:0,baseUrl:provider.base+'/openai/v1',apiType:'openai-completions',apiKey:KEY};
+    const initial=service.list();
+    const preview=await service.preview(input);
+    assert.deepEqual(service.list(),initial);assert.deepEqual(env,{});
+    assert.deepEqual(preview.models,EXPECTED);assert(!JSON.stringify(preview).includes(KEY));
+    const form={...input,name:'目录',model:'beta-flash',contextWindow:64000,models:[{id:'forged'}],previewId:preview.previewId};
+    for(const change of [{apiKey:'wrong'},{baseUrl:provider.base},{apiType:'openai-responses'},{previewId:'fake'}]){
+      assert.throws(()=>service.save({...form,...change}),/预览/);
+    }
+    assert.deepEqual(env,{});
+    const saved=service.save(form);
+    assert.equal(saved.contextWindow,200000);assert.deepEqual(saved.models,EXPECTED);
+    assert.deepEqual(restart().list().providers[0].models,EXPECTED);
+    const edit={id:saved.id,version:saved.version,baseUrl:saved.baseUrl,apiType:saved.apiType};
+    const before=provider.calls.length;
+    for(const change of [{baseUrl:provider.base},{apiType:'openai-responses'},{version:0},{models:EXPECTED},{apiType:'codex-login'}]){
+      await assert.rejects(()=>service.preview({...edit,...change}));
+    }
+    assert.equal(provider.calls.length,before);
+    const read=await service.preview(edit);
+    assert.equal(provider.calls.at(-1).headers.authorization,'Bearer '+KEY);
+    assert.equal(service.list().providers[0].version,1);
+    const updated=service.save({...saved,previewId:read.previewId,model:'gamma-x'});
+    assert.equal(updated.contextWindow,128000);
+    assert.throws(()=>service.save({...updated,previewId:read.previewId}),/预览/);
+    await assert.rejects(()=>service.preview({...input,baseUrl:'https://example.invalid',apiKey:''}),/填写 API Key/);
+  });}finally{await provider.close();}
+});
+
+test('裸主机的无版本目录只在 404 时回退，本机免密钥，Anthropic Bearer 保留认证方式',async()=>{
+  const calls=[];
+  const server=createServer((req,res)=>{
+    calls.push({path:req.url,headers:req.headers});
+    if(req.url==='/v1/models'&&!req.headers.authorization)res.writeHead(404);
+    res.end(JSON.stringify({data:CATALOG}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{await providers(async({service})=>{
+    const input={version:0,baseUrl:`http://127.0.0.1:${server.address().port}`,apiType:'openai-completions'};
+    const {previewId}=await service.preview(input);
+    const saved=service.save({...input,previewId,name:'本机',model:'beta-flash'});
+    assert.equal(saved.baseUrl,input.baseUrl);assert.equal(saved.hasKey,false);
+    assert.deepEqual(calls.map(c=>c.path),['/v1/models','/models']);
+    assert(calls.every(c=>!c.headers.authorization));
+    await service.preview({...input,apiType:'anthropic-messages',authHeader:'bearer',apiKey:KEY});
+    const last=calls.at(-1);assert.equal(last.path,'/v1/models');assert.equal(last.headers.authorization,'Bearer '+KEY);
+    assert(!last.headers['x-api-key']);assert(last.headers['anthropic-version']);
+  });}finally{server.closeAllConnections();server.close();}
+});
+
 test('发现新连接：带鉴权读取目录、保留真实 ID 与窗口，自动保存一条供应商与多个模型',async()=>{
   const provider=await startProvider();
   try{await providers(async({service,restart,save})=>{

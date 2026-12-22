@@ -2016,7 +2016,8 @@ function repairEmployee(projectId,taskId){
 export function saveEmployeeCapability(id,input){agentProviders.assertModel(id,input.model??'');return scheduling.saveProfile(id,input);}
 export const listAgentProviders=agentProviders.list;
 export const saveAgentProvider=agentProviders.save;
-// 读取供应商模型目录并保存：新连接或刷新已保存连接，客户端不指定供应商 ID
+export const previewAgentProvider=agentProviders.preview;
+// TUI 读取供应商模型目录并保存
 export const discoverAgentProvider=agentProviders.discover;
 export const bindAgentProvider=agentProviders.bind;
 export const adoptAgentProvider=agentProviders.adopt;

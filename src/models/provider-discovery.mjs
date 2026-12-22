@@ -52,7 +52,7 @@ function normalizeBase(baseUrl){
   const raw=typeof baseUrl==='string'?baseUrl.trim():'';
   if(!raw||raw.length>1000)throw new Error('供应商地址无效');
   let url;try{url=new URL(raw);}catch{throw new Error('供应商地址无效');}
-  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw new Error('地址仅支持 HTTP(S)，不能包含凭据、查询或片段');
+  if(!['http:','https:'].includes(url.protocol)||url.username||url.password||raw.includes('?')||raw.includes('#'))throw new Error('地址仅支持 HTTP(S)，不能包含凭据、查询或片段');
   return url;
 }
 
@@ -122,7 +122,10 @@ export async function discoverModels({baseUrl,apiType,apiKey,authHeader,timeoutM
     // redirect:'error' 让任何重定向直接失败，凭据不会被带到别的主机
     response=await fetch(endpoint,{method:'GET',headers:authHeaders(protocol,key,authHeader),signal:AbortSignal.timeout(limit),redirect:'error',cache:'no-store'});
   }catch(error){throw classify(error,limit);}
-  if(!response.ok){await response.body?.cancel().catch(()=>{});throw new Error('供应商返回 HTTP '+response.status+'，无法读取模型目录（请检查密钥与协议）');}
+  if(!response.ok){
+    await response.body?.cancel().catch(()=>{});
+    throw Object.assign(new Error('供应商返回 HTTP '+response.status+'，无法读取模型目录（请检查密钥与协议）'),{status:response.status});
+  }
   let payload;try{payload=JSON.parse(await readBody(response));}catch(error){throw error?.message?.startsWith('模型目录')?error:new Error('模型目录响应不是合法 JSON');}
   const entries=Array.isArray(payload?.data)?payload.data:Array.isArray(payload?.models)?payload.models:null;
   if(!entries)throw new Error('供应商返回的模型目录格式无法识别（缺少 data 列表）');

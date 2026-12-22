@@ -152,8 +152,8 @@ export function createConversationModels(deps:Store,defaults:()=>ModelSettings,p
     const catalog=Array.isArray(saved.models)?saved.models:[];
     const chosen=catalog.find(item=>item?.id===model);
     if(model!==String(saved.model??'').trim()&&!chosen)throw new Error('只能选择该供应商保存的模型');
-    // 上下文窗口跟着模型走：选了目录里的哪个模型就用它的窗口，缺省才退回供应商默认窗口。
-    const contextWindow=chosen?.contextWindow??saved.contextWindow??null;
+    // 上下文窗口跟着模型走：选了目录里的哪个模型就用它的窗口，其他模型缺省时不继承默认模型的窗口。
+    const contextWindow=chosen?.contextWindow??(model===saved.model?saved.contextWindow??null:null);
     const settings:ModelSettings={provider:'apix-custom',model,baseUrl:String(saved.baseUrl??''),apiType:String(saved.apiType??''),apiKeyEnv:String(saved.keyRef??''),contextWindow,reasoningEffort:String(input.reasoningEffort??'').trim()};
     const validation=validateModelConfig(settings);if(!validation.valid)throw new Error(validation.error);
     reasoningParameters(settings);

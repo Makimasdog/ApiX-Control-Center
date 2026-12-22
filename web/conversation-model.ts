@@ -1,5 +1,6 @@
 import {html} from './html.js';
-type Config={version:number;settings:{baseUrl?:string;apiType?:string;model:string;reasoningEffort?:string};providerName:string;models:{id:string;name:string}[];efforts:string[];followsManager?:boolean};
+type SavedProvider={id:string;version:number;name:string;apiType:string;authHeader?:string;model:string;models?:{id:string;name:string}[]};
+type Config={selectedProviderId?:string;version:number;settings:{baseUrl?:string;apiType?:string;model:string;reasoningEffort?:string};providerName:string;models:{id:string;name:string}[];efforts:string[];followsManager?:boolean};
 const labels:Record<string,string>={none:'关闭思考',low:'低',high:'高',max:'最高'};
 export function conversationModelPicker(container:HTMLElement,compact=false){
   let key='',generation=0,config:Config|null=null,saving=false,locked=false;
@@ -17,16 +18,78 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
     const effortOptions=c.efforts.map(e=>html`<option value="${e}" ${c.settings.reasoningEffort===e?'selected':''}>${labels[e]??e}</option>`).join('')+'</select></label>';
     const options=(c.models.length?'':'<button type="button" class="text-action" data-open-provider-center>去供应商中心配置</button>')
       +html`<small>${c.providerName} · ${c.followsManager?'沿用 ApiX 默认模型':'本对话自定义'}</small><button type="button" class="text-action" data-use-global-model ${disabled}>恢复 ApiX 默认模型</button><small>服务：${c.settings.baseUrl||c.providerName}</small>`;
-    const actions=compact?'<details class="conversation-model-options"><summary aria-label="更多模型设置" title="更多模型设置">⋯</summary><div>'+options+'</div></details>':options;
+    const picker=html`<label>切换供应商与模型<select data-conversation-provider-model ${disabled} aria-label="切换供应商与模型"><option value="">选择已保存的模型</option></select></label>`;
+    const actions=compact?'<details class="conversation-model-options"><summary aria-label="更多模型设置" title="更多模型设置">⋯</summary><div>'+picker+options+'</div></details>':options;
     container.innerHTML='<div class="conversation-model-picker">'+model+effort+effortOptions+actions+'<span role="status" class="conversation-model-feedback"></span></div>';
+    const menu=container.querySelector('details');
+    let menuRequest=0;
+    if(menu)menu.ontoggle=async()=>{
+      const serial=++menuRequest;
+      if(!menu.open)return;
+      const select=menu.querySelector<HTMLSelectElement>('[data-conversation-provider-model]')!;
+      try{
+        const response=await fetch('/api/agent-providers');
+        if(!response.ok)throw Error();
+        const catalog:{providers:SavedProvider[];protocols:{apix:string[]}}=await response.json();
+        if(serial!==menuRequest||!menu.open||!menu.isConnected)return;
+        select.replaceChildren(new Option('选择已保存的模型',''));
+        for(const p of catalog.providers){
+          if(!catalog.protocols.apix.includes(p.apiType)||p.authHeader==='bearer')continue;
+          const group=document.createElement('optgroup');group.label=p.name;
+          const models=p.models?.slice()??[];
+          if(!models.some(m=>m.id===p.model))models.unshift({id:p.model,name:p.model});
+          for(const m of models){
+            const item=new Option(p.name+' · '+m.id+(p.model===m.id?'（默认）':''),m.id);
+            item.dataset.providerId=p.id;item.dataset.version=String(p.version);
+            item.selected=c.selectedProviderId===p.id&&c.settings.model===m.id;
+            group.append(item);
+          }
+          select.append(group);
+        }
+        if(select.options.length===1)select.options[0]!.text='暂无兼容的供应商';
+      }catch{if(serial===menuRequest)select.options[0]!.text='读取失败，请重新打开';}
+    };
   }
   container.addEventListener('click',event=>{if(event.target instanceof Element&&event.target.closest('[data-open-provider-center]'))document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click();});
   if(compact)container.addEventListener('keydown',event=>{
     if(event.key==='Enter'&&!event.isComposing&&event.target instanceof HTMLInputElement){event.preventDefault();event.target.blur();}
   });
   (container.closest('form')??container.parentElement)?.addEventListener('submit',event=>{if(saving){event.preventDefault();event.stopImmediatePropagation();container.querySelector('[role=status]')!.textContent='正在保存模型选择，请稍后发送';}},true);
-  container.addEventListener('click',event=>{if(!(event.target instanceof Element)||!event.target.closest('[data-use-global-model]')||saving||locked||!config)return;const selectedKey=key,version=generation,previous=config;saving=true;render();void request('/api/conversation-models/'+selectedKey,{version:previous.version,useGlobal:true}).then(value=>{if(version===generation){config=value;render();container.querySelector('[role=status]')!.textContent='已使用当前应用的服务地址、模型和凭据配置';}}).catch(error=>{if(version===generation){config=previous;render();container.querySelector('[role=status]')!.textContent=error instanceof Error?error.message:String(error);}}).finally(()=>{if(version===generation){saving=false;container.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button').forEach(el=>el.disabled=locked||(el instanceof HTMLSelectElement&&!config?.efforts.length));}});});
-  container.addEventListener('change',event=>{if(saving||locked||!config||!(event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement))return;const selectedKey=key,version=generation,previous=config;const input=container.querySelector('input')!,select=container.querySelector('select')!;const changedModel=input.value.trim()!==previous.settings.model;saving=true;const payload={version:previous.version,model:input.value.trim(),reasoningEffort:changedModel?'':select.value};render();void request('/api/conversation-models/'+selectedKey,payload).then(value=>{if(version===generation){config=value;render();container.querySelector('[role=status]')!.textContent='已保存';}}).catch(error=>{if(version===generation){config=previous;render();container.querySelector('[role=status]')!.textContent=error instanceof Error?error.message:String(error);}}).finally(()=>{if(version===generation){saving=false;container.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button').forEach(el=>el.disabled=locked||(el instanceof HTMLSelectElement&&!config?.efforts.length));}});});
+  function syncDisabled(){
+    for(const el of container.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button')){
+      el.disabled=locked||saving||(el.matches('select:not([data-conversation-provider-model])')&&!config?.efforts.length);
+    }
+  }
+  async function save(payload:Record<string,unknown>,success:string){
+    if(!config||saving||locked)return;
+    const version=generation,previous=config;
+    saving=true;syncDisabled();
+    try{
+      const value=await request('/api/conversation-models/'+key,{version:previous.version,...payload});
+      if(version!==generation)return;
+      config=value;
+    }catch(error){
+      success=error instanceof Error?error.message:String(error);
+    }finally{
+      if(version===generation){
+        saving=false;render();container.querySelector('[role=status]')!.textContent=success;
+      }
+    }
+  }
+  container.addEventListener('click',event=>{
+    if(event.target instanceof Element&&event.target.closest('[data-use-global-model]'))void save({useGlobal:true},'已使用当前应用的服务地址、模型和凭据配置');
+  });
+  container.addEventListener('change',event=>{
+    if(!config||!(event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement))return;
+    if(event.target instanceof HTMLSelectElement&&event.target.hasAttribute('data-conversation-provider-model')){
+      const choice=event.target.selectedOptions[0];
+      if(choice?.dataset.providerId)void save({providerId:choice.dataset.providerId,providerVersion:Number(choice.dataset.version),model:choice.value,reasoningEffort:''},'已保存');
+      return;
+    }
+    const model=container.querySelector('input')!.value.trim();
+    const reasoningEffort=model!==config.settings.model?'':container.querySelector('select')!.value;
+    void save({model,reasoningEffort},'已保存');
+  });
   document.addEventListener('apix:model-default-changed',()=>{
     if(!config?.followsManager||saving)return;
     const version=generation;
@@ -34,5 +97,5 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
       if(version===generation&&!saving&&config?.followsManager&&value.version>config.version){config=value;render();}
     }).catch(()=>{});
   });
-  return (kind:string,id:string,busy=false)=>{const next=kind+'/'+id;locked=busy;if(next===key){container.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button').forEach(el=>el.disabled=locked||saving||(el instanceof HTMLSelectElement&&!config?.efforts.length));return;}key=next;const version=++generation;saving=false;config=null;container.textContent='';if(!id)return;container.textContent='正在加载对话模型…';void request('/api/conversation-models/'+next).then(value=>{if(version===generation){config=value;render();}}).catch(error=>{if(version===generation){container.textContent=error instanceof Error?error.message:String(error);key='';}});};
+  return (kind:string,id:string,busy=false)=>{const next=kind+'/'+id;locked=busy;if(next===key){syncDisabled();return;}key=next;const version=++generation;saving=false;config=null;container.textContent='';if(!id)return;container.textContent='正在加载对话模型…';void request('/api/conversation-models/'+next).then(value=>{if(version===generation){config=value;render();}}).catch(error=>{if(version===generation){container.textContent=error instanceof Error?error.message:String(error);key='';}});};
 }

@@ -107,23 +107,66 @@ export function createAgentProviders({db,row,rows,now,dataDir,credentials,profil
     if(!['default','bearer'].includes(authHeader))throw Error('认证方式无效');
     if(!Object.values(providerProtocols).flat().includes(apiType))throw Error('请填写名称、模型 ID 和受支持的协议');
     let baseUrl=String(input.baseUrl??'').trim();
-    if(apiType==='codex-login')baseUrl='';else {if(/[{}<>]|%7[bBdD]|%3[cCeE]/i.test(baseUrl))throw Error('供应商地址仍含占位符，请填写控制台提供的实际 Base URL');let url;try{url=new URL(baseUrl);}catch{throw Error('供应商地址无效');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw Error('地址仅支持 HTTP(S)，不能包含凭据、查询或片段');baseUrl=url.href.replace(/\/$/,'');}
+    if(apiType==='codex-login')baseUrl='';else {if(/[{}<>]|%7[bBdD]|%3[cCeE]/i.test(baseUrl))throw Error('供应商地址仍含占位符，请填写控制台提供的实际 Base URL');let url;try{url=new URL(baseUrl);}catch{throw Error('供应商地址无效');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password||baseUrl.includes('?')||baseUrl.includes('#'))throw Error('地址仅支持 HTTP(S)，不能包含凭据、查询或片段');baseUrl=url.href.replace(/\/$/,'');}
     return {baseUrl,apiType,authHeader};
+  }
+
+  // 预览仅驻留在当前服务进程，令牌绑定输入版本、完整路由与实际密钥，客户端只回传令牌。
+  const previews=new Map();
+  const fingerprint=(previous,route,key)=>createHash('sha256').update(JSON.stringify([previous?.id,previous?.version,route,key||''])).digest('hex');
+  const matchesRoute=(p,r)=>p&&p.baseUrl===r.baseUrl&&p.apiType===r.apiType&&(p.authHeader??'default')===r.authHeader;
+  async function preview(input){
+    const fields=['id','version','baseUrl','apiType','authHeader','apiKey'];
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!fields.includes(k)||k!=='version'&&typeof input[k]!=='string'))throw Error('请只提供连接信息和版本');
+    const previous=input.id?get(input.id):null;
+    if(input.version!==(previous?.version??0))throw Error('供应商配置已变化，请刷新');
+    const route=normalizeRoute(input,previous);
+    if(route.apiType==='codex-login')throw Error('官方登录通道不提供模型目录');
+    let apiKey=input.apiKey;
+    if(!apiKey&&previous?.keyRef){
+      if(!matchesRoute(previous,route))throw Error('更换地址、协议或认证方式必须重新填写密钥');
+      apiKey=environment[previous.keyRef];
+      if(!apiKey)throw Error('供应商密钥不可用，请重新保存');
+    }
+    if(!apiKey&&!loopback(route.baseUrl))throw Error('请填写 API Key');
+    // 裸主机优先使用标准 /v1，仅在路径不存在时尝试无版本网关。保存命中的推理前缀。
+    const bare=route.apiType.startsWith('openai-')&&new URL(route.baseUrl).pathname==='/';
+    let baseUrl=bare?route.baseUrl+'/v1':route.baseUrl,models;
+    try{models=await discoverModels({...route,baseUrl,apiKey});}
+    catch(error){
+      if(!bare||error.status!==404)throw error;
+      baseUrl=route.baseUrl;
+      models=await discoverModels({...route,apiKey});
+    }
+    if(previous&&get(previous.id).version!==previous.version)throw Error('供应商配置已变化，请刷新');
+    const previewId=randomUUID();
+    if(previews.size>=64)previews.delete(previews.keys().next().value);
+    previews.set(previewId,{hash:fingerprint(previous,route,apiKey),models,baseUrl,expires:Date.now()+900000});
+    return {previewId,models};
   }
 
   /** save - 创建或更新提供商配置 */
   function save(input,discovered){
     const previous=input.id?get(input.id):null;if(input.version!==(previous?.version??0))throw Error('供应商配置已变化，请刷新');
     const name=String(input.name??'').trim(),model=String(input.model??'').trim();
-    const {baseUrl,apiType,authHeader}=normalizeRoute(input,previous);
+    const route=normalizeRoute(input,previous),{apiType,authHeader}=route;
+    const sameRoute=matchesRoute(previous,route)&&!input.apiKey;
+    const ticket=previews.get(input.previewId);
+    if(input.previewId!==undefined){
+      const key=input.apiKey||(sameRoute&&previous.keyRef?environment[previous.keyRef]:'');
+      if(!ticket||ticket.expires<Date.now()||ticket.hash!==fingerprint(previous,route,key))throw Error('模型预览已过期或连接已变化，请刷新模型');
+      discovered=ticket.models;
+    }
+    const baseUrl=ticket?.baseUrl??route.baseUrl;
     if(!name||name.length>100||!model||model.length>200||/[\x00-\x1f]/.test(name+model))throw Error('请填写名称、模型 ID 和受支持的协议');
     // 手填接口不接受客户端提供的目录。连接或凭据变化后必须重新发现。
-    const sameRoute=previous&&previous.baseUrl===baseUrl&&previous.apiType===apiType&&previous.authHeader===authHeader&&!input.apiKey;
-    const models=discovered??(sameRoute&&previous.models?.some(m=>m.id===model)?previous.models:[]);
+    const models=discovered??(sameRoute?previous.models:undefined)??[];
+    const selected=models.find(m=>m.id===model);
     const bound=previous?rows('SELECT b.employee_id FROM agent_provider_bindings b JOIN employees e ON e.id=b.employee_id WHERE b.provider_id=? AND e.deleted_at IS NULL',previous.id):[];
     const managerBound=previous&&managerMatch(previous,managerSettings());if(managerBound)compatible('apix',{apiType,authHeader});
-    if(previous && (previous.baseUrl!==baseUrl || previous.apiType!==apiType) && !input.apiKey && apiType!=='codex-login' && (!!previous.keyRef || !loopback(baseUrl)))throw Error('更换地址或协议必须重新填写密钥，防止旧密钥发往其他服务');
-    const contextWindow=input.contextWindow===undefined?previous?.contextWindow??null:input.contextWindow===''||input.contextWindow===null?null:Number(input.contextWindow);
+    if(previous && !matchesRoute(previous,route) && !input.apiKey && apiType!=='codex-login' && (!!previous.keyRef || !loopback(baseUrl)))throw Error('更换地址或协议必须重新填写密钥，防止旧密钥发往其他服务');
+    const fallback=sameRoute&&previous.model===model?previous.contextWindow??null:null;
+    const contextWindow=selected?.contextWindow??(input.contextWindow===undefined?fallback:input.contextWindow===''||input.contextWindow===null?null:Number(input.contextWindow));
     if(contextWindow!==null&&(!Number.isSafeInteger(contextWindow)||contextWindow<4096||contextWindow>1000000))throw Error('上下文窗口应为 4096–1000000 Token');
     if(input.apiKey!==undefined && typeof input.apiKey!=='string')throw Error('API Key 必须为文本');
     const routeChanged=!!previous&&(previous.model!==model||previous.baseUrl!==baseUrl||previous.apiType!==apiType||(previous.authHeader??'default')!==authHeader||!!input.apiKey);
@@ -255,5 +298,5 @@ export function createAgentProviders({db,row,rows,now,dataDir,credentials,profil
    * 把会话指向该供应商时生成设置；兼容性判定与 applyManager 使用同一套规则。
    */
   function selectable(id){const p=get(id);compatible('apix',p);return p;}
-  return {list,save,discover,bind,remove,adopt,prepare,envCandidates,importEnv,selectable,supports:id=>!!(id&&binding(id).provider_id),keyNames:()=>rows('SELECT id FROM agent_providers').map(r=>get(r.id).keyRef).filter(Boolean),assertModel:(id,model)=>{const b=binding(id);if(b.provider_id&&model!==get(b.provider_id).model)throw Error('模型由供应商中心管理，请在那里切换');}};
+  return {list,save,preview,discover,bind,remove,adopt,prepare,envCandidates,importEnv,selectable,supports:id=>!!(id&&binding(id).provider_id),keyNames:()=>rows('SELECT id FROM agent_providers').map(r=>get(r.id).keyRef).filter(Boolean),assertModel:(id,model)=>{const b=binding(id);if(b.provider_id&&model!==get(b.provider_id).model)throw Error('模型由供应商中心管理，请在那里切换');}};
 }

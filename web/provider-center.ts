@@ -1,7 +1,8 @@
 import {html} from './html.js';
 import {trackSettingsSave} from './application-settings.js';
 import {confirmAction} from './ui.js';
-type Provider={contextWindow?:number|null;id:string;version:number;name:string;model:string;baseUrl:string;apiType:string;authHeader?:string;hasKey:boolean;lastSuccessAt?:string|null;lastSuccessModel?:string|null};
+type Model={id:string;name:string;contextWindow?:number};
+type Provider={models?:Model[];contextWindow?:number|null;id:string;version:number;name:string;model:string;baseUrl:string;apiType:string;authHeader?:string;hasKey:boolean;lastSuccessAt?:string|null;lastSuccessModel?:string|null};
 type Agent={id:string;name:string;runtime:string;providerId:string|null;version:number|string;model:string;baseUrl?:string;source:string;configured?:boolean;adoptable?:boolean};
 type Catalog={providers:Provider[];agents:Agent[];protocols:Record<string,string[]>};
 type Preset={id:string;name:string;baseUrl:string;apiType:string;requiresApiKey:boolean;models:{id:string;name:string}[]};
@@ -25,7 +26,7 @@ export function providerCenter(container:HTMLElement,options:Options){
   let lastConnection:{version:Agent['version'];text:string;ok:boolean}|undefined;
   const announce=(message:string)=>{status.textContent=routeStatus.textContent=message;const local=drawer.querySelector('[data-drawer-status]');if(local)local.textContent=message;};
   const drawerDrafts=new Map<string,{t:string;v:string;c:boolean}[]>();
-  async function request(path='/api/agent-providers',body?:unknown){const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error??'供应商请求失败');return result;}
+  async function request(path='/api/agent-providers',body?:unknown){const response=await fetch(path,body===undefined?{}:{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error??'供应商请求失败');return result;}
   async function load(){const [catalog,settings]=await Promise.all([request('/api/agent-providers'),request('/api/manager/settings')]);const changed=JSON.stringify(manager)!==JSON.stringify(settings);data=catalog as Catalog;manager=settings as ManagerSettings;if(changed)document.dispatchEvent(new Event('apix:model-default-changed'));}
   async function action(work:()=>Promise<void>,success='角色供应商已应用。'){
     if(busy)return false;
@@ -84,7 +85,7 @@ export function providerCenter(container:HTMLElement,options:Options){
     const orderedProviders=[...data.providers].sort((a,b)=>Number(b.id===apix.providerId)-Number(a.id===apix.providerId));
     content.innerHTML=html`
       <div class="provider-toolbar"><input type="search" data-provider-search aria-label="查找供应商" placeholder="查找供应商" value="${filter}" ${showCatalog?'hidden':''}><button type="button" class="text-action" data-provider-import-env title="读取 .env 中已有的供应商密钥，导入为供应商配置">从 .env 导入</button><button type="button" class="primary-button" data-provider-add aria-expanded="${showCatalog}">${showCatalog?'关闭目录':'添加供应商'}</button></div>
-      <div class="provider-cards" ${showCatalog?'hidden':''}>` + (orderedProviders.map(p=>{const isDefault=apix.providerId===p.id;const users=data!.agents.filter(a=>a.providerId===p.id);const tested=isDefault&&lastConnection?.version===apix.version?lastConnection:undefined;return html`<article class="provider-card${isDefault?' is-default':''}" ${isDefault?'data-provider-default':''}><span class="provider-icon" aria-hidden="true">${p.name.slice(0,1).toUpperCase()}</span><div class="provider-identity"><div class="provider-identity-head"><strong>${p.name}</strong>` + (isDefault?html`<span class="soft-badge provider-default-badge" data-provider-default-badge>ApiX 默认</span>`:'') + html`</div><small>${p.baseUrl?new URL(p.baseUrl).hostname:'本机 Codex 登录'} · ${p.model}</small></div><div class="provider-usage"><span>${users.map(a=>a.id==='apix'?'ApiX 默认':a.name).join('、')||'未绑定'}</span><small>${p.hasKey?'密钥已保存':p.apiType==='codex-login'?'本机登录':'无需密钥'}</small><small data-provider-connection="${p.id}" data-connection-state="${p.lastSuccessAt?'ok':tested?.ok?'ok':tested?'failed':'unknown'}">${connectionText(p,tested)}</small></div><button type="button" class="text-action" data-provider-edit="${p.id}" aria-label="编辑 ${p.name}">编辑</button></article>`;}).join('')) + html`</div>
+      <div class="provider-cards" ${showCatalog?'hidden':''}>` + (orderedProviders.map(p=>{const isDefault=apix.providerId===p.id;const users=data!.agents.filter(a=>a.providerId===p.id);const tested=isDefault&&lastConnection?.version===apix.version?lastConnection:undefined;return html`<article class="provider-card${isDefault?' is-default':''}" ${isDefault?'data-provider-default':''}><span class="provider-icon" aria-hidden="true">${p.name.slice(0,1).toUpperCase()}</span><div class="provider-identity"><div class="provider-identity-head"><strong>${p.name}</strong>` + (isDefault?html`<span class="soft-badge provider-default-badge" data-provider-default-badge>ApiX 默认</span>`:'') + html`</div><small>${p.baseUrl?new URL(p.baseUrl).hostname:'本机 Codex 登录'} · 默认 ${p.model}</small><small data-provider-count>${p.models?.length||1} 个模型</small></div><div class="provider-usage"><span>${users.map(a=>a.id==='apix'?'ApiX 默认':a.name).join('、')||'未绑定'}</span><small>${p.hasKey?'密钥已保存':p.apiType==='codex-login'?'本机登录':'无需密钥'}</small><small data-provider-connection="${p.id}" data-connection-state="${p.lastSuccessAt?'ok':tested?.ok?'ok':tested?'failed':'unknown'}">${connectionText(p,tested)}</small></div><button type="button" class="text-action" data-provider-edit="${p.id}" aria-label="编辑 ${p.name}">编辑</button></article>`;}).join('')) + html`</div>
       <p class="coord-muted" data-provider-empty hidden></p>
       <section class="provider-catalog" ${showCatalog?'':'hidden'} aria-label="添加供应商">
         <div class="provider-heading"><h3>添加供应商</h3><button type="button" class="text-action" data-provider-template="custom">＋ 自定义供应商</button></div>
@@ -118,11 +119,16 @@ export function providerCenter(container:HTMLElement,options:Options){
           <label>接口与认证<select name="apiType">` + (Object.entries(protocolNames).map(([value,label])=>html`<option value="${value}" ${editing?.apiType===value?'selected':''}>${label}</option>`).join('')) + html`</select></label>
           <label data-provider-auth-header ${editing?.apiType==='anthropic-messages'?'':'hidden'}>Anthropic 认证方式<select name="authHeader"><option value="default" ${authHeader==='default'?'selected':''}>API Key（x-api-key，标准协议）</option><option value="bearer" ${authHeader==='bearer'?'selected':''}>Bearer Token（仅 Claude 角色）</option></select></label>
           <label data-provider-url ${editing?.apiType==='codex-login'?'hidden':''}>Base URL<input name="baseUrl" type="url" value="${editing?.baseUrl??''}" placeholder="供应商控制台提供的 API 基础地址"></label>
-          <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
-          <label>模型 ID<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
           <label data-provider-key ${editing?.apiType==='codex-login'?'hidden':''}>API Key<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="${editing?.hasKey?'留空保留已保存的密钥':'本地回环服务可留空'}"><small>${editing?.hasKey?'密钥仅保存在本机应用数据目录，不回显；更换地址或协议需要重新填写。':'远程服务必须填写；本地回环服务可留空。'}</small></label>
-          <button type="button" class="text-action" data-provider-discover hidden>读取本地模型</button><datalist id="provider-local-models"></datalist>
-          <p data-provider-discovery-status class="coord-muted" role="status"></p>
+          <section data-provider-catalog hidden>
+            <div class="provider-heading"><strong data-provider-model-count>模型目录</strong><button type="button" class="text-action" data-provider-discover>刷新模型</button></div>
+            <p data-provider-discovery-status class="coord-muted" role="status"></p>
+            <input type="search" data-provider-model-search aria-label="搜索模型" placeholder="搜索模型名称或 ID" hidden>
+            <div data-provider-model-list></div>
+          </section>
+          <datalist id="provider-local-models"></datalist>
+          <label>默认模型 ID（可手填）<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
+          <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
           <p data-provider-auth-hint class="coord-muted">${editing?.apiType==='codex-login'?'仅供 Codex 角色使用，读取已有 ChatGPT 登录；请填写该订阅支持的模型。不会执行登录、充值或更改本机配置。':''}</p>
           <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label><p data-provider-target-hint class="coord-muted" role="status"></p><div class="provider-actions"><button class="primary-button">保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button><button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button></div>
         </form>` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p><label class="settings-toggle"><input type="checkbox" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'');
@@ -192,33 +198,96 @@ export function providerCenter(container:HTMLElement,options:Options){
     form.addEventListener('invalid',event=>{const input=event.target as HTMLInputElement;announce('请检查供应商表单：'+(input.closest('label')?.childNodes[0]?.textContent?.trim()??input.name)+' — '+input.validationMessage);},true);
     const field=(name:string)=>form.elements.namedItem(name) as HTMLInputElement|HTMLSelectElement;
     const discover=drawer.querySelector<HTMLButtonElement>('[data-provider-discover]')!;
-    const syncDiscovery=()=>{const url=field('baseUrl').value.trim(),type=field('apiType').value;discover.hidden=field('baseUrl').disabled||!isLoopback(url)||!['openai-completions','openai-responses'].includes(type);};
+    const panel=form.querySelector<HTMLElement>('[data-provider-catalog]')!;
+    const message=panel.querySelector<HTMLElement>('[data-provider-discovery-status]')!;
+    const query=panel.querySelector<HTMLInputElement>('[data-provider-model-search]')!;
+    const list=panel.querySelector<HTMLElement>('[data-provider-model-list]')!;
+    const model=field('model'),context=field('contextWindow'),key=field('apiKey');
+    let models:Model[]=[],previewId:string|undefined,timer=0,generation=0,connection='',touched=!!model.value;
+    function drawModels(){
+      const term=query.value.trim().toLowerCase();
+      const visible=models.filter(m=>(m.id+' '+m.name).toLowerCase().includes(term));
+      panel.querySelector('[data-provider-model-count]')!.textContent=models.length?(term?visible.length+' / ':'')+models.length+' 个模型':'模型目录';
+      query.hidden=!models.length;
+      (context as HTMLInputElement).readOnly=!!models.find(m=>m.id===model.value)?.contextWindow;
+      list.replaceChildren();
+      for(const item of visible){
+        const button=document.createElement('button');
+        button.type='button';button.dataset.providerModel=item.id;
+        button.setAttribute('aria-pressed',String(model.value===item.id));
+        button.textContent=(model.value===item.id?'✓ ':'')+item.id+(item.name!==item.id?' · '+item.name:'')+(item.contextWindow?' · '+item.contextWindow+' tokens':'');
+        button.onclick=()=>{
+          model.value=item.id;model.dispatchEvent(new Event('input'));
+          list.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({preventScroll:true});
+        };
+        list.append(button);
+      }
+      if(term&&!visible.length)list.textContent='没有匹配的模型，可手填 ID。';
+    }
+    query.oninput=drawModels;
+    query.onkeydown=event=>{if(event.key==='Enter')event.preventDefault();};
+    model.addEventListener('input',()=>{
+      touched=true;context.value=String(models.find(m=>m.id===model.value)?.contextWindow??'');
+      drawModels();
+    });
+    function syncDiscovery(refresh=false){
+      clearTimeout(timer);
+      const serial=++generation,apiType=field('apiType').value,baseUrl=field('baseUrl').value.trim();
+      const authHeader=apiType==='anthropic-messages'?field('authHeader').value:'default';
+      const same=editing&&editing.baseUrl===baseUrl&&editing.apiType===apiType&&(editing.authHeader??'default')===authHeader;
+      const identity=JSON.stringify([baseUrl,apiType,authHeader,key.value]);
+      if(identity!==connection){
+        const connectionChanged=!!connection;
+        connection=identity;previewId=undefined;query.value='';models=same&&!key.value?editing?.models??[]:[];
+        if(!touched)model.value='';
+        if(connectionChanged)context.value='';
+        drawModels();
+      }
+      panel.hidden=!['openai-completions','openai-responses','anthropic-messages'].includes(apiType);
+      if(panel.hidden)return;
+      discover.disabled=true;
+      let url:URL|undefined;try{url=new URL(baseUrl);}catch{}
+      if(!url||!/^https?:\/\//i.test(baseUrl)||url.username||url.password||/[?#{}<>]/.test(baseUrl)){
+        message.textContent='请填写有效的 HTTP(S) 地址，勿包含凭据或查询参数。';return;
+      }
+      if(!key.value&&!(same&&editing?.hasKey)&&(!isLoopback(baseUrl)||editing?.hasKey)){
+        message.textContent=editing?.hasKey?'连接已变化，请重新填写密钥。':'填写 API Key 后自动读取模型。';return;
+      }
+      discover.disabled=false;message.textContent='正在读取模型目录…';
+      timer=window.setTimeout(async()=>{
+        if(!form.isConnected||!drawer.open||serial!==generation)return;
+        try{
+          const result=await request('/api/agent-providers/preview',{id:editing?.id,version:editing?.version??0,baseUrl,apiType,authHeader,apiKey:key.value});
+          if(serial!==generation||!form.isConnected||!drawer.open)return;
+          models=result.models;previewId=result.previewId;
+          if(!touched&&!model.value)model.value=models[0]!.id;
+          const chosen=models.find(m=>m.id===model.value);
+          if(chosen?.contextWindow)context.value=String(chosen.contextWindow);
+          else if((context as HTMLInputElement).readOnly)context.value='';
+          drawModels();message.textContent=chosen?'选择默认模型，保存后可在对话中切换。':'已保留手填模型，可从目录另选。';
+        }catch(error){
+          if(serial===generation&&form.isConnected)message.textContent='读取失败：'+(error instanceof Error?error.message:String(error))+'。可刷新或手填模型 ID。';
+        }
+      },refresh?0:500);
+    }
+    discover.onclick=()=>syncDiscovery(true);
+    key.addEventListener('input',()=>syncDiscovery());
+    field('authHeader').addEventListener('change',()=>syncDiscovery());
     const auth=()=>{const login=field('apiType').value==='codex-login';drawer.querySelector<HTMLElement>('[data-provider-auth-header]')!.hidden=field('apiType').value!=='anthropic-messages';drawer.querySelector<HTMLElement>('[data-provider-url]')!.hidden=login;drawer.querySelector<HTMLElement>('[data-provider-key]')!.hidden=login;field('baseUrl').required=!login;field('baseUrl').disabled=login;field('apiKey').disabled=login;field('authHeader').disabled=field('apiType').value!=='anthropic-messages';drawer.querySelector<HTMLElement>('[data-provider-auth-hint]')!.textContent=login?'仅供 Codex 角色使用，读取已有 ChatGPT 登录；请填写该订阅支持的模型。不会执行登录、充值或更改本机配置。':'';syncDiscovery();};
     const restoreBase=restoreControls;
     restoreControls=()=>{restoreBase();auth();};
     editor.addEventListener('change',()=>{drawerDrafts.set(editingId,drawerFormValues(form));editingId=editor.value;render();drawer.querySelector<HTMLSelectElement>('[data-provider-editor]')?.focus();});
     const syncTarget=()=>{applyTarget=field('applyTarget').value;const agent=data!.agents.find(a=>a.id===applyTarget),compatible=!!agent&&!!data!.protocols[agent.runtime]?.includes(field('apiType').value)&&(field('authHeader').value!=='bearer'||field('apiType').value!=='anthropic-messages'||agent.runtime==='claude');drawer.querySelector<HTMLButtonElement>('[data-provider-save-apply]')!.disabled=busy||!compatible;drawer.querySelector<HTMLElement>('[data-provider-target-hint]')!.textContent=agent?(compatible?'保存后应用到 '+agent.name+'，后续新执行生效。':'当前接口或认证与 '+agent.name+' 不兼容；请使用该 CLI 支持的接口。'):'仅保存不会改变任何角色的通道。';};
     field('applyTarget').addEventListener('change',syncTarget);field('apiType').addEventListener('change',syncTarget);field('authHeader').addEventListener('change',syncTarget);syncTarget();const restoreAuth=restoreControls;restoreControls=()=>{restoreAuth();syncTarget();};
-    field('apiType').addEventListener('change',auth);field('baseUrl').addEventListener('input',syncDiscovery);auth();
+    field('apiType').addEventListener('change',auth);field('baseUrl').addEventListener('input',()=>{key.value='';syncDiscovery();});auth();
     drawer.querySelector<HTMLSelectElement>('[data-provider-preset]')!.addEventListener('change',event=>{
       const preset=presets.find(p=>p.id===(event.target as HTMLSelectElement).value);if(!preset)return;
-      field('name').value=preset.name;field('baseUrl').value=preset.baseUrl;field('model').value=preset.models[0]?.id??'';
+      field('name').value=preset.name;field('baseUrl').value=preset.baseUrl;field('model').value=preset.models[0]?.id??'';touched=!!model.value;
       drawer.querySelector<HTMLElement>('#provider-local-models')!.innerHTML=preset.models.map(m=>html`<option value="${m.id}">${m.name}</option>`).join('');
       if([...(field('apiType') as HTMLSelectElement).options].some(option=>option.value===preset.apiType))field('apiType').value=preset.apiType;
       field('apiKey').value='';auth();syncTarget();
     });
-    discover.addEventListener('click',async()=>{
-      const baseUrl=field('baseUrl').value.trim();if(!baseUrl)return;
-      const target=drawer.querySelector<HTMLElement>('[data-provider-discovery-status]')!;
-      discover.disabled=true;target.textContent='正在读取本地模型目录…';
-      try{
-        const result=await request('/api/manager/models',{baseUrl,apiKeyEnv:''}) as {models:{id:string;name:string}[]};
-        drawer.querySelector<HTMLElement>('#provider-local-models')!.innerHTML=result.models.map(m=>html`<option value="${m.id}">${m.name}</option>`).join('');
-        target.textContent=result.models.length?`读取到 ${result.models.length} 个模型；请自行选择并保存。目录不保证模型已加载或能够对话。`:'服务目录为空；请先在本地服务安装或加载模型。';
-      }catch(error){target.textContent='读取失败：'+(error instanceof Error?error.message:String(error))+'。可继续手动输入。';}
-      finally{discover.disabled=false;}
-    });
-    form.addEventListener('submit',event=>{event.preventDefault();const values=Object.fromEntries(new FormData(form)),target=(event.submitter as HTMLElement|null)?.hasAttribute('data-provider-save-apply')?data!.agents.find(a=>a.id===values.applyTarget):null;const current=data!.providers.find(p=>p.id===editingId);void action(async()=>{const saved=await request('/api/agent-providers',{...values,id:current?.id,version:current?.version??0});drawerDrafts.delete(current?.id??'');editingId=saved.id;if(target&&target.providerId!==saved.id){try{await request('/api/agent-providers/bind',{agentId:target.id,version:target.version,providerId:saved.id,providerVersion:saved.version});}catch(e){await load();render();throw Error('供应商已保存，但应用失败：'+(e instanceof Error?e.message:String(e))+'。请处理后在角色卡片重新应用。');}}},target?'供应商已保存并应用到 '+target.name+'；后续新执行生效。':'供应商已保存；未绑定的角色仍沿用本机 CLI。请选择角色并应用，或使用“保存并应用”。');});
+    form.addEventListener('submit',event=>{event.preventDefault();const values=Object.fromEntries(new FormData(form)),target=(event.submitter as HTMLElement|null)?.hasAttribute('data-provider-save-apply')?data!.agents.find(a=>a.id===values.applyTarget):null;const current=data!.providers.find(p=>p.id===editingId);void action(async()=>{const saved=await request('/api/agent-providers',{...values,previewId,id:editing?.id,version:editing?.version??0});drawerDrafts.delete(current?.id??'');editingId=saved.id;if(target&&target.providerId!==saved.id){try{await request('/api/agent-providers/bind',{agentId:target.id,version:target.version,providerId:saved.id,providerVersion:saved.version});}catch(e){await load();render();throw Error('供应商已保存，但应用失败：'+(e instanceof Error?e.message:String(e))+'。请处理后在角色卡片重新应用。');}}},target?'供应商已保存并应用到 '+target.name+'；后续新执行生效。':'供应商已保存；未绑定的角色仍沿用本机 CLI。请选择角色并应用，或使用“保存并应用”。');});
     drawer.querySelector<HTMLButtonElement>('[data-provider-delete]')?.addEventListener('click',()=>{const current=data!.providers.find(p=>p.id===editingId);if(current&&confirm(`删除未使用的供应商“${current.name}”？`))void action(async()=>{await request('/api/agent-providers/remove',{id:current.id,version:current.version});drawerDrafts.delete(current.id);editingId='';},'供应商已删除。');});
   }
   function wireRouting(bindings:HTMLElement,apix:Agent){
