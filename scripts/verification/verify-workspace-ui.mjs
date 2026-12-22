@@ -56,8 +56,24 @@ try {
   assert.equal(await loc('body').getAttribute('data-workspace-view'),'A');
   assert.equal(await loc('html').getAttribute('data-appearance-theme'),'graphite');
   await loc('#workspace-appearance-open').click();
+  const presets = await loc('.wa-preset-card').evaluateAll(cards=>cards.map(card=>card.dataset.preset));
+  assert.deepEqual(presets,['monochrome','swiss','native','monodeck','obsidian']);
+  await loc('#preset-card-monodeck').click();
+  assert.equal(await loc('html').getAttribute('data-appearance-theme'),'monodeck');
+  assert.equal(await loc('html').getAttribute('data-density'),'compact');
+  assert.equal(await loc('html').getAttribute('data-radius'),'small');
+  assert.equal(await loc('html').getAttribute('data-accent-mode'),'theme');
+  await loc('#preset-card-swiss').click();
+  assert.equal(await loc('html').getAttribute('data-appearance-theme'),'swiss');
+  assert.equal(await loc('html').getAttribute('data-radius'),'small');
+  await loc('#preset-card-native').click();
+  assert.equal(await loc('html').getAttribute('data-appearance-theme'),'native');
+  assert.equal(await loc('html').getAttribute('data-density'),'cozy');
+  assert.equal(await loc('html').getAttribute('data-radius'),'large');
+  await loc('#preset-card-monochrome').click();
+  assert.equal(await loc('html').getAttribute('data-appearance-theme'),'monochrome');
   const themes = await loc('.wa-theme-card').evaluateAll(cards=>cards.map(card=>card.dataset.theme));
-  assert.equal(new Set(themes).size,8);
+  assert.equal(new Set(themes).size,13);
   await loc('#density-compact').click();
   await loc('#theme-card-midnight').click();
   await page.keyboard.press('Escape');
@@ -67,6 +83,7 @@ try {
   assert.equal(await loc('html').getAttribute('data-density'),'compact');
   await loc('#workspace-appearance-open').click();
   await loc('#density-normal').click();
+  await loc('#radius-normal').click();
   await page.keyboard.press('Escape');
   const draft = '工作台中尚未发送的草稿';
   await input.fill(draft);
@@ -117,7 +134,7 @@ try {
         await shot(`${width}-${theme}-${name}`);
       }
     }
-    console.log(width,'八主题 × 三视图通过');
+    console.log(width,'十三主题 × 三视图通过');
     await stageReview.click();
     await action('unstage-entry').waitFor();
     assert.equal((await git(project,['diff','--cached','--name-only'])).trim(),file);
@@ -197,7 +214,8 @@ try {
   await loc('.wv-q-main').filter({hasText:'other.txt'}).waitFor();
   assert.equal(writes.filter(url=>url==='/api/agent-sessions/turns').length,0);
   await switchProject(projectId);
-  await stageReview.waitFor();
+  // 切回项目后，权限快照可能触发第二次 Git 刷新，期间文件可见但暂存被禁用。
+  await stageReview.and(loc(':enabled')).waitFor();
   assert(await stageReview.isEnabled());
   await request('/api/permissions',{projectId,subject:'apix',mode:'ask_approval',version:3});
   await loc('[data-wv-action="stage-entry"][data-key="unstaged|review.txt"]:disabled').waitFor();
@@ -219,7 +237,7 @@ try {
   assert.equal(writes.filter(url=>url.startsWith('/api/approvals/')).length,0);
   assert.equal((await request('/api/snapshot')).tasks.find(t=>t.id===task.taskId).status,'awaiting_approval');
   assert.deepEqual(errors,[]);
-  console.log({output,initial,resized,passed:'48 组截图、偏好、草稿、任务、审批取消、项目隔离、真实索引、终端、旧入口'});
+  console.log({output,initial,resized,passed:'78 组截图、5 套预设主题、偏好、草稿、任务、审批取消、项目隔离、真实索引、终端、旧入口'});
 } finally {
   await browser?.close();
   await fixture.close();
