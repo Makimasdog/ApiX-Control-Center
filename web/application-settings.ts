@@ -1,4 +1,5 @@
 import {html} from './html.js';
+import {mountAppUpdates} from './app-updates.js';
 import {providerCenter} from './provider-center.js';
 import {toast} from './ui.js';
 
@@ -60,6 +61,7 @@ function applyState(form:HTMLFormElement,fields:FormState){
 
 export function applicationModelSettings(container:HTMLElement,project:()=>string,extras:SettingsExtras={}){
   bindThemeControl();
+  mountAppUpdates(document.querySelector<HTMLElement>('#settings-app-updates'));
   const saved=localStorage.getItem('apix.settings.section') as SettingsSectionId|null;
   const active:SettingsSectionId=sectionOrder.includes(saved!)?saved!:'providers';
   container.innerHTML=html`<div class="settings-shell">

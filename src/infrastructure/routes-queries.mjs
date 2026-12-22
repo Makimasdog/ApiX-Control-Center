@@ -1,9 +1,13 @@
 import { projectActivity, projectMemoryState, assistantContext, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges } from '../../control-plane.mjs';
 import { browseFolders } from '../projects/project-folders.mjs';
+import { readAppVersionInfo, checkForAppUpdates } from './app-updates.mjs';
 import { BUILTIN_PROVIDERS } from '../../dist/src/models/model-providers.js';
 import { get, requiredProject } from './route-definition.mjs';
 
 export const settingsQueryRoutes = [
+  // 应用版本信息与用户主动检查更新（不自动请求、不静默下载执行）
+  get(/^\/api\/app-version$/,()=>readAppVersionInfo()),
+  get(/^\/api\/app-updates$/,({query})=>checkForAppUpdates({channel:query.get('channel')==='beta'?'beta':'stable'})),
   // 管理者设置与 Agent 供应商
   get(/^\/api\/manager\/settings$/,()=>managerSettings()),
   get(/^\/api\/agent-providers$/,()=>listAgentProviders()),

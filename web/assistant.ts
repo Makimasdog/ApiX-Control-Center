@@ -1,5 +1,7 @@
 import {sessionAccess} from './session-tools.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
+import {mountTaskTelemetry} from './task-telemetry.js';
+import {draftStore,externalTargetCandidates,workspaceStateStore,type DraftScope,type RightPanelKind} from './workspace-continuity.js';
 import {systemMessage} from './display-terms.js';
 import {interactionForm,type RuntimeInteraction} from './runtime-interaction-form.js';
 import {mountPersonalMemory} from './personal-memory.js';
@@ -44,7 +46,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
   </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button></div><div id="assistant-thinking" class="assistant-thinking" hidden aria-live="polite"><span class="thinking-caret" aria-hidden="true"></span><span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="thinking-label" data-thinking-label>正在思考</span><span class="thinking-elapsed" data-thinking-elapsed></span></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-compose-toolbar">
   <div class="assistant-compose-mode">
-    <label class="ws-agent-pick" title="选择执行任务的 Agent"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><select id="assistant-agent-select" aria-label="执行 Agent"><option value="builtin">内置助手 ApiX</option></select></label><span id="assistant-agent-hint" class="ws-agent-hint" role="status"></span>
+    <label class="ws-agent-pick" title="选择执行任务的 Agent"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><select id="assistant-agent-select" aria-label="执行 Agent"><option value="builtin">内置助手 ApiX</option></select></label><label class="ws-agent-pick ws-agent-target" id="assistant-agent-target-wrap" hidden title="选择新建或续接本项目已有的外部直聊"><select id="assistant-agent-target" aria-label="外部直聊目标"><option value="">新建外部直聊</option></select></label><span id="assistant-agent-hint" class="ws-agent-hint" role="status"></span>
     <div class="assistant-work-mode">
       <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
         <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
@@ -96,9 +98,12 @@ const filesToggle=$<HTMLButtonElement>('#assistant-files-toggle');
 const gitToggle=$<HTMLButtonElement>('#assistant-git-toggle');
 const gitBadge=$<HTMLElement>('#assistant-git-badge');
 let blankTab=false;
+let projectId='',current:Session|null=null,threadId='',active=false,loading=false,generation=0,lastRequest='',lastChildAttention='',posting=false;
+let restoringProjectState=false,restoredScrollFor='',secretToastShown='';
 const tabs=mountWorkspaceTabs(root,tab=>{
   if(tab.kind==='file') { void filesController.openFile(tab.id); return; }
   if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict'); return; }
+  if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:tab.id,title:tab.title||'主对话'});
   if(tab.id===threadId) tabs.chat(projectId,threadId,current?.title);
   else {
     selectSession(tab.id);
@@ -109,9 +114,27 @@ const tabs=mountWorkspaceTabs(root,tab=>{
 tabs.chat('','');
 const filesController=mountProjectFiles($('#assistant-files-pane'),{
   previewHost:$('.assistant-header'),
-  onFile:path=>tabs.file(path),
-  onCloseFile:()=>tabs.closeFile(),
-  onReturn:()=>tabs.returnToChat(),
+  onFile:path=>{
+    tabs.file(path);
+    if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'file',id:path,title:path});
+  },
+  onCloseFile:path=>{
+    tabs.closeFile();
+    if(projectId&&path)workspaceStateStore.removeOpenFile(projectId,path);
+  },
+  onFileRestoreFailed:(path,message)=>{
+    if(projectId)workspaceStateStore.removeOpenFile(projectId,path);
+    tabs.returnToChat();
+    toast(`上次打开的文件不可用，已回到对话：${path}（${message}）`);
+  },
+  onPreviewScroll:(path,scrollTop)=>{
+    if(projectId)workspaceStateStore.saveScroll(projectId,'file:'+path,scrollTop);
+  },
+  getPreviewScroll:path=>projectId?workspaceStateStore.getScroll(projectId,'file:'+path):0,
+  onReturn:()=>{
+    tabs.returnToChat();
+    if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+  },
   onToggleChange(open){
     root.classList.toggle('show-files',open);
     filesToggle.setAttribute('aria-expanded',String(open));
@@ -123,8 +146,23 @@ const filesController=mountProjectFiles($('#assistant-files-pane'),{
 });
 const gitController=mountProjectGit($('#assistant-git-pane'),{
   previewHost:$('.assistant-header'),
-  onDiffOpen:(scope,path)=>tabs.diff(`${scope}:${path}`,path),
-  onCloseDiff:()=>tabs.closeDiff(),
+  onDiffOpen:(scope,path)=>{
+    tabs.diff(`${scope}:${path}`,path);
+    if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'diff',id:`${scope}:${path}`,title:path});
+  },
+  onCloseDiff:()=>{
+    tabs.closeDiff();
+    if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+  },
+  onDiffRestoreFailed:(_scope,path,message)=>{
+    if(projectId)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+    tabs.returnToChat();
+    toast(`上次查看的差异已失效，已回到对话：${path}（${message}）`);
+  },
+  onDiffScroll:(scope,path,scrollTop)=>{
+    if(projectId)workspaceStateStore.saveScroll(projectId,`diff:${scope}:${path}`,scrollTop);
+  },
+  getDiffScroll:(scope,path)=>projectId?workspaceStateStore.getScroll(projectId,`diff:${scope}:${path}`):0,
   onToggleChange(open){
     root.classList.toggle('show-git',open);
     gitToggle.setAttribute('aria-expanded',String(open));
@@ -147,15 +185,16 @@ const rightPanel=$('#ws-right');
 const rightTabs=[...root.querySelectorAll<HTMLButtonElement>('[data-ws-right-tab]')];
 const rightEmpty=$('#ws-right-empty');
 function syncRightPanel(){
-  const active=root.classList.contains('show-files')?'files':root.classList.contains('show-git')?'git':root.classList.contains('show-inspector')?'process':'';
-  root.dataset.wsRightActive=active;
+  const active:RightPanelKind=root.classList.contains('show-files')?'files':root.classList.contains('show-git')?'git':root.classList.contains('show-inspector')?'process':'none';
+  root.dataset.wsRightActive=active==='none'?'':active;
   for(const button of document.querySelectorAll<HTMLElement>('[data-rail-panel]'))button.setAttribute('aria-pressed',String(button.dataset.railPanel===active));
   for(const tab of rightTabs){
     const on=tab.dataset.wsRightTab===active;
     tab.classList.toggle('is-active',on);
     tab.setAttribute('aria-selected',String(on));
   }
-  if(rightEmpty){const hide=Boolean(active);if(rightEmpty.hidden!==hide)rightEmpty.hidden=hide;}
+  if(rightEmpty){const hide=active!=='none';if(rightEmpty.hidden!==hide)rightEmpty.hidden=hide;}
+  if(projectId&&!restoringProjectState)workspaceStateStore.setRightPanel(projectId,active);
 }
 new MutationObserver(syncRightPanel).observe(root,{attributes:true,attributeFilter:['class']});
 for(const tab of rightTabs){
@@ -274,7 +313,6 @@ gitToggle.addEventListener('click',()=>{
   gitController.setOpen(next);
 });
 const updateModel=conversationModelPicker(root.querySelector<HTMLElement>('#assistant-model')!, true);
-let projectId='',current:Session|null=null,threadId='',active=false,loading=false,generation=0,lastRequest='',lastChildAttention='',posting=false;
 let olderEvents:Session['events']=[],olderCursor:number|null|undefined,notesSignature='';
 let collaborationSpeech:CollaborationSpeech[]=[];
 let modeProject='',modeDirty=false,contextGeneration=0,contextPillGeneration=-1;
@@ -344,6 +382,18 @@ $('#assistant-transcript').addEventListener('click',event=>{
 $('#assistant-input').addEventListener('input',()=>{
   const status=root.querySelector('.assistant-welcome [role=status]');
   if(status)status.textContent='';
+  const target=activeDraftSlot();
+  const value=$<HTMLTextAreaElement>('#assistant-input').value;
+  const saved=draftStore.set(target.scope,projectId,target.sessionId,value);
+  if(saved.reason==='secret'){
+    const marker=`${target.scope}:${projectId}:${target.sessionId}`;
+    if(secretToastShown!==marker){
+      secretToastShown=marker;
+      toast('检测到疑似密钥，草稿仅在当前页保留，不写入本地存储');
+    }
+  }else if(secretToastShown===`${target.scope}:${projectId}:${target.sessionId}`){
+    secretToastShown='';
+  }
 });
 const tools=$<HTMLDetailsElement>('#assistant-tools');
 tools.addEventListener('keydown',event=>{
@@ -413,8 +463,25 @@ let stopRequestPending=false;
 let reviewSignature='' ;
 type AssistantDestination={id:string;delivery?:boolean;approval?:boolean;interactionId?:string};
 let destination:AssistantDestination|undefined;
-const drafts=new Map<string,string>();const draftKey=()=>projectId+':'+threadId;
-const messageRequests=new Map<string,{key:string;content:string;requestId:string}>();
+let lastDraftSlot:{scope:DraftScope;projectId:string;sessionId:string}={scope:'assistant',projectId:'',sessionId:''};
+function activeDraftSlot():{scope:DraftScope;projectId:string;sessionId:string}{
+  const external=agentSelect.value!=='builtin';
+  return external
+    ? {scope:'external',projectId,sessionId:agentTargetSelect.value}
+    : {scope:'assistant',projectId,sessionId:threadId};
+}
+function saveActiveDraft(){
+  const input=$<HTMLTextAreaElement>('#assistant-input');
+  if(!lastDraftSlot.projectId&&!projectId)return;
+  draftStore.set(lastDraftSlot.scope,lastDraftSlot.projectId||projectId,lastDraftSlot.sessionId,input.value);
+}
+function loadActiveDraft(){
+  const input=$<HTMLTextAreaElement>('#assistant-input');
+  const next=activeDraftSlot();
+  lastDraftSlot=next;
+  input.value=draftStore.get(next.scope,next.projectId,next.sessionId);
+}
+const messageRequests=new Map<string,{key:string;content:string;rawContent?:string;requestId:string}>();
 const workMode=$<HTMLSelectElement>('#assistant-work-mode');
 const blankModeKey=()=> 'apix.blankWorkMode.'+projectId;
 let savingMode:WorkMode|null=null;
@@ -710,7 +777,12 @@ const scrollBottomBtn = $<HTMLButtonElement>('#assistant-scroll-bottom');
 const syncScrollBottom = () => {
   scrollBottomBtn.hidden = transcriptBox.scrollHeight - transcriptBox.scrollTop - transcriptBox.clientHeight <= 120;
 };
-transcriptBox.addEventListener('scroll', syncScrollBottom, { passive: true });
+transcriptBox.addEventListener('scroll', () => {
+  syncScrollBottom();
+  if (projectId && threadId && current?.id === threadId && restoredScrollFor === `${projectId}:${threadId}`) {
+    workspaceStateStore.saveScroll(projectId, `assistant:${threadId}`, transcriptBox.scrollTop);
+  }
+}, { passive: true });
 scrollBottomBtn.addEventListener('click', () => {
   transcriptBox.scrollTo({ top: transcriptBox.scrollHeight, behavior: 'smooth' });
   scrollBottomBtn.hidden = true;
@@ -718,6 +790,13 @@ scrollBottomBtn.addEventListener('click', () => {
 function renderTranscript(s: Session) {
   transcript.render(s, olderEvents, olderCursor, collaborationSpeech);
   showWelcome();
+  if (projectId && s.id && restoredScrollFor !== `${projectId}:${s.id}` && s.events.length > 0) {
+    const savedTop = workspaceStateStore.getScroll(projectId, `assistant:${s.id}`);
+    if (savedTop > 0) {
+      transcriptBox.scrollTop = Math.min(savedTop, Math.max(0, transcriptBox.scrollHeight - transcriptBox.clientHeight));
+    }
+    restoredScrollFor = `${projectId}:${s.id}`;
+  }
   syncScrollBottom();
 }
 const thinkingPhases:Record<string,string>={running:'正在思考并调用工具',waiting_agents:'等待子流程结果',waiting_user:'需要你的决定'};
@@ -786,7 +865,8 @@ function render(s:Session){
   const pendingMessage=messageRequests.get(s.id);
   if(pendingMessage&&s.events.some(e=>e.role==='user'&&e.kind==='message'&&e.body.requestId===pendingMessage.requestId)){
     messageRequests.delete(s.id);$('#assistant-error').textContent='';
-    const input=$<HTMLTextAreaElement>('#assistant-input');if(input.value.trim()===pendingMessage.content)input.value='';
+    draftStore.clear('assistant',s.project_id,s.id,pendingMessage.rawContent??pendingMessage.content);
+    const input=$<HTMLTextAreaElement>('#assistant-input');if(agentSelect.value==='builtin'&&input.value.trim()===pendingMessage.content)input.value='';
   }
   const switchedSession=current?.id!==s.id;
   const wasBusy=current?.id===s.id?isBusy(current):false;
@@ -800,7 +880,7 @@ function render(s:Session){
   if(active&&current?.id!==s.id)document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:s.id,kind:'assistant'}}));
   if(current?.id!==s.id||current?.promptStrategy!==s.promptStrategy){$('#assistant-prompt-strategy').hidden=s.promptSettingsVersion===undefined;$<HTMLSelectElement>('#assistant-optimization [name=promptStrategy]').value=s.promptStrategy??'legacy';}if(current?.id!==s.id){$('#assistant-usage').textContent='点击刷新任务用量查看当前任务。';$('#assistant-optimization-status').textContent='';$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=s.optimizationMode??'standard';}if(current?.optimizationMode!==s.optimizationMode)$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=s.optimizationMode??'standard';if(current&&current.id!==s.id){olderEvents=[];olderCursor=undefined;notesSignature='';}
   if(modeProject!==s.project_id){modeProject=s.project_id;}if(!modeDirty){executionMode.value=s.policy.mode;showExecutionRisk();}renderPolicySource(s);
-  if(current?.task_id!==s.task_id)$('#assistant-usage').textContent='任务已切换，请刷新任务用量。';current=s;threadId=s.id;if(s.bot_id&&(!botsReady||botCatalog.bots.some(bot=>bot.id===s.bot_id)))activeBotId=s.bot_id;renderBotHeader(s.bot_id??activeBotId);if(botDialog.open||quick.matches(':popover-open')){renderBotCurrent();renderBotList();}root.classList.toggle('assistant-external-session',Boolean(s.message_channel));$('#assistant-channel-hint').hidden=!s.message_channel;localStorage.setItem('apix.assistant.'+projectId,s.id);setStatus(({idle:'等待消息',running:'正在执行',waiting_user:'需要你的决定',waiting_agents:'等待子流程结果',completed:'本轮完成',attention:'需要检查',stopped:'已停止'} as Record<string,string>)[s.status]??s.status,s.status);
+  if(current?.task_id!==s.task_id)$('#assistant-usage').textContent='任务已切换，请刷新任务用量。';current=s;threadId=s.id;if(agentSelect.value==='builtin')lastDraftSlot={scope:'assistant',projectId:s.project_id,sessionId:s.id};if(s.bot_id&&(!botsReady||botCatalog.bots.some(bot=>bot.id===s.bot_id)))activeBotId=s.bot_id;renderBotHeader(s.bot_id??activeBotId);if(botDialog.open||quick.matches(':popover-open')){renderBotCurrent();renderBotList();}root.classList.toggle('assistant-external-session',Boolean(s.message_channel));$('#assistant-channel-hint').hidden=!s.message_channel;localStorage.setItem('apix.assistant.'+projectId,s.id);workspaceStateStore.patch(projectId,{assistantSessionId:s.id});setStatus(({idle:'等待消息',running:'正在执行',waiting_user:'需要你的决定',waiting_agents:'等待子流程结果',completed:'本轮完成',attention:'需要检查',stopped:'已停止'} as Record<string,string>)[s.status]??s.status,s.status);
   updateWorkMode();
   $('#assistant-project').textContent=s.title?.trim()||'主对话';
   $('#assistant-inspect-status').textContent=`${({verified:s.acceptanceStatus==='accepted'?'可信检查通过 · 当前交付已验收':'可信检查通过 · 尚未正式验收',needs_review:'未验证 · 待审查',unverified:'尚缺可信检查',failed:'可信检查失败',unknown:'检查结果未知',not_required:'本轮无需代码验证'} as Record<string,string>)[s.verificationStatus??'']??'未验证'} · 本轮 ${s.steps}/${s.limits?.maxCalls??24} 步 · ${s.policy.mode==='full_access'?'项目完全访问':s.policy.mode==='read_only'?'只读':'按次批准'}`;
@@ -809,6 +889,7 @@ function render(s:Session){
   renderTranscript(s);
   $('#assistant-context').textContent=s.summary||'暂无压缩摘要；原始记录持续保存。';
   $('#assistant-activity').innerHTML=s.events.filter(e=>['tool_started','tool_result'].includes(e.kind)).slice(-10).map(e=>html`<div class="assistant-tool-row ${e.kind==='tool_result'&&!toolResultSucceeded(e.body)?'failed':''}"><span>${e.kind==='tool_started'?'↗':toolResultSucceeded(e.body)?'✓':'!'}</span>${e.body.tool}</div>`).join('')||'<p>工具调用会显示在这里。</p>';
+  telemetry.updateSession(s.events,s.steps,s.limits?.maxCalls??24);
   const childId=s.child_session_id??s.events.filter(e=>e.kind==='delegation_result').at(-1)?.body.id;
   void showWorkers(s,typeof childId==='string'?childId:null);
   $('#assistant-child').innerHTML=childId?html`<p>已关联子流程</p><code>${childId}</code><button class="text-action" data-child-goal="${childId}">查看契约与验收</button>`:'';
@@ -929,42 +1010,93 @@ async function sendMessage(s:Session,content:string,format='plain',attachments:A
   if(modeDirty&&s.policy.mode!==mode){const policy=await api<Session['policy']>('/api/permissions',{projectId:s.project_id,subject:'apix',mode,version:s.policy.version});s.policy=policy;modeDirty=false;}
   if(version!==generation||s.project_id!==projectId)throw new Error('项目已切换，消息尚未发送');
   const key=JSON.stringify([content,format,attachments]);
-  const previous=messageRequests.get(s.id),pending=previous?.key===key?previous:{key,content,requestId:crypto.randomUUID()};
+  const previous=messageRequests.get(s.id),pending=previous?.key===key?previous:{key,content,rawContent:content,requestId:crypto.randomUUID()};
   messageRequests.set(s.id,pending);
   const result=await api<Session>('/api/assistant/sessions/'+s.id+'/channel-messages',{content,format,attachments,requestId:pending.requestId});
   if(messageRequests.get(s.id)?.requestId===pending.requestId)messageRequests.delete(s.id);
   return result;
 }
-// 仅新建外部直聊。继续既有会话必须在直聊列表明确选择，避免复用后台旧会话。
-type AgentData=Parameters<typeof sessionAccess>[0];
+// 统一输入区选外部 Agent 时，默认新建，也可明确选择续接同项目、同 Agent 的已有直聊。
+type AgentData=Parameters<typeof sessionAccess>[0] & {conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null}[];taskImports?:{task_id:string}[]};
 const agentSelect=$<HTMLSelectElement>('#assistant-agent-select');
+const agentTargetWrap=$<HTMLElement>('#assistant-agent-target-wrap');
+const agentTargetSelect=$<HTMLSelectElement>('#assistant-agent-target');
 let agentData:AgentData|undefined;
-function syncAgentChoice(){
+let lastExternalAgentId='';
+function renderExternalTargets(agentId:string,resetSelection=false){
+  if(!agentId||agentId==='builtin'){
+    agentTargetWrap.hidden=true;
+    agentTargetSelect.innerHTML='<option value="">新建外部直聊</option>';
+    agentTargetSelect.value='';
+    agentTargetSelect.dataset.options='';
+    return;
+  }
+  const candidates=externalTargetCandidates(agentData,projectId,agentId);
+  const markup='<option value="">新建外部直聊</option>'+candidates.map(item=>html`<option value="${item.id}">续接：${item.title} · ${item.id.slice(-6)}</option>`).join('');
+  if(resetSelection||agentTargetSelect.dataset.options!==markup){
+    const previous=resetSelection?'':agentTargetSelect.value;
+    agentTargetSelect.innerHTML=markup;
+    agentTargetSelect.dataset.options=markup;
+    agentTargetSelect.value=candidates.some(item=>item.id===previous)?previous:'';
+  }
+  agentTargetWrap.hidden=false;
+}
+function syncAgentChoice(resetTarget=false){
   const id=agentSelect.value;
   const external=id!=='builtin';
+  if(!external){
+    lastExternalAgentId='';
+    renderExternalTargets('');
+  }else{
+    const changedAgent=resetTarget||id!==lastExternalAgentId;
+    lastExternalAgentId=id;
+    renderExternalTargets(id,changedAgent);
+  }
   const access=external&&agentData&&!agentSelect.selectedOptions[0]?.disabled?sessionAccess(agentData,projectId,id):null;
+  const selectedTargetId=external?agentTargetSelect.value:'';
+  const targetLabel=selectedTargetId?agentTargetSelect.selectedOptions[0]?.textContent??'续接已有直聊':'新建外部直聊';
   root.classList.toggle('ws-external-agent',external);
   agentSelect.disabled=posting;
-  $('#assistant-agent-hint').textContent=external?'新建外部直聊 · '+(access?.label??'等待授权信息'):'';
+  agentTargetSelect.disabled=posting;
+  $('#assistant-agent-hint').textContent=external?`${targetLabel} · ${access?.label??'等待授权信息'}`:'';
   const send=$<HTMLButtonElement>('#assistant-form button[type=submit]');
   send.disabled=posting||Boolean(external&&!access?.enabled);
-  send.setAttribute('aria-label',posting?'正在提交':external?'发送到新外部直聊':'发送给 ApiX');
-  $<HTMLTextAreaElement>('#assistant-input').placeholder=external?'输入外部直聊任务…':'向 ApiX 描述任务，也可以在执行中补充要求…';
+  send.setAttribute('aria-label',posting?'正在提交':external?(selectedTargetId?'续接到该外部直聊':'发送到新外部直聊'):'发送给 ApiX');
+  $<HTMLTextAreaElement>('#assistant-input').placeholder=external?(selectedTargetId?'输入续接任务…':'输入外部直聊任务…'):'向 ApiX 描述任务，也可以在执行中补充要求…';
   updateWorkMode();
 }
-agentSelect.onchange=syncAgentChoice;
-async function sendToExternalAgent(agentId:string,content:string){
+agentSelect.onchange=()=>{
+  saveActiveDraft();
+  syncAgentChoice(true);
+  loadActiveDraft();
+};
+agentTargetSelect.onchange=()=>{
+  saveActiveDraft();
+  syncAgentChoice(false);
+  loadActiveDraft();
+};
+async function sendToExternalAgent(agentId:string,content:string,rawDraft:string,targetConversationId:string){
   const project=projectId,revision=generation;
   if(!project||!agentData)return;
   const access=sessionAccess(agentData,project,agentId);
   if(!access.enabled){error(new Error(access.label));return;}
+  if(targetConversationId){
+    const valid=externalTargetCandidates(agentData,project,agentId).some(item=>item.id===targetConversationId);
+    if(!valid){error(new Error('目标外部直聊已变化或不属于当前项目/Agent，请重新选择'));return;}
+  }
   setPosting(true);
   try{
-    const created=await api<{conversationId:string}>('/api/agent-sessions/turns',{projectId:project,conversationId:null,agentId,prompt:content});
+    const created=await api<{conversationId:string}>('/api/agent-sessions/turns',{projectId:project,conversationId:targetConversationId||null,agentId,prompt:content});
     if(revision!==generation||projectId!==project)return;
+    const cleared=draftStore.clear('external',project,targetConversationId,rawDraft);
     const input=$<HTMLTextAreaElement>('#assistant-input');
-    if(input.value.trim()===content)input.value='';
+    if(cleared&&input.value===rawDraft)input.value='';
     agentSelect.value='builtin';
+    agentTargetSelect.value='';
+    lastExternalAgentId='';
+    renderExternalTargets('');
+    lastDraftSlot={scope:'assistant',projectId:project,sessionId:threadId};
+    input.value=draftStore.get('assistant',project,threadId);
     $('#assistant-error').textContent='';
     document.dispatchEvent(new CustomEvent('apix:open-external-conversation',{detail:{projectId:project,conversationId:created.conversationId}}));
   }catch(e){if(revision===generation)error(e);}
@@ -974,17 +1106,18 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
   if(posting||root.matches('.reading-file,.reading-git-diff')||current?.message_channel)return;
   const externalAgent=agentSelect.value==='builtin'?'':agentSelect.value;
   if(externalAgent){
-    const externalInput=$<HTMLTextAreaElement>('#assistant-input'),externalContent=externalInput.value.trim();
+    const externalInput=$<HTMLTextAreaElement>('#assistant-input'),rawDraft=externalInput.value,externalContent=rawDraft.trim();
     if(!externalContent||agentSelect.selectedOptions[0]?.disabled)return;
     if(modeDirty&&executionMode.value!==agentData?.sessionPolicies.find(p=>p.project_id===projectId&&p.subject==='apix')?.mode){error(new Error('权限选择尚未应用，请先切回内置助手核对项目授权。'));return;}
     if(pendingFiles.length){error(new Error('外部 Agent 直聊暂不支持附件，请移除附件后再发送。'));return;}
-    void sendToExternalAgent(externalAgent,externalContent);
+    void sendToExternalAgent(externalAgent,externalContent,rawDraft,agentTargetSelect.value);
     return;
   }
   if(threadId&&!current){error(new Error('正在载入对话，请稍后再发送。'));return;}
-  const input=$<HTMLTextAreaElement>('#assistant-input'),content=input.value.trim();
+  const input=$<HTMLTextAreaElement>('#assistant-input'),rawDraft=input.value,content=rawDraft.trim();
   const fileInput=$<HTMLInputElement>('#assistant-attachments'),files=[...pendingFiles];
   if(!content&&!files.length)return;
+  const targetProject=projectId,targetSession=threadId;
   const version=generation,mode=workMode.value;
   const format=$<HTMLInputElement>('#assistant-markdown').checked?'markdown':'plain';
   setPosting(true);
@@ -998,7 +1131,9 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
       if(s.pending?.kind==='intent')await api<Session>('/api/assistant/sessions/'+s.id+'/reply',{version:s.version,requestId:s.pending.id,selected:[],content});
       else await sendMessage(s,content,format,attachments);
       if(version!==generation)return;
-      if(input.value.trim()===content)input.value='';
+      draftStore.clear('assistant',targetProject,targetSession,rawDraft);
+      if(s.id!==targetSession)draftStore.clear('assistant',targetProject,s.id,rawDraft);
+      if(input.value===rawDraft||input.value.trim()===content)input.value='';
       pendingFiles=[];fileInput.value='';updateAttachments();$('#assistant-error').textContent='';
       await refresh();
     }catch(e){if(version===generation)error(e);}
@@ -1086,6 +1221,7 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
 });
 function clearSession(){
   renderTodos();
+  telemetry.reset();
   $('.assistant-team').classList.remove('has-plan');
   $('.assistant-team-note').textContent='主会话统筹目标，角色过程与成果在此汇合。';
   destination=undefined;setThinking(false);transcript.reset();root.classList.remove('assistant-external-session');$('#assistant-channel-hint').hidden=true;pendingFiles=[];attachments.value='';updateAttachments();$('#assistant-worker-interactions').replaceChildren();$('#assistant-worker-interactions').hidden=true;workerContext='';document.dispatchEvent(new Event('apix:close-agent-run'));teamUserClosed=false;setTeamOpen(false);teamSummary.textContent='尚未委派角色任务';$('#assistant-workers').dataset.signature='';$('#assistant-workers').innerHTML='<p class="assistant-team-empty">尚未委派角色任务。向 ApiX 描述目标后，可在这里跟进参与协作的角色。</p>'; $('#assistant-prompt-strategy').hidden=true;npmPlan=null;$('#npm-plan').textContent='';$('#npm-diagnosis').textContent='';reviewSignature='';root.querySelector<HTMLElement>('#assistant-delivery')!.textContent='选择对话后查看本任务交付';updateModel('assistant','');$('#assistant-model').innerHTML='<button type="button" class="outline-button" data-choose-conversation-model>模型与思考强度</button>';generation++;olderEvents=[];olderCursor=undefined;notesSignature='';current=null;threadId='';lastRequest='';lastChildAttention='';clearAttentionDialog();$<HTMLDialogElement>('#assistant-dialog').close();$('#assistant-transcript').replaceChildren();$('#assistant-notes').textContent='';$('#assistant-activity').textContent='';$('#assistant-context').textContent='暂无压缩摘要；原始记录持续保存。';$('#assistant-budget').textContent='';$('#assistant-usage').textContent='选择对话后查看任务用量。';$('#assistant-optimization-status').textContent='';$('#assistant-child').textContent='';changesKey='';$('#assistant-changes').textContent='打开详情后读取本会话改过的文件。';$('#assistant-mode-source').hidden=true;$('#assistant-mode-source').replaceChildren();delete $('#assistant-mode-source').dataset.signature;$('#assistant-pending').textContent='';setStatus('等待消息','idle');setProjectName(projectName);$('#assistant-inspect-status').textContent='选择对话后查看详情';$('#assistant-error').textContent='';$('#assistant-resume-bar').hidden=true;$('#assistant-stop').hidden=true;$('#assistant-msg-count').hidden=true;$('#assistant-minimap').hidden=true;$('#assistant-minimap').replaceChildren();contextGeneration++;contextPillGeneration=-1;$('#assistant-context-pill').hidden=true;$('#assistant-context-pill').textContent='';filesController.setChangeCount(0);}
@@ -1097,22 +1233,32 @@ document.addEventListener('apix:open-assistant',((event:CustomEvent<string|Assis
   document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:threadId,kind:'assistant'}}));void refresh();
 }) as EventListener);
 function selectSession(id:string,nextProject=projectId){
-  const input=$<HTMLTextAreaElement>('#assistant-input');
+  saveActiveDraft();
   agentSelect.value='builtin';
-  syncAgentChoice();
-  drafts.set(draftKey(),input.value);
+  agentTargetSelect.value='';
+  lastExternalAgentId='';
+  syncAgentChoice(true);
   clearSession();
   delete $('#assistant-pending').dataset.request;
   collaborationSpeech=updateCollaboration(null);
   projectId=nextProject;
   threadId=id;
+  restoredScrollFor='';
   savingMode=null;
   updateWorkMode();
   blankTab=false;
   tabs.chat(projectId,id);
   showWelcome();
-  input.value=drafts.get(draftKey())??'';
-  if(!id)localStorage.removeItem('apix.assistant.'+projectId);
+  loadActiveDraft();
+  if(projectId){
+    if(!id){
+      localStorage.removeItem('apix.assistant.'+projectId);
+      workspaceStateStore.patch(projectId,{assistantSessionId:''});
+    }else{
+      localStorage.setItem('apix.assistant.'+projectId,id);
+      workspaceStateStore.patch(projectId,{assistantSessionId:id});
+    }
+  }
 }
 document.addEventListener('apix:history-changed',((event:CustomEvent<{id:string;kind:string;action:string}>)=>{if(event.detail.kind==='assistant'&&event.detail.action!=='restore'){
   tabs.forget(event.detail.id);
@@ -1193,7 +1339,28 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
   $('#assistant-compose-project').hidden=!id;
   if(id!==projectId){
     modeProject=id;modeDirty=false;executionMode.value='full_access';showExecutionRisk();
-    selectSession(localStorage.getItem('apix.assistant.'+id)??'',id);
+    const savedState=workspaceStateStore.get(id);
+    const savedSession=savedState.assistantSessionId||localStorage.getItem('apix.assistant.'+id)||'';
+    restoringProjectState=true;
+    try{
+      selectSession(savedSession,id);
+      if(id&&window.innerWidth>=1201){
+        const panel=savedState.rightPanel;
+        if(panel==='files'){gitController.setOpen(false);root.classList.remove('show-inspector');$('#assistant-details').setAttribute('aria-expanded','false');filesController.setOpen(true);}
+        else if(panel==='git'){filesController.setOpen(false);root.classList.remove('show-inspector');$('#assistant-details').setAttribute('aria-expanded','false');gitController.setOpen(true);}
+        else if(panel==='process'){filesController.setOpen(false);gitController.setOpen(false);root.classList.add('show-inspector');$('#assistant-details').setAttribute('aria-expanded','true');changesKey='';void showChanges();}
+      }
+      if(id&&savedState.activeTab){
+        if(savedState.activeTab.kind==='file'){
+          void filesController.openFile(savedState.activeTab.id,true);
+        }else if(savedState.activeTab.kind==='diff'){
+          const sep=savedState.activeTab.id.indexOf(':');
+          if(sep>0)void gitController.openDiff(savedState.activeTab.id.slice(sep+1),savedState.activeTab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict',true);
+        }
+      }
+    }finally{
+      restoringProjectState=false;
+    }
   }
   syncAgentChoice();
   void refresh();
@@ -1204,7 +1371,9 @@ document.addEventListener('apix:collaboration-change',()=>{
   if(current?.child_session_id)void refresh();
 });
 
-function updateContextPill(value:{usedTokens?:unknown;windowTokens?:unknown}){
+const telemetry=mountTaskTelemetry(root.querySelector<HTMLElement>('.assistant-compose-wrap')!,()=>openContextDetails());
+function updateContextPill(value:{usedTokens?:unknown;windowTokens?:unknown;usage?:unknown}){
+  telemetry.updateContext(value as any);
   const pill=$('#assistant-context-pill');
   const windowTokens=Number(value.windowTokens);
   if(windowTokens>0){

@@ -33,15 +33,18 @@ try {
   assert(await input.evaluate(el=>el===document.activeElement));
   assert.equal(await dialog.locator('img').count(),0);
   await input.fill('missing');
-  await dialog.getByText('没有匹配的会话').waitFor();
+  await dialog.getByText(/没有匹配/).waitFor();
   await input.fill('bETA');
+  // 全部范围下命中项目 Beta + 2 条会话；切到「会话」范围后仅保留 2 条会话。
+  assert.equal(await options.count(),3);
+  await dialog.getByRole('tab',{name:'会话'}).click();
   assert.equal(await options.count(),2);
   await input.press('ArrowDown');
   assert.equal(await options.nth(1).getAttribute('aria-selected'),'true');
   await input.press('ArrowUp');
   assert.equal(await options.first().getAttribute('aria-selected'),'true');
   await dialog.getByLabel('会话状态').selectOption({label:'等待消息'});
-  assert.equal(await options.count(),1);
+  assert.equal(await dialog.locator('[role=option][data-item-type=session]').count(),1);
   await input.press('Enter');
   await page.waitForFunction(([p,id])=>localStorage.getItem('apix.selectedProject')===p&&localStorage.getItem('apix.assistant.'+p)===id,[beta.id,assistant.id]);
   await page.keyboard.press('Control+k');
@@ -103,7 +106,7 @@ try {
   await page.keyboard.press('Control+k');
   await dialog.getByText(/项目的对话历史不可用/).waitFor();
   release.resolve();
-  assert.equal(await options.count(),1);
+  assert.equal(await dialog.locator('[role=option][data-item-type=session]').count(),1);
   assert.doesNotMatch(await dialog.innerText(),/归属错误|已归档记录|内部错误详情|过期结果/);
   assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().width<=innerWidth));
   await input.press('Escape');

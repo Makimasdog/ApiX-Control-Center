@@ -20,7 +20,7 @@ type FilePreview = {
 };
 
 export type ProjectFilesController = {
-  openFile(path:string): Promise<void>;
+  openFile(path:string, restore?:boolean): Promise<void>;
   setProject(projectId: string): void;
   setOpen(open: boolean, persist?: boolean): void;
   isOpen(): boolean;
@@ -65,7 +65,17 @@ function defaultOpen(): boolean {
 
 export function mountProjectFiles(
   host: HTMLElement,
-  options: {onToggleChange?: (open: boolean) => void; onOpenInspector?: () => void; previewHost?: HTMLElement; onFile?: (path:string)=>void; onCloseFile?: ()=>void; onReturn?: ()=>void} = {},
+  options: {
+    onToggleChange?: (open: boolean) => void;
+    onOpenInspector?: () => void;
+    previewHost?: HTMLElement;
+    onFile?: (path:string)=>void;
+    onCloseFile?: (path:string)=>void;
+    onReturn?: ()=>void;
+    onFileRestoreFailed?: (path:string, message:string)=>void;
+    onPreviewScroll?: (path:string, scrollTop:number)=>void;
+    getPreviewScroll?: (path:string)=>number;
+  } = {},
 ): ProjectFilesController {
   host.innerHTML = html`
     <div class="workspace-files-bar">
@@ -244,12 +254,12 @@ export function mountProjectFiles(
     }
   }
 
-  async function openFile(relPath: string) {
+  async function openFile(relPath: string, restore = false) {
     if (!projectId) return;
     selectedPath = relPath;
     currentPreview = null;
-    options.onFile?.(relPath);
-    if(window.innerWidth < WIDE_BREAKPOINT) open = false;
+    if (!restore) options.onFile?.(relPath);
+    if (!restore && window.innerWidth < WIDE_BREAKPOINT) open = false;
     syncVisibility();
     renderTree();
     const id = projectId;
@@ -261,11 +271,26 @@ export function mountProjectFiles(
       if (!response.ok) throw new Error(data.error ?? '读取文件失败');
       if (id !== projectId || gen !== previewGeneration) return;
       currentPreview = data as FilePreview;
+      if (restore) options.onFile?.(relPath);
       renderPreview();
+      const savedTop = options.getPreviewScroll?.(relPath) ?? 0;
+      if (savedTop > 0) {
+        const scroller = previewEl.querySelector<HTMLElement>('.file-preview-code-wrap');
+        if (scroller) scroller.scrollTop = Math.min(savedTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+      }
     } catch (error) {
       if (id !== projectId || gen !== previewGeneration) return;
       currentPreview = null;
-      previewEl.innerHTML = html`<div class="file-preview-empty">${error instanceof Error ? error.message : String(error)}</div>`;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (restore) {
+        selectedPath = '';
+        renderTree();
+        renderPreview();
+        syncVisibility();
+        options.onFileRestoreFailed?.(relPath, msg);
+        return;
+      }
+      previewEl.innerHTML = html`<div class="file-preview-empty">${msg}</div>`;
     }
   }
 
@@ -347,13 +372,14 @@ export function mountProjectFiles(
   previewEl.addEventListener('click', event => {
     const target = event.target as Element;
     if (target.closest('[data-preview-close]')) {
+      const closedPath = selectedPath;
       previewGeneration++;
       selectedPath = '';
       currentPreview = null;
       renderTree();
       renderPreview();
       syncVisibility();
-      options.onCloseFile?.();
+      options.onCloseFile?.(closedPath);
       return;
     }
     const copyBtn = target.closest<HTMLButtonElement>('[data-preview-copy]');
@@ -366,6 +392,13 @@ export function mountProjectFiles(
       });
     }
   });
+
+  previewEl.addEventListener('scroll', event => {
+    const target = event.target;
+    if (selectedPath && target instanceof HTMLElement && target.classList.contains('file-preview-code-wrap')) {
+      options.onPreviewScroll?.(selectedPath, target.scrollTop);
+    }
+  }, {capture: true, passive: true});
 
   searchInput.addEventListener('input', () => {
     filterText = searchInput.value;

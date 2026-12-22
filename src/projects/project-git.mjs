@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { git } from './git.mjs';
 import { generateLocalCommitSuggestion, getCommitGraphLog } from './project-git-plus.mjs';
 import { createProjectGitStashMerge } from './project-git-stash-merge.mjs';
+import { createProjectGitHunks, inspectDiffHunks } from './project-git-hunks.mjs';
 
 const real = realpathSync.native;
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
@@ -308,7 +309,7 @@ export function createProjectGit({ project, permissions, dataDir }) {
         throw new Error('目标文件不是未跟踪的非忽略文件');
       }
       const result = readUntrackedDiff(repo.root, safePath);
-      return { projectId: id, path: safePath, scope, ...result };
+      return { projectId: id, path: safePath, scope, ...result, hunkInfo: inspectDiffHunks({ raw: '', path: safePath, scope, binary: result.binary, truncated: result.truncated }) };
     }
 
     const args = scope === 'staged'
@@ -324,15 +325,15 @@ export function createProjectGit({ project, permissions, dataDir }) {
         throw new Error('目标文件当前未处于冲突状态');
       }
       const fallback = readUntrackedDiff(repo.root, safePath);
-      return { projectId: id, path: safePath, scope, ...fallback };
+      return { projectId: id, path: safePath, scope, ...fallback, hunkInfo: inspectDiffHunks({ raw: '', path: safePath, scope, binary: fallback.binary, truncated: fallback.truncated, conflicted: true }) };
     }
 
     const binary = /^Binary files .* differ$/m.test(raw) || /^GIT binary patch$/m.test(raw);
     if (binary) {
-      return { projectId: id, path: safePath, scope, binary: true, truncated: false, diff: '' };
+      return { projectId: id, path: safePath, scope, binary: true, truncated: false, diff: '', hunkInfo: inspectDiffHunks({ raw, path: safePath, scope, binary: true, truncated: false, conflicted: scope === 'conflict' }) };
     }
     const clipped = clipDiffText(raw);
-    return { projectId: id, path: safePath, scope, binary: false, ...clipped };
+    return { projectId: id, path: safePath, scope, binary: false, ...clipped, hunkInfo: inspectDiffHunks({ raw, path: safePath, scope, binary: false, truncated: clipped.truncated, conflicted: scope === 'conflict' }) };
   }
 
   async function getLog(id, { limit = 40 } = {}) {
@@ -438,6 +439,17 @@ export function createProjectGit({ project, permissions, dataDir }) {
     getStatus,
   });
 
+  const hunks = createProjectGitHunks({
+    run,
+    authorize,
+    requireRepo,
+    validateFilePath,
+    isConflictPair,
+    getStatus,
+    maxDiffBytes: MAX_DIFF_BYTES,
+    maxDiffLines: MAX_DIFF_LINES,
+  });
+
   return {
     getStatus,
     getDiff,
@@ -445,6 +457,7 @@ export function createProjectGit({ project, permissions, dataDir }) {
     getCommitSuggestion,
     stageFiles,
     unstageFiles,
+    applyHunk: hunks.applyHunk,
     commitStaged,
     handleBranch,
     mergeBranch: stashMerge.mergeBranch,

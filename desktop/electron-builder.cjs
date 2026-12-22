@@ -3,7 +3,7 @@ module.exports = {
   productName: 'ApiX Control Center',
   directories: { app: '.tmp-desktop/shell', output: '.tmp-desktop/release' },
   electronVersion: require('../package.json').devDependencies.electron,
-  electronDist: 'node_modules/electron/dist',
+  electronDist: process.env.APIX_ELECTRON_DIST || 'node_modules/electron/dist',
   files: ['*.cjs', 'package.json'],
   extraResources: [
     { from: '.tmp-desktop/backend', to: 'backend' },

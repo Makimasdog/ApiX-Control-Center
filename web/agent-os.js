@@ -10,6 +10,8 @@ import {html} from './dist/web/html.js';
 import './dist/web/agent-run-view.js';
 import {showTaskEvents} from './dist/web/task-events.js';
 import {mountWorkspaceShell} from './dist/web/workspace-shell.js';
+import {draftStore, workspaceStateStore} from './dist/web/workspace-continuity.js';
+import {mountTaskFeedback} from './dist/web/task-feedback.js';
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const icon = (name) => html`<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
@@ -19,10 +21,10 @@ const labels = { planned: "已生成计划", queued: "排队中", blocked: "已�
 
 let data = { plans: [], projects: [], conversations: [], profiles: [], memories: [], directorThreads: [], directorMessages: [], directorProposals: [], tasks: [], taskImports: [], runs: [], approvals: [], events: [], artifacts: [], runtimes: [], employees: [], agentConnections: [], dependencies: [], workspaces: [], departments: [], repositories: [], packs: [], meetings: [], meetingItems: [], sharedArtifacts: [], integrations: [], mailboxes: [], messages: [], messageEvents: [], messageAttempts: [], messageArtifacts: [], locks: [] };
 let selectedProjectId = localStorage.getItem("apix.selectedProject") ?? null;
-let selectedConversationId = localStorage.getItem("apix.selectedConversation") ?? null;
+let selectedConversationId = selectedProjectId ? (workspaceStateStore.get(selectedProjectId).externalConversationId || localStorage.getItem("apix.selectedConversation") || null) : (localStorage.getItem("apix.selectedConversation") ?? null);
 let selectedTaskId = null;
 let selectedDetails = null;
-const conversationDrafts = new Map();
+let externalScrollRestoredFor = null;
 let lastRenderedConversationId = null;
 let profileLoadedProjectId = null;
 let memoryResults = null;
@@ -171,10 +173,18 @@ function refresh() {
   try {
     const response=await fetch('/api/snapshot',{headers:snapshotETag?{'If-None-Match':snapshotETag}:{}});
     if(response.status!==304){if(!response.ok)throw new Error(`HTTP ${response.status}`);data=await response.json();snapshotETag=response.headers.get('ETag') ?? '';}
-    if (!data.projects.some((item) => item.id === selectedProjectId)) selectedProjectId = data.projects[0]?.id ?? null;
-    if (selectedConversationId && !data.conversations.some((item) => item.id === selectedConversationId && item.project_id === selectedProjectId)) selectedConversationId = null;
-    if (selectedConversationId) localStorage.setItem("apix.selectedConversation", selectedConversationId);
-    else localStorage.removeItem("apix.selectedConversation");
+    if (!data.projects.some((item) => item.id === selectedProjectId)) {
+      selectedProjectId = data.projects[0]?.id ?? null;
+      selectedConversationId = selectedProjectId ? (workspaceStateStore.get(selectedProjectId).externalConversationId || null) : null;
+    }
+    if (selectedConversationId && !data.conversations.some((item) => item.id === selectedConversationId && item.project_id === selectedProjectId)) {
+      selectedConversationId = null;
+      if (selectedProjectId) workspaceStateStore.patch(selectedProjectId, {externalConversationId: ""});
+    }
+    if (selectedConversationId) {
+      localStorage.setItem("apix.selectedConversation", selectedConversationId);
+      if (selectedProjectId) workspaceStateStore.patch(selectedProjectId, {externalConversationId: selectedConversationId});
+    } else localStorage.removeItem("apix.selectedConversation");
     const conversationTasks = selectedConversationId ? data.tasks.filter(item=>item.project_id === selectedProjectId && item.conversation_id === selectedConversationId) : [];
     if (!conversationTasks.some(item=>item.id === selectedTaskId)) selectedTaskId = conversationTasks[0]?.id ?? null;
     const requestedTask = selectedTaskId;
@@ -345,12 +355,18 @@ function renderWorkspace() {
   const events = selected && selectedDetails?.task.id === selected.id ? [...selectedDetails.events].reverse() : [];
   const tasks = selectedConversationId ? data.tasks.filter(item=>item.project_id === selectedProjectId && item.conversation_id === selectedConversationId).reverse() : [];
   const scroll = $("#chat-scroll");
-  const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100 || selectedConversationId !== lastRenderedConversationId;
+  const isNewConversationView = selectedConversationId !== lastRenderedConversationId;
+  const nearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100 || isNewConversationView;
   $("#message-count").textContent = String(tasks.length);
   $("#activity-count").textContent = String(events.length).padStart(2, "0");
   $("#chat-list").innerHTML = tasks.length ? renderSessionRows(tasks) : html`<div class="chat-empty"><h3>新会话</h3><p>${selectedProjectId ? "选择外部 Agent，提交第一轮任务。" : "先在侧栏选择或添加项目。"}</p></div>`;
   $("#activity-list").innerHTML = events.map((item) => html`<div class="activity-item"><span class="activity-icon tool">` + (icon(item.kind.includes("tool") ? "terminal" : "clock")) + html`</span><div class="activity-main"><div class="activity-title-line"><strong>${item.kind}</strong><time>${time(item.created_at)}</time></div><p>${summary(item)}</p><div class="activity-file">${item.source}</div></div></div>`).join("") || html`<div class="activity-empty">当前任务暂无 运行事件。</div>`;
-  if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
+  if (selectedProjectId && selectedConversationId && tasks.length && externalScrollRestoredFor !== `${selectedProjectId}:${selectedConversationId}`) {
+    const savedTop = workspaceStateStore.getScroll(selectedProjectId, `external:${selectedConversationId}`);
+    if (savedTop > 0) scroll.scrollTop = Math.min(savedTop, Math.max(0, scroll.scrollHeight - scroll.clientHeight));
+    else if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
+    externalScrollRestoredFor = `${selectedProjectId}:${selectedConversationId}`;
+  } else if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
   lastRenderedConversationId = selectedConversationId;
 }
 function renderSessionRows(tasks) {
@@ -482,20 +498,20 @@ onBusySubmit("#chat-form", async () => {
   const projectId = selectedProjectId, conversationId = selectedConversationId;
   if (!projectId) { toast("请先选择项目"); return; }
   const input = $("#chat-input"), draft = input.value, prompt = draft.trim();
-  const draftKey = conversationId ?? `new:${projectId}`;
   const agentId = $("#session-agent").value;
   const access = sessionAccess(data,projectId,agentId);
   if (!access.enabled) return toast(access.label);
   if (!prompt) return;
   try {
     const created = await api("/api/agent-sessions/turns", {projectId, conversationId, agentId, prompt});
-    if (conversationDrafts.get(draftKey) === draft) conversationDrafts.delete(draftKey);
+    const cleared = draftStore.clear("external", projectId, conversationId ?? "", draft);
     await refresh();
     if (selectedProjectId === projectId && selectedConversationId === conversationId) {
-      if (input.value === draft) input.value = "";
+      if (cleared && input.value === draft) input.value = "";
       selectedConversationId = created.conversationId;
       selectedTaskId = created.taskId;
       localStorage.setItem("apix.selectedConversation", selectedConversationId);
+      workspaceStateStore.patch(projectId, {externalConversationId: selectedConversationId});
       await refresh();
     }
     toast('本轮'+turnMessage(created));
@@ -510,6 +526,16 @@ $("#director-form").addEventListener("submit", (event) => {
     try { await api("/api/director/plans", { projectId: selectedProjectId, goal }); $("#director-goal").value = ""; await refresh(); toast("Director 已生成计划，请逐项审查批准"); } catch (error) { toast(error.message); }
   });
 });
+$("#chat-input").addEventListener("input", (event) => {
+  if (!selectedProjectId) return;
+  const result = draftStore.set("external", selectedProjectId, selectedConversationId ?? "", event.currentTarget.value);
+  if (result.reason === "secret") toast("检测到疑似密钥，草稿仅在当前页保留，不写入本地存储");
+});
+$("#chat-scroll").addEventListener("scroll", (event) => {
+  if (selectedProjectId && selectedConversationId && externalScrollRestoredFor === `${selectedProjectId}:${selectedConversationId}`) {
+    workspaceStateStore.saveScroll(selectedProjectId, `external:${selectedConversationId}`, event.currentTarget.scrollTop);
+  }
+}, {passive: true});
 $("#chat-input").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("#chat-form").requestSubmit(); } });
 async function submitAcpResume() {
   if (!selectedProjectId) { toast("请先添加并选择项目"); go("projects"); return; }
@@ -720,18 +746,21 @@ refresh();
 setInterval(refresh, 1500);
 
 function selectConversation(id, projectId = selectedProjectId) {
-  if (selectedConversationId === id && selectedProjectId === projectId) return;
   const input = $("#chat-input");
-  const previousKey = selectedConversationId ?? `new:${selectedProjectId}`;
-  if (input.value) conversationDrafts.set(previousKey,input.value);
-  else conversationDrafts.delete(previousKey);
+  if (selectedConversationId === id && selectedProjectId === projectId) {
+    if (projectId && !input.value) input.value = draftStore.get("external", projectId, id ?? "");
+    return;
+  }
+  if (selectedProjectId) draftStore.set("external", selectedProjectId, selectedConversationId ?? "", input.value);
   selectedProjectId = projectId;
   selectedConversationId = id;
   selectedTaskId = null;
   selectedDetails = null;
-  input.value = conversationDrafts.get(id ?? `new:${projectId}`) ?? "";
+  externalScrollRestoredFor = null;
+  input.value = projectId ? draftStore.get("external", projectId, id ?? "") : "";
   if (id) localStorage.setItem("apix.selectedConversation", id);
   else localStorage.removeItem("apix.selectedConversation");
+  if (projectId) workspaceStateStore.patch(projectId, {externalConversationId: id ?? ""});
   renderConversations();
   renderWorkspace();
 }
@@ -740,7 +769,8 @@ async function selectProject(id) {
   const selection = ++projectSelection;
   $("#agent-navigator[open]")?.close();
   if (selectedProjectId !== id) {
-    selectConversation(null,id);
+    const savedConv = id ? workspaceStateStore.get(id).externalConversationId : "";
+    selectConversation(savedConv || null, id);
     localStorage.setItem("apix.selectedProject", id);
     profileLoadedProjectId = null;
     renderedProposalKey = null;
@@ -811,6 +841,24 @@ mountAgentNavigator(() => data, labels, async entry => {
   } else {
     document.dispatchEvent(new CustomEvent("apix:open-goal", {detail:entry.id}));
   }
+}, {
+  currentProjectId: () => selectedProjectId ?? "",
+  selectProject: id => selectProject(id),
+  goPage: page => go(page),
+  setView: view => {
+    const target = document.querySelector(`.workspace-view-switch [data-workspace-view-target="${view}"]`);
+    target?.click();
+  },
+  openPanel: panel => {
+    if (panel === "terminal") {
+      $("#ws-terminal-dock-toggle")?.click();
+      return;
+    }
+    document.querySelector(`.workspace-view-switch [data-workspace-view-target="A"]`)?.click();
+    const map = { files: "#assistant-files-toggle", git: "#assistant-git-toggle", process: "#assistant-details" };
+    const toggle = $(map[panel]);
+    if (toggle && !toggle.hidden) toggle.click();
+  },
 });
 async function openTask(id, showDetails = false) {
   if (!data.tasks.some(item=>item.id === id)) await refresh();
@@ -960,3 +1008,9 @@ document.addEventListener("keydown", (event) => {
 
 // 工作台外壳：三视图切换、导航轨、右侧面板入口与外观入口接线。
 window.apixWorkspaceShell = mountWorkspaceShell(go);
+mountTaskFeedback({
+  getCurrentProjectId: () => selectedProjectId ?? '',
+  selectProject: (projectId) => selectProject(projectId),
+  go,
+  openTask: (taskId, showDetails = false) => openTask(taskId, showDetails),
+});

@@ -1,4 +1,5 @@
 import {html} from './html.js';
+import {draftStore} from './workspace-continuity.js';
 import {renderCommitGraphHtml, type GitCommitEntry} from './project-git-graph.js';
 import {
   filterWorktreeAgents,
@@ -70,7 +71,7 @@ export type ProjectGitController = {
   isOpen(): boolean;
   toggle(): void;
   refresh(): Promise<void>;
-  openDiff(path: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict'): Promise<void>;
+  openDiff(path: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict', restore?: boolean): Promise<void>;
   closeDiff(): void;
 };
 
@@ -119,6 +120,9 @@ export function mountProjectGit(
     onDiffOpen?: (scope: string, path: string) => void;
     onCloseDiff?: () => void;
     onCountChange?: (count: number) => void;
+    onDiffRestoreFailed?: (scope: string, path: string, message: string) => void;
+    onDiffScroll?: (scope: string, path: string, scrollTop: number) => void;
+    getDiffScroll?: (scope: string, path: string) => number;
   } = {},
 ): ProjectGitController {
   host.innerHTML = html`
@@ -330,6 +334,7 @@ export function mountProjectGit(
     const untracked = status.untracked ?? [];
 
     if (activeTab === 'changes') {
+      commitMessage = draftStore.get('git-commit', projectId, 'default');
       const canSuggest = status.canWrite && !busy && staged.length > 0;
       const canCommit =
         status.canWrite && !busy && !status.truncated && staged.length > 0 && conflicts.length === 0 && commitMessage.trim().length > 0;
@@ -455,6 +460,7 @@ export function mountProjectGit(
       const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/status`);
       if (id !== projectId || gen !== statusGen) return;
       status = next;
+      commitMessage = draftStore.get('git-commit', id, 'default');
       updateBadge();
       renderBody();
       void syncController.refresh();
@@ -538,7 +544,7 @@ export function mountProjectGit(
     }
   }
 
-  async function openDiff(filePath: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict') {
+  async function openDiff(filePath: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict', restore = false) {
     if (scope === 'conflict') {
       await openConflict(filePath);
       return;
@@ -549,8 +555,8 @@ export function mountProjectGit(
     selectedKey = `${scope}:${filePath}`;
     currentDiff = null;
     currentConflict = null;
-    options.onDiffOpen?.(scope, filePath);
-    if (window.innerWidth < WIDE_BREAKPOINT) {
+    if (!restore) options.onDiffOpen?.(scope, filePath);
+    if (!restore && window.innerWidth < WIDE_BREAKPOINT) {
       if (open) reopenAfterDiff = true;
       open = false;
       syncVisibility();
@@ -562,12 +568,33 @@ export function mountProjectGit(
         `/api/projects/${encodeURIComponent(id)}/git/diff?path=${encodeURIComponent(filePath)}&scope=${encodeURIComponent(scope)}`,
       );
       if (id !== projectId || gen !== diffGen) return;
+      if (restore && !data.diff && !data.binary) {
+        selectedKey = '';
+        renderBody();
+        renderDiff();
+        options.onDiffRestoreFailed?.(scope, filePath, '差异已不存在');
+        return;
+      }
       currentDiff = data;
+      if (restore) options.onDiffOpen?.(scope, filePath);
       renderDiff();
+      const savedTop = options.getDiffScroll?.(scope, filePath) ?? 0;
+      if (savedTop > 0) {
+        const scroller = diffEl.querySelector<HTMLElement>('.git-diff-code-wrap');
+        if (scroller) scroller.scrollTop = Math.min(savedTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+      }
     } catch (error) {
       if (id !== projectId || gen !== diffGen) return;
       currentDiff = null;
-      diffEl.innerHTML = html`<div class="file-preview-empty">${error instanceof Error ? error.message : String(error)}</div>`;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (restore) {
+        selectedKey = '';
+        renderBody();
+        renderDiff();
+        options.onDiffRestoreFailed?.(scope, filePath, msg);
+        return;
+      }
+      diffEl.innerHTML = html`<div class="file-preview-empty">${msg}</div>`;
     }
   }
 
@@ -656,6 +683,7 @@ export function mountProjectGit(
           return;
         }
         commitMessage = result.suggestion;
+        if (id) draftStore.set('git-commit', id, 'default', commitMessage);
         setBanner('已根据暂存内容在本地生成提交建议，可编辑后手动提交', 'info');
       });
       return;
@@ -877,6 +905,7 @@ export function mountProjectGit(
     const target = event.target as HTMLElement;
     if (target.matches('[data-git-commit-message]')) {
       commitMessage = (target as HTMLTextAreaElement).value;
+      if (projectId) draftStore.set('git-commit', projectId, 'default', commitMessage);
       const btn = host.querySelector<HTMLButtonElement>('[data-git-commit]');
       if (btn && status) {
         const stagedCount = status.staged?.length ?? 0;
@@ -928,7 +957,8 @@ export function mountProjectGit(
         if (id !== projectId || wGen !== writeGen) return;
         statusGen++;
         status = result.status;
-        commitMessage = '';
+        if (draftStore.clear('git-commit', id, 'default', msg)) commitMessage = '';
+        else commitMessage = draftStore.get('git-commit', id, 'default');
         commits = null;
         updateBadge();
         setBanner('已提交已暂存更改', 'info');
@@ -996,6 +1026,12 @@ export function mountProjectGit(
       conflictDraft = (target as HTMLTextAreaElement).value;
     }
   });
+  diffEl.addEventListener('scroll', event => {
+    const target = event.target;
+    if (currentDiff && target instanceof HTMLElement && target.classList.contains('git-diff-code-wrap')) {
+      options.onDiffScroll?.(currentDiff.scope, currentDiff.path, target.scrollTop);
+    }
+  }, {capture: true, passive: true});
 
   diffEl.addEventListener('click', event => {
     const target = event.target as Element;
@@ -1072,7 +1108,7 @@ export function mountProjectGit(
       currentConflict = null;
       conflictDraft = '';
       selectedKey = '';
-      commitMessage = '';
+      commitMessage = projectId ? draftStore.get('git-commit', projectId, 'default') : '';
       newBranchName = '';
       newWorktreeBranch = '';
       confirmMergeTarget = null;
@@ -1092,7 +1128,10 @@ export function mountProjectGit(
       reopenAfterDiff = false;
       open = nextOpen;
       syncVisibility();
-      if (open && projectId) void refresh();
+      if (open && projectId) {
+        renderBody();
+        void refresh();
+      }
     },
     isOpen() {
       return open;

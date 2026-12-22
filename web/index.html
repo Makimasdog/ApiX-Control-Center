@@ -32,6 +32,8 @@
     <link rel="stylesheet" href="./workspace-appearance.css" />
     <link rel="stylesheet" href="./workspace-views.css" />
     <link rel="stylesheet" href="./workspace-shell.css" />
+    <link rel="stylesheet" href="./navigation-focus.css" />
+    <link rel="stylesheet" href="./task-feedback.css" />
     <script type="module" src="./agent-os.js"></script>
   </head>
   <body data-workspace-view="A">
@@ -114,16 +116,18 @@
           <div class="ws-side-branch"><span class="ws-branch-chip"><svg class="icon" aria-hidden="true"><use href="#icon-git-branch"/></svg><span id="ws-side-branch-name">—</span></span><span class="ws-side-head-code mono" id="ws-side-head-code"></span></div>
         </div>
 
-        <button type="button" id="agent-navigator-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>快速导航<kbd>Ctrl / ⌘ K</kbd></button>
-        <div class="sidebar-mode-switch" role="group" aria-label="工作视图切换">
+        <button type="button" id="agent-navigator-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>快速导航与命令<kbd>Ctrl K</kbd></button>
+        <div class="sidebar-nav-label" role="presentation">会话</div>
+        <div class="sidebar-mode-switch" role="group" aria-label="会话视图">
           <button type="button" class="sidebar-mode-btn nav-item nav-primary is-active" data-page-target="assistant" data-mode-jump="assistant" aria-pressed="true" aria-label="主对话"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>主对话</span></button>
           <button type="button" class="sidebar-mode-btn" data-mode-jump="workspace" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg><span>外部直聊</span></button>
-          <button type="button" class="sidebar-mode-btn" data-mode-jump="coordinator" aria-pressed="false" aria-label="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><span>协作进度</span><span id="decision-gate-badge" class="nav-badge" hidden></span></button>
         </div>
-        <div class="activity-shortcuts">
-          <button type="button" id="sidebar-overview-open" data-page-target="overview"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>管理总览</span></button>
+        <div class="sidebar-nav-label" role="presentation">任务与协作</div>
+        <div class="activity-shortcuts" role="group" aria-label="任务与协作">
+          <button type="button" class="sidebar-mode-btn" data-mode-jump="coordinator" aria-pressed="false" aria-label="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-users"/></svg><span>协作进度</span><span id="decision-gate-badge" class="nav-badge" hidden></span></button>
           <button type="button" id="agent-center-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>任务中心</span></button>
-          <button type="button" id="activity-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg>活动与用量</button>
+          <button type="button" id="sidebar-overview-open" data-page-target="overview"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>管理总览</span></button>
+          <button type="button" id="activity-open" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span>活动与用量</span></button>
         </div>
 
         <details class="sidebar-section sidebar-group sidebar-group-projects" id="sidebar-projects-section" open>
@@ -201,7 +205,7 @@
 
         <main id="page-overview" class="page settings-page"></main>
         <main id="page-assistant" class="page"></main>
-        <main id="page-settings" class="page settings-page"><div class="page-intro"><div class="page-intro-copy"><h1>应用与协作设置</h1><p>在供应商中心统一配置 ApiX、Codex 与 Claude Code 的模型通道，并管理当前项目的执行方式。开始工作请回到“主对话”。</p></div><button type="button" class="outline-button" data-open-appearance id="settings-appearance-open"><svg class="icon" aria-hidden="true"><use href="#icon-palette"/></svg>外观设置</button><label>当前项目<select id="settings-project" aria-label="设置所属项目"></select></label><label>界面主题<select id="settings-theme" aria-label="界面主题"><option value="system">跟随系统</option><option value="dark">深色</option><option value="light">浅色</option></select></label><p id="settings-notice" role="status" aria-live="polite"></p></div><div id="application-settings" class="application-settings"></div></main>
+        <main id="page-settings" class="page settings-page"><div class="page-intro"><div class="page-intro-copy"><h1>应用与协作设置</h1><p>在供应商中心统一配置 ApiX、Codex 与 Claude Code 的模型通道，并管理当前项目的执行方式。开始工作请回到“主对话”。</p></div><button type="button" class="outline-button" data-open-appearance id="settings-appearance-open"><svg class="icon" aria-hidden="true"><use href="#icon-palette"/></svg>外观设置</button><label>当前项目<select id="settings-project" aria-label="设置所属项目"></select></label><label>界面主题<select id="settings-theme" aria-label="界面主题"><option value="system">跟随系统</option><option value="dark">深色</option><option value="light">浅色</option></select></label><p id="settings-notice" role="status" aria-live="polite"></p></div><div id="application-settings" class="application-settings"></div><section id="settings-app-updates" class="settings-updates-card" aria-label="版本与更新"></section></main>
         <main id="page-coordinator" class="page settings-page"></main>
         <main id="page-workspace" class="page workspace-page">
           <section class="conversation-area">

@@ -4,6 +4,7 @@ const { join, resolve } = require('node:path');
 const { mkdirSync, existsSync, copyFileSync, createWriteStream, writeFileSync } = require('node:fs');
 const { startBackend } = require('./backend.cjs');
 const { createWorkerNotifications } = require('./worker-notifications.cjs');
+const { isTrustedReleaseUrl } = require('./release-url.cjs');
 const { spawn } = require('node:child_process');
 
 let window;
@@ -51,7 +52,7 @@ async function start() {
   log.on('error', error => { dialog.showErrorBox('ApiX 日志写入失败', error.message); app.quit(); });
   const {readOwnerToken}=await import(pathToFileURL(join(root,'src/infrastructure/owner-access.mjs')).href);
   const ownerToken=readOwnerToken(dataDir);
-  const backendOptions={ root, dataDir, log, ownerToken, ...(dev?{node:process.env.APIX_DEV_NODE}:{}), onExit: () => {
+  const backendOptions={ root, dataDir, log, ownerToken, isPackaged: app.isPackaged, ...(dev?{node:process.env.APIX_DEV_NODE}:{}), onExit: () => {
     if (!quitting) { dialog.showErrorBox('ApiX 后端已停止', `请重新启动应用。日志目录：${dataDir}`); app.quit(); }
   } };
   backend=await startBackend(backendOptions);
@@ -65,7 +66,10 @@ async function start() {
   const allowed = value => { try { return new URL(value).origin === backend.url; } catch { return false; } };
   window.webContents.on('will-navigate', (event, url) => { if (!allowed(url)) event.preventDefault(); });
   window.webContents.on('will-redirect', (event, url) => { if (!allowed(url)) event.preventDefault(); });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isTrustedReleaseUrl(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   window.webContents.session.setPermissionCheckHandler(() => false);
   const secureResponses=()=>window.webContents.session.webRequest.onHeadersReceived({ urls: [backend.url + '/*'] }, (details, callback) => callback({

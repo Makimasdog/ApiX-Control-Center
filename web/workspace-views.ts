@@ -8,8 +8,10 @@
  *   - 不挂载会话：B 只提供任务操作和「回到对话」，C 复用 Git 差异/暂存/提交
  */
 import {escapeHtml as esc} from './html.js';
+import {draftStore} from './workspace-continuity.js';
 import {confirmAction, emptyState, errorState, toast} from './ui.js';
-import type {GitDiffPayload, GitFileEntry, GitStatusPayload} from './project-git.js';
+import type {GitFileEntry, GitStatusPayload} from './project-git.js';
+import {buildHunkRevertConfirm, renderHunkDiffRows, renderHunkNotice, type GitDiffWithHunks, type ReviewHunkAction} from './workspace-review-hunks.js';
 
 export type WorkspaceView = 'A' | 'B' | 'C';
 
@@ -155,7 +157,7 @@ const state = {
   gitLoading: false,
   gitError: '',
   activeKey: '',
-  diff: null as GitDiffPayload | null,
+  diff: null as GitDiffWithHunks | null,
   diffKey: '',
   diffLoading: false,
   diffError: '',
@@ -748,7 +750,12 @@ function reviewEntries(status: GitStatusPayload | null): ReviewEntry[] {
 }
 
 function currentGitMessage(): string {
-  return state.projectId ? state.commitMessages.get(state.projectId) ?? '' : '';
+  if (!state.projectId) return '';
+  const stored = draftStore.get('git-commit', state.projectId, 'default');
+  if (stored !== (state.commitMessages.get(state.projectId) ?? '')) {
+    state.commitMessages.set(state.projectId, stored);
+  }
+  return stored;
 }
 
 function commitDisabled(status: GitStatusPayload | null): boolean {
@@ -835,14 +842,6 @@ function diffStats(rows: DiffRow[]): {add: number; del: number} {
   return {add, del};
 }
 
-function diffRowsHtml(rows: DiffRow[]): string {
-  return rows.map(row => {
-    if (row.kind === 'meta') return `<div class="wv-diff-row is-meta"><span class="wv-diff-no"></span><span class="wv-diff-no"></span><span class="wv-diff-sign"></span><span class="wv-diff-text">${esc(row.text)}</span></div>`;
-    if (row.kind === 'hunk') return `<div class="wv-diff-row is-hunk"><span class="wv-diff-no"></span><span class="wv-diff-no"></span><span class="wv-diff-sign"></span><span class="wv-diff-text">${esc(row.text)}</span></div>`;
-    return `<div class="wv-diff-row is-${row.kind}"><span class="wv-diff-no">${esc(row.oldNo)}</span><span class="wv-diff-no">${esc(row.newNo)}</span><span class="wv-diff-sign">${esc(row.sign)}</span><span class="wv-diff-text">${esc(row.text)}</span></div>`;
-  }).join('');
-}
-
 function queueItemHtml(entry: ReviewEntry, activeKey: string, busy: boolean, writable: boolean): string {
   const statusChar = entry.status === '?' || entry.status === '??' ? '?' : entry.status.charAt(0).toUpperCase();
   let actionButton = '';
@@ -900,6 +899,9 @@ function reviewDiffHtml(entry: ReviewEntry | null): string {
   const rows = parseDiffRows(diff.diff);
   const stats = diffStats(rows);
   const statusChar = entry.status === '?' || entry.status === '??' ? '?' : entry.status.charAt(0).toUpperCase();
+  const busy = state.gitLoading || Boolean(state.gitBusy);
+  const canWrite = Boolean(state.gitStatus?.canWrite) && !state.gitStatus?.truncated;
+  const renderedRows = renderHunkDiffRows(rows, {scope: entry.scope, hunkInfo: diff.hunkInfo, canWrite, busy});
   return `<div class="wv-diff-head">
       <span class="wv-status-badge" data-status="${esc(statusChar)}">${esc(statusChar)}</span>
       <span class="wv-diff-path wv-mono">${esc(entry.path)}</span>
@@ -909,8 +911,9 @@ function reviewDiffHtml(entry: ReviewEntry | null): string {
       <span class="wv-diff-stat"><i class="is-add">+${stats.add}</i><i class="is-del">−${stats.del}</i></span>
       ${diff.truncated ? '<span class="wv-tag wv-tag-warn">差异过长，已截断</span>' : ''}
     </div>
+    ${renderHunkNotice(diff)}
     <div class="wv-diff-scroll" data-wv-scroll="diff">
-      ${rows.length ? `<div class="wv-diff-code${state.wrap ? ' wv-wrap' : ''}">${diffRowsHtml(rows)}</div>` : '<p class="wv-note wv-diff-none">没有可显示的文本差异。</p>'}
+      ${rows.length ? `<div class="wv-diff-code${state.wrap ? ' wv-wrap' : ''}">${renderedRows}</div>` : '<p class="wv-note wv-diff-none">没有可显示的文本差异。</p>'}
     </div>`;
 }
 
@@ -1103,7 +1106,7 @@ async function loadDiffForActive(force = false): Promise<void> {
     const data = await readJson(response);
     if (!response.ok) throw new Error(errorFromPayload(data, response.status));
     if (gen !== state.generation || state.projectId !== project || token !== diffToken || state.activeKey !== key) return;
-    const diff = data as GitDiffPayload;
+    const diff = data as GitDiffWithHunks;
     if (diff?.projectId !== project || diff.path !== entry.path || diff.scope !== entry.scope) throw new Error('差异与当前文件不匹配，请刷新');
     state.diff = diff;
     state.diffLoading = false;
@@ -1325,6 +1328,50 @@ async function handleReviewClick(action: string, target: HTMLElement): Promise<v
       }, '已取消全部暂存');
       return;
     }
+    case 'hunk-stage':
+    case 'hunk-unstage':
+    case 'hunk-revert': {
+      const hunkAction: ReviewHunkAction = action === 'hunk-stage' ? 'stage' : action === 'hunk-unstage' ? 'unstage' : 'revert';
+      const hunkHash = target.dataset.hunkHash ?? '';
+      const diff = state.diff;
+      const status = state.gitStatus;
+      if (!hunkHash || !diff?.hunkInfo?.actionable || !status?.isRepo || !status.canWrite || !status.stateToken) return;
+      const hunk = diff.hunkInfo.hunks.find(item => item.hunkHash === hunkHash);
+      if (!hunk) return;
+      const expectedPath = diff.path;
+      const expectedScope = diff.scope;
+      const expectedDiffHash = diff.hunkInfo.diffHash;
+      const expectedState = status.stateToken;
+      if (hunkAction === 'revert') {
+        const gen = state.generation;
+        const confirmed = await confirmAction(buildHunkRevertConfirm(expectedPath, hunk, status.branch || 'HEAD'));
+        if (!confirmed || gen !== state.generation || state.diff !== diff || state.gitStatus !== status) return;
+      }
+      const successLabel = hunkAction === 'stage'
+        ? `已暂存代码块（${hunk.rangeLabel}）`
+        : hunkAction === 'unstage'
+          ? `已取消暂存代码块（${hunk.rangeLabel}）`
+          : `已撤销代码块（${hunk.rangeLabel}），其他编辑已保留`;
+      void runGitAction(`hunk-${hunkAction}`, async (project, gen) => {
+        const result = await postJson<{applied?: boolean; status?: GitStatusPayload}>(
+          `/api/projects/${encodeURIComponent(project)}/git/hunk`,
+          {
+            projectId: project,
+            path: expectedPath,
+            scope: expectedScope,
+            action: hunkAction,
+            expectedState,
+            expectedDiffHash,
+            expectedHunkHash: hunkHash,
+            ...(hunkAction === 'revert' ? {confirm: true} : {}),
+          },
+        );
+        if (gen !== state.generation || state.projectId !== project) return;
+        if (!result.applied || !result.status) throw new Error('代码块操作结果缺少最新 Git 状态');
+        applyGitStatus(result.status);
+      }, successLabel);
+      return;
+    }
     case 'suggest-message': {
       if (!state.projectId) return;
       void runGitAction('suggest', async (project, gen) => {
@@ -1335,6 +1382,7 @@ async function handleReviewClick(action: string, target: HTMLElement): Promise<v
           return;
         }
         state.commitMessages.set(project, result.suggestion);
+        draftStore.set('git-commit', project, 'default', result.suggestion);
         state.gitBanner = {kind: 'info', text: '已根据暂存内容在本地生成提交建议，可编辑后手动提交'};
       });
       return;
@@ -1348,7 +1396,8 @@ async function submitCommit(): Promise<void> {
   const project = state.projectId;
   const status = state.gitStatus;
   if (!project || !status?.isRepo || commitDisabled(status)) return;
-  const message = currentGitMessage().trim();
+  const rawMessage = currentGitMessage();
+  const message = rawMessage.trim();
   const gen = state.generation;
   const expectedState = status.stateToken;
   if (!await confirmAction({title:'确认提交已暂存更改', message:[status.branch || 'HEAD', message, ...(status.staged ?? []).map(file => file.path)].join('\n'), confirmLabel:'确认提交'})) return;
@@ -1360,7 +1409,8 @@ async function submitCommit(): Promise<void> {
     const result = await postJson<{committed?: boolean; status?: GitStatusPayload}>(`/api/projects/${encodeURIComponent(project)}/git/commit`, {message, expectedState});
     if (gen !== state.generation || state.projectId !== project) return;
     if (!result.committed || !result.status) throw new Error('提交结果缺少最新 Git 状态');
-    state.commitMessages.delete(project);
+    if (draftStore.clear('git-commit', project, 'default', rawMessage)) state.commitMessages.delete(project);
+    else state.commitMessages.set(project, draftStore.get('git-commit', project, 'default'));
     state.gitBusy = '';
     state.gitBanner = {kind: 'info', text: '已提交已暂存更改'};
     toast('已提交已暂存更改');
@@ -1386,7 +1436,9 @@ function handleInput(event: Event): void {
   const target = event.target as HTMLElement | null;
   if (!target) return;
   if (target.id === 'wv-commit-message' && state.projectId) {
-    state.commitMessages.set(state.projectId, (target as HTMLTextAreaElement).value);
+    const value = (target as HTMLTextAreaElement).value;
+    state.commitMessages.set(state.projectId, value);
+    draftStore.set('git-commit', state.projectId, 'default', value);
     const button = reviewEl?.querySelector<HTMLButtonElement>('#wv-commit-submit');
     if (button) button.disabled = commitDisabled(state.gitStatus);
   }

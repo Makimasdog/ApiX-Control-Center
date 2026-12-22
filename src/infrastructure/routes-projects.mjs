@@ -9,6 +9,7 @@ export const projectsRoutes = [
   post(/^\/api\/projects\/([^/]+)\/git\/commit-suggestion$/,({m})=>projectGit.getCommitSuggestion(m[1]),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/git\/stage$/,({m,body})=>projectGit.stageFiles(m[1],body),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/git\/unstage$/,({m,body})=>projectGit.unstageFiles(m[1],body),undefined,{strictOwner:true}),
+  post(/^\/api\/projects\/([^/]+)\/git\/hunk$/,({m,body})=>projectGit.applyHunk(m[1],body),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/git\/commit$/,({m,body})=>projectGit.commitStaged(m[1],body),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/git\/branches$/,({m,body})=>projectGit.handleBranch(m[1],body),undefined,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/git\/merge$/,({m,body})=>projectGit.mergeBranch(m[1],body),undefined,{strictOwner:true}),

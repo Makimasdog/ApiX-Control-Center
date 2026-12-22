@@ -1,0 +1,319 @@
+/* 导航聚焦与统一命令面板样式
+ * 仅消费既有外观变量（--ws-* / --surface / --accent / --border / --text-*），不定义十六进制色值。
+ * 作用：
+ *   1. 桌面端收起与顶栏/右栏/底栏重复的左侧图标轨，释放首屏空间。
+ *   2. 项目路径改为单行省略（完整路径保留在 title 属性），消除多行换行挤压。
+ *   3. 清晰区分侧栏中的「会话」与「任务与协作」分组。
+ *   4. 修复窄屏抽屉内按钮对齐与 Toast 遮挡。
+ *   5. 统一快速导航与命令面板（#agent-navigator）的分组、筛选标签、快捷键与空态样式。 */
+
+/* ---------- 1. 去除桌面端重复的图标轨 ---------- */
+.workspace-rail {
+  display: none !important;
+}
+
+/* ---------- 2. 项目路径单行省略，避免占多行 ---------- */
+#main-navigation.sidebar {
+  overflow-x: hidden;
+  align-items: stretch;
+}
+.ws-side-head {
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.ws-side-path {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+}
+.ws-side-branch {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.ws-side-head-code {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* ---------- 3. 侧栏「会话」与「任务与协作」清晰分组 ---------- */
+.sidebar-nav-label {
+  padding: 6px 12px 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--ws-text-3, var(--text-muted));
+  text-align: left;
+  width: 100%;
+  user-select: none;
+}
+.sidebar .sidebar-mode-switch,
+.sidebar .activity-shortcuts {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+.sidebar .sidebar-mode-switch {
+  padding: 0 8px 6px;
+  gap: 2px;
+}
+.sidebar .sidebar-mode-btn,
+.sidebar .activity-shortcuts button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  width: 100%;
+  min-width: 0;
+}
+.sidebar .activity-shortcuts {
+  padding: 0 8px 8px;
+  margin-bottom: 6px;
+  gap: 2px;
+  border-bottom: 1px solid var(--ws-border, var(--border));
+}
+.sidebar .sidebar-mode-btn span:not(.nav-badge),
+.sidebar .activity-shortcuts button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar .sidebar-top-tools {
+  gap: 4px;
+}
+.sidebar #agent-navigator-open {
+  min-height: 32px;
+  height: 32px;
+  margin: 4px 8px 6px;
+}
+.sidebar #agent-navigator-open:focus-visible,
+.sidebar .sidebar-mode-btn:focus-visible,
+.sidebar .activity-shortcuts button:focus-visible,
+.sidebar .ws-side-switch:focus-visible,
+.workspace-view-switch button:focus-visible {
+  outline: 2px solid var(--focus, var(--focus-ring));
+  outline-offset: 1px;
+}
+
+/* 抽屉打开时避免 Toast 遮挡底部「智能体 / 团队 / 接入」操作行 */
+body[data-navigation-open] #toast {
+  bottom: 92px;
+}
+
+/* ---------- 4. 窄屏（<= 767px）抽屉与顶栏收敛 ---------- */
+@media (max-width: 767px) {
+  .sidebar .sidebar-mode-btn,
+  .sidebar .activity-shortcuts button {
+    justify-content: flex-start;
+    padding: 4px 10px;
+    min-height: 34px;
+  }
+  .sidebar .sidebar-nav-label {
+    padding: 8px 14px 3px;
+  }
+  .sidebar #ws-side-project-path {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    word-break: normal;
+  }
+}
+
+/* ---------- 5. 统一快速导航与命令面板 (#agent-navigator) ---------- */
+#agent-navigator {
+  width: min(580px, calc(100vw - 24px));
+  max-height: min(82dvh, 640px);
+  padding: clamp(14px, 2.5vw, 22px);
+  border: 1px solid var(--ws-border-2, var(--border-control));
+  background: var(--ws-panel, var(--surface));
+  color: var(--ws-text, var(--text-primary));
+  overflow: hidden;
+}
+#agent-navigator[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#agent-navigator header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+#agent-navigator header strong {
+  font-size: 15.5px;
+  color: var(--ws-text, var(--text-primary));
+}
+#agent-navigator .navigator-controls {
+  flex: none;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#agent-navigator .navigator-controls input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+}
+#agent-navigator .navigator-controls select {
+  flex: none;
+  width: auto;
+  max-width: 140px;
+  min-height: 38px;
+}
+.navigator-scopes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.navigator-scope-btn {
+  flex: none;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ws-border, var(--border));
+  border-radius: 999px;
+  background: var(--ws-panel-2, var(--surface-raised));
+  color: var(--ws-text-2, var(--text-secondary));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.navigator-scope-btn:hover {
+  color: var(--ws-text, var(--text-primary));
+  border-color: var(--ws-border-2, var(--border-control));
+}
+.navigator-scope-btn.is-active,
+.navigator-scope-btn[aria-selected="true"] {
+  background: var(--ws-accent-soft, var(--accent-subtle));
+  color: var(--ws-accent-ink, var(--accent));
+  border-color: var(--ws-accent, var(--accent));
+  font-weight: 600;
+}
+.navigator-scope-btn:focus-visible {
+  outline: 2px solid var(--focus, var(--focus-ring));
+  outline-offset: 1px;
+}
+#agent-navigator > p[role="status"] {
+  flex: none;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ws-text-3, var(--text-muted));
+}
+#navigator-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(50dvh, 400px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 2px 6px 0;
+}
+.navigator-group + .navigator-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-border, var(--border));
+}
+.navigator-group-label {
+  padding: 2px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ws-text-3, var(--text-muted));
+}
+#navigator-list [role="option"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--ws-r-md, var(--r-control));
+  cursor: pointer;
+}
+#navigator-list .navigator-option-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+#navigator-list strong {
+  font-size: 13px;
+  color: var(--ws-text, var(--text-primary));
+}
+#navigator-list small {
+  font-size: 11.5px;
+  color: var(--ws-text-3, var(--text-muted));
+}
+.navigator-badge,
+.navigator-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ws-text-2, var(--text-secondary));
+  white-space: nowrap;
+}
+.navigator-badge.is-current {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ws-accent-soft, var(--accent-subtle));
+  color: var(--ws-accent-ink, var(--accent));
+  font-weight: 600;
+}
+.navigator-meta kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--ws-border, var(--border));
+  border-radius: 4px;
+  background: var(--ws-panel-2, var(--surface-raised));
+  color: var(--ws-text-3, var(--text-muted));
+  font-family: var(--ws-mono, var(--font-mono));
+  font-size: 10px;
+}
+.navigator-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 12px;
+  color: var(--ws-text-2, var(--text-secondary));
+  font-size: 13px;
+  text-align: center;
+}
+.navigator-empty[hidden] {
+  display: none;
+}
+.navigator-hint {
+  flex: none;
+  color: var(--ws-text-3, var(--text-muted));
+  font-size: 11px;
+}
+
+@media (max-width: 480px) {
+  #agent-navigator {
+    width: calc(100vw - 16px);
+    max-height: 86dvh;
+    padding: 12px;
+  }
+  #agent-navigator .navigator-controls {
+    flex-wrap: wrap;
+  }
+  #agent-navigator .navigator-controls select {
+    width: 100%;
+    max-width: none;
+  }
+  .navigator-meta kbd {
+    display: none;
+  }
+}
