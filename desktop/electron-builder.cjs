@@ -1,6 +1,7 @@
+const beta = require('../package.json').version.includes('-beta.');
 module.exports = {
-  appId: 'local.apix.controlcenter',
-  productName: 'ApiX Control Center',
+  appId: beta ? 'local.apix.controlcenter.beta' : 'local.apix.controlcenter',
+  productName: beta ? 'ApiX Control Center Beta' : 'ApiX Control Center',
   directories: { app: '.tmp-desktop/shell', output: '.tmp-desktop/release' },
   electronVersion: require('../package.json').devDependencies.electron,
   electronDist: process.env.APIX_ELECTRON_DIST || 'node_modules/electron/dist',

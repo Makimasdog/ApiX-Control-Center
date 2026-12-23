@@ -16,7 +16,9 @@ const dev = !app.isPackaged && !!process.env.APIX_DEV_ROOT;
 let quitting = false;
 let exitReady = false;
 const smoke = process.argv.includes('--smoke-test');
-const dataDir = resolve(process.env.APIX_DESKTOP_DATA_DIR || join(app.getPath('appData'), dev?'ApiX-Control-Center-Dev':'ApiX-Control-Center'));
+const beta = app.isPackaged && app.getVersion().includes('-beta.');
+const profile = dev ? 'ApiX-Control-Center-Dev' : beta ? 'ApiX-Control-Center-Beta' : 'ApiX-Control-Center';
+const dataDir = resolve(process.env.APIX_DESKTOP_DATA_DIR || join(app.getPath('appData'), profile));
 mkdirSync(dataDir, { recursive: true });
 app.setPath('userData', dataDir);
 
@@ -43,7 +45,7 @@ if (!app.requestSingleInstanceLock()) {
 
 async function start() {
   if (process.platform !== 'win32') throw new Error('本桌面版本仅支持 Windows。');
-  app.setAppUserModelId(app.isPackaged ? 'local.apix.controlcenter' : process.execPath);
+  app.setAppUserModelId(beta ? 'local.apix.controlcenter.beta' : app.isPackaged ? 'local.apix.controlcenter' : process.execPath);
   mkdirSync(dataDir, { recursive: true });
   const root = dev ? resolve(process.env.APIX_DEV_ROOT) : app.isPackaged ? join(process.resourcesPath, 'backend') : join(app.getAppPath(), '../backend');
   const envFile = join(dataDir, '.env');

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
-const executable = resolve(process.argv[2] ?? '.tmp-desktop/release/win-unpacked/ApiX Control Center.exe');
+const { default: desktopConfig } = await import('../desktop/electron-builder.cjs');
+const executable = resolve(process.argv[2] ?? join('.tmp-desktop/release/win-unpacked', desktopConfig.productName + '.exe'));
 assert(existsSync(executable), '请先执行 npm run desktop:pack，或传入待验收 exe 的完整路径。');
 const resources = join(dirname(executable), 'resources');
 assert(existsSync(join(resources, 'backend/node_modules/@modelcontextprotocol/sdk/package.json')), '分发包缺少后端生产依赖。');
