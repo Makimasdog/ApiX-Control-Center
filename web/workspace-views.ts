@@ -33,6 +33,7 @@ type Task = {
   runtime?: string;
   result?: string;
   queue_reason?: string | null;
+  automatic_wait?: boolean;
   resumes_task_id?: string | null;
   employee_id?: string | null;
   employee_name?: string | null;
@@ -465,7 +466,7 @@ function boardSignature(): string {
   return JSON.stringify({
     project: projectId,
     projectName: snapshot?.projects?.find(p => p.id === projectId)?.name ?? '',
-    tasks: tasks.map(task => [task.id, task.status, task.prompt, task.result, task.employee_name, task.runtime, task.updated_at]),
+    tasks: tasks.map(task => [task.id, task.status, task.automatic_wait, task.queue_reason, task.prompt, task.result, task.employee_name, task.runtime, task.updated_at]),
     runs: (snapshot?.runs ?? []).filter(run => ids.has(run.task_id)).map(run => [run.id, run.task_id, run.status, run.ended_at, run.runtime_phase, run.pending_interactions]),
     approvals: (snapshot?.approvals ?? []).filter(a => ids.has(a.task_id)).map(a => [a.id, a.task_id, a.status]),
     policies: snapshot?.sessionPolicies,
@@ -528,10 +529,10 @@ function boardCardHtml(task: Task, selectedId: string | null): string {
   const hasConflict = Boolean(state.recovery?.taskId === task.id && (state.recovery.conflicts.length || state.recovery.handoffStatus === 'conflict'));
   const column = columnForTask(task);
   const reasonShort: Record<string, string> = {
-    todo: task.status === 'queued' ? '排队待调度' : '待执行',
+    todo: '待执行',
     doing: task.status === 'stopping' ? '正在确认停止' : '运行执行中',
-    waiting: task.status === 'awaiting_approval' ? '等待批准启动' : '等待你的回答',
-    confirm: task.status === 'unknown' ? '进程状态待核实' : statusLabel(task.status),
+    waiting: task.automatic_wait ? '等待自动恢复' : task.queue_reason || '排队待调度',
+    confirm: task.status === 'running' ? '等待你回答或批准' : task.status === 'unknown' ? '进程状态待核实' : statusLabel(task.status),
     review: '等待验收交付',
     done: '已验收归档',
   };
@@ -660,6 +661,7 @@ function boardDockHtml(selected: Task | null): string {
   const disabledBusy = Boolean(busy);
 
   const actionBlocks: string[] = [];
+  const archived = columnForTask(selected) === 'history';
   if (pendingApproval && selected.status === 'awaiting_approval') {
     actionBlocks.push(`<div class="wv-action-card">
       <div class="wv-action-title">等待批准启动${pendingApproval.action ? ` · ${esc(pendingApproval.action)}` : ''}</div>
@@ -726,7 +728,7 @@ function boardDockHtml(selected: Task | null): string {
         <button type="button" class="danger-button wv-btn-sm" data-wv-action="recovery-abandon" data-task-id="${esc(selected.id)}" ${disabledBusy ? 'disabled' : ''}>${busy === 'recovery-abandon' ? '正在处理…' : '放弃任务（退入历史）'}</button>
       </div>
     </div>`);
-  } else if (['failed', 'needs_revision', 'blocked'].includes(selected.status)) {
+  } else if (!selected.automatic_wait && ['failed', 'needs_revision', 'blocked'].includes(selected.status)) {
     actionBlocks.push(`<div class="wv-action-card wv-recovery-card" data-wv-recovery-card="1">
       <div class="wv-action-title">就地恢复 · 重试 / 换 Agent / 放弃</div>
       <p class="wv-note">${selected.status === 'failed' ? '失败原因见左侧「最近结果」，重试前会重新检查工作区与恢复指纹。' : selected.status === 'needs_revision' ? '可填写修改意见后重试原任务，或在「执行 Agent」改选其他角色。' : '解除阻塞原因后可重试；不会自动重放旧的未投递指导消息。'}</p>
@@ -803,7 +805,7 @@ function boardDockHtml(selected: Task | null): string {
       <div class="wv-dock-body" data-wv-scroll="task-actions">
         ${!canWrite ? `<p class="wv-note wv-note-danger">当前项目处于只读状态，写操作会被服务端拒绝。</p>` : ''}
         ${state.recoveryNotice ? `<div class="wv-inline-note" role="status" data-wv-recovery-notice>${esc(state.recoveryNotice)}</div>` : ''}
-        ${actionBlocks.filter(Boolean).join('') || `<p class="wv-note">当前状态没有需要在这里执行的操作。</p>`}
+        ${archived ? '已归档，仅供查阅。' : actionBlocks.filter(Boolean).join('') || `<p class="wv-note">当前状态没有需要在这里执行的操作。</p>`}
         <div class="wv-subhead">运行记录 <span class="wv-count">${runs.length}</span></div>
         <ul class="wv-run-list">${runRows}</ul>
         ${approvalRows ? `<div class="wv-subhead">审批记录 <span class="wv-count">${approvals.length}</span></div><ul class="wv-run-list">${approvalRows}</ul>` : ''}

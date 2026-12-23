@@ -493,7 +493,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     thinkingDetails.className = 'dc-thinking';
     thinkingDetails.open = true;
     const summary = document.createElement('summary');
-    summary.textContent = '思考过程';
+    summary.textContent = '处理进度';
     const thinkingText = document.createElement('div');
     thinkingText.className = 'dc-thinking-text';
     thinkingDetails.append(summary, thinkingText);
@@ -507,7 +507,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     const errorBox = document.createElement('div');
     errorBox.className = 'dc-error';
     errorBox.setAttribute('role', 'alert');
-    bubble.append(thinkingDetails, toolsWrap, body, placeholder, errorBox);
+    thinkingDetails.append(toolsWrap);
+    bubble.append(thinkingDetails, body, placeholder, errorBox);
 
     const footer = document.createElement('div');
     footer.className = 'message-footer dc-actions';
@@ -523,26 +524,28 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     nodes.retryTag.textContent = turn?.retryOf ? '重试上一轮的回复' : '';
     nodes.retryTag.hidden = !turn?.retryOf;
 
-    const thinkingVisible = !!message.thinking || (turn?.status === 'running' && !message.content);
-    nodes.thinkingDetails.hidden = !thinkingVisible;
-    if (message.thinking && nodes.thinkingText.textContent !== message.thinking) nodes.thinkingText.textContent = message.thinking;
-
+    const live = turn?.status === 'running' || turn?.status === 'stopping';
+    const progress = nodes.thinkingDetails;
+    progress.hidden = !live && !message.thinking && !message.tools.length;
+    if (progress.dataset.live !== String(live)) {
+      progress.open = live;
+      progress.dataset.live = String(live);
+    }
+    const label = message.tools.length ? '工具调用 ' + message.tools.length + ' 次' : message.thinking || '正在等待回复';
+    nodes.thinkingText.textContent = label;
     const signature = JSON.stringify([message.version, turn?.status, turn?.version, turn?.queueReason, turn?.error, turn?.retryOf]);
     if (nodes.signature !== signature) {
-      const openTools = new Set([...nodes.toolsWrap.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d => d.dataset.toolId));
+      const openTools = new Map([...nodes.toolsWrap.querySelectorAll<HTMLDetailsElement>('details')].map(d => [d.dataset.toolId, d.open]));
       if (message.tools.length) {
         nodes.toolsWrap.replaceChildren(...message.tools.map(tool => {
           const details = document.createElement('details');
           details.className = `dc-tool dc-tool-${tool.status}`;
           details.dataset.toolId = tool.id;
-          if (openTools.has(tool.id) || (!openTools.size && tool.status === 'running')) details.open = true;
+          details.open = openTools.get(tool.id) ?? (tool.status === 'running');
           const summary = document.createElement('summary');
           summary.textContent = `工具 · ${tool.name} · ${tool.status === 'running' ? '运行中' : tool.status === 'error' ? '出错' : '已完成'}`;
           const pre = document.createElement('pre');
-          const parts = [];
-          if (tool.args) parts.push('参数：' + tool.args);
-          if (tool.output) parts.push('结果：' + tool.output);
-          pre.textContent = parts.join('\n');
+          pre.textContent = tool.output || (tool.status === 'running' ? '正在执行工具' : tool.status === 'error' ? '工具执行失败' : '工具执行结束');
           details.append(summary, pre);
           return details;
         }));

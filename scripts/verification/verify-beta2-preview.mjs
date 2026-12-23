@@ -155,8 +155,14 @@ try {
   });
   const toolRow = loc('#chat-list .chat-row.assistant').last();
   assert.match(await toolRow.locator('.dc-tool summary').textContent(), /工具 · read · 已完成/);
-  assert((await toolRow.locator('.dc-thinking-text').textContent()).includes('先理解用户意思'));
-  const rawToolBubble = await toolRow.innerText();
+  await toolRow.locator('.dc-turn-status', {hasText:'已完成'}).waitFor();
+  await toolRow.locator('.dc-thinking > summary').click();
+  const tool = toolRow.locator('.dc-tool');
+  if (!await tool.evaluate(n => n.open)) await tool.locator('summary').press('Enter');
+  await tool.locator('pre').waitFor();
+  assert.equal(await tool.locator('pre').innerText(), 'README 内容摘要');
+  const rawToolBubble = await toolRow.textContent();
+  assert.doesNotMatch(rawToolBubble,/先理解用户意思|隐藏推理|隐藏输出|README\.md/);
   assert(!/reasoning_content|"thinking"\s*:/.test(rawToolBubble), '普通外部消息不直接渲染协议内部推理原文');
   assert.equal(await loc('.composer-wrap .dc-tool, .composer-wrap .dc-thinking').count(), 0, '工具与思考在消息流内而非输入框上方');
   assert.equal((await fixture.request('/api/snapshot')).tasks.length, 0, '工具摘要直聊仍不创建任务');

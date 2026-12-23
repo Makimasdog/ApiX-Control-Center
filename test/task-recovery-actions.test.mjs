@@ -26,11 +26,21 @@ test('看板六列归类、取消/拒绝退历史、本人需处理与提醒消�
   assert.deepEqual(BOARD_COLUMNS.map(c => c.name), ['待办', '进行中', '等待中', '待确认', '待验收', '已结束']);
   const mk = (id, status, extra = {}) => ({id, project_id: 'p', prompt: id, status, ...extra});
   assert.equal(classifyBoardColumn(mk('1', 'planned')), 'todo');
-  assert.equal(classifyBoardColumn(mk('2', 'queued')), 'todo');
+  assert.equal(classifyBoardColumn(mk('2', 'queued')), 'waiting');
   assert.equal(classifyBoardColumn(mk('3', 'running'), {status: 'running'}), 'doing');
-  assert.equal(classifyBoardColumn(mk('4', 'running'), {status: 'running', pending_interactions: 2}), 'waiting');
+  assert.equal(classifyBoardColumn(mk('4', 'running'), {status: 'running', pending_interactions: 2}), 'confirm');
   assert.equal(classifyBoardColumn(mk('5', 'stopping')), 'doing');
-  assert.equal(classifyBoardColumn(mk('6', 'awaiting_approval')), 'waiting');
+  assert.equal(classifyBoardColumn(mk('6', 'awaiting_approval')), 'confirm');
+  for (const runtime_phase of ['waiting_input','waiting_approval']) {
+    const run = {status:'running', runtime_phase};
+    assert.equal(classifyBoardColumn(mk('a','running'),run),'confirm');
+    assert.equal(isTaskNeedsMine(mk('a','running'),run),true);
+  }
+  for (const queue_reason of ['等待前置任务验收','并发已满','前置步骤失败，ApiX 正在自动恢复']) {
+    const queued = mk('q','queued',{queue_reason});
+    assert.equal(classifyBoardColumn(queued),'waiting');
+    assert.equal(isTaskNeedsMine(queued),false);
+  }
   for (const st of ['unknown', 'failed', 'blocked', 'needs_revision']) assert.equal(classifyBoardColumn(mk('c' + st, st)), 'confirm');
   assert.equal(classifyBoardColumn(mk('r', 'completed')), 'review');
   assert.equal(classifyBoardColumn(mk('d', 'accepted')), 'done');
@@ -40,6 +50,7 @@ test('看板六列归类、取消/拒绝退历史、本人需处理与提醒消�
   const superseded = buildSupersededSet([mk('new1', 'queued', {resumes_task_id: 'old-failed'})]);
   assert.equal(classifyBoardColumn(mk('old-failed', 'failed'), null, superseded), 'history');
 
+  assert.equal(isTaskNeedsMine(mk('old-failed','failed'),null,superseded),false);
   assert.equal(isTaskNeedsMine(mk('a', 'unknown')), true);
   assert.equal(isTaskNeedsMine(mk('b', 'completed')), true);
   assert.equal(isTaskNeedsMine(mk('c', 'running'), {status: 'running', pending_interactions: 1}), true);
@@ -59,6 +70,13 @@ test('看板六列归类、取消/拒绝退历史、本人需处理与提醒消�
   assert.ok(seeded.next.items.some(i => i.kind === 'approval' && !i.resolved));
   assert.ok(!seeded.next.items.some(i => i.title === 't-rej'), '拒绝退历史不产生失败提醒');
 
+  const auto = mk('auto','blocked',{automatic_wait:true});
+  assert.equal(classifyBoardColumn(auto),'waiting');
+  assert.equal(isTaskNeedsMine(auto),false);
+  const waiting = applyFeedbackSnapshot(seeded.next,{...s0,tasks:[...s0.tasks,auto]},true,'2026-12-23T02:01:00Z');
+  assert.equal(waiting.next.items.some(i=>i.taskId==='auto'),false);
+  const conflict = applyFeedbackSnapshot(waiting.next,{...s0,tasks:[...s0.tasks,{...auto,automatic_wait:false}]},true,'2026-12-23T02:02:00Z');
+  assert.ok(conflict.next.items.some(i=>i.taskId==='auto' && itemNeedsMe(i)));
   const after = applyFeedbackSnapshot(seeded.next, {
     ...s0,
     tasks: [mk('t-appr', 'queued'), mk('t-unk', 'cancelled'), mk('t-fail', 'failed'), mk('t-rej', 'rejected')],

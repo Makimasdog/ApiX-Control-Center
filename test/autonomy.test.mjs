@@ -144,6 +144,8 @@ test('persisted invalid or tampered contracts are rejected on restart before any
 test('waiting for repair resources keeps only clean never-run dependencies waiting',async()=>{
   for(const conflict of [false,true])await fixture(async({db,service,deps,counts})=>{
     db.exec("UPDATE tasks SET status='failed';UPDATE runs SET status='failed';INSERT INTO tasks SELECT 'child',project_id,plan_id,employee_id,runtime,'integration','blocked',NULL,'',updated_at FROM tasks WHERE id='t';INSERT INTO task_dependencies VALUES ('child','t');INSERT INTO autonomy_tasks(task_id,module_id,original_prompt) VALUES ('child','integration','integration')");deps.scheduling.candidates=()=>[{employeeId:'a',eligible:true,waiting:'busy'}];if(conflict)db.exec("INSERT INTO code_handoffs VALUES ('child','conflict')");await service.tick();assert.equal(service.details('plan').state,conflict?'attention':'running');assert.equal(counts().retries,0);
+    assert.equal(service.waitingTaskIds().has('child'), !conflict);
+    assert.equal(service.waitingTaskIds().has('t'), !conflict);
   });
 });
 test('repair migration preserves old evidence without binding unconfirmed waiting work to a run',()=>fixture(async({db,restart,counts})=>{

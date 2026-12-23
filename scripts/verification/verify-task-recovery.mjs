@@ -89,12 +89,23 @@ try {
   assert.match(await page.locator('#chat-recovery-banner').innerText(), /核实状态/);
   assert.match(await page.locator('#chat-recovery-banner').innerText(), /确认已停止并解锁对话/);
 
+  await page.locator('[data-view-task="' + unknownTurn.taskId + '"]').click();
+  const runSummary = page.locator('#task-details-dialog [data-run-summary]');
+  await runSummary.waitFor();
+  assert.match(await runSummary.innerText(), /运行摘要.*核实进程/);
+  await page.locator('#task-details-close').click();
   // 点击恢复卡上的「去任务看板处理」
   await page.locator('[data-chat-rec="board"]').click();
   await page.waitForFunction(() => document.body.dataset.workspaceView === 'B' && !document.getElementById('workspace-views')?.hidden);
   const columns = await page.locator('.wv-board-grid-six [data-board-column]').evaluateAll(nodes => nodes.map(n => n.dataset.boardColumn));
   assert.deepEqual(columns, ['todo', 'doing', 'waiting', 'confirm', 'review', 'done'], '看板六列顺序与分类精确匹配');
 
+  await page.locator('[data-wv-action="filter"][data-filter="all"]').click();
+  await page.locator('[data-board-column="waiting"] [data-task-id="ui-queued"]').waitFor();
+  await page.getByRole('button', {name:'本人需处理', exact:true}).click();
+  assert.equal(await page.locator('[data-board-column] [data-task-id="ui-queued"]').count(),0);
+  await page.locator('[data-board-column="confirm"] [data-task-id="ui-blocked"]').waitFor();
+  await page.locator('[data-wv-action="filter"][data-filter="all"]').click();
   // 未知任务详情显示自然语言原因 + 技术详情 + 就地动作
   await page.locator(`[data-wv-action="select-task"][data-task-id="${unknownTurn.taskId}"]`).click().catch(async () => {
     await page.locator('[data-wv-action="filter"][data-filter="all"]').click();

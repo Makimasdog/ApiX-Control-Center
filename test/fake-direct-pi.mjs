@@ -111,9 +111,12 @@ async function handle(command) {
   }
 
   if (message.includes('chat-noise')) {
-    write({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [
-      { type: 'thinking', thinking: '只发整段事件时的思考' }, { type: 'text', text: '整段消息正文没有增量也能显示' },
-    ] } });
+    const mixedFrame = { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [
+      { type: 'thinking', thinking: '只发整段事件时的思考', text: '隐藏文本' }, null,
+      { type: 'tool_use', text: '隐藏工具', input: { secret: '隐藏参数' } }, { reasoning_content: '隐藏推理' }, { type: 'text', text: '<think>隐藏片段</think>整段消息正文没有增量也能显示' },
+    ] } };
+    write(mixedFrame);
+    write(mixedFrame);
     write({ type: 'agent_settled', aborted: false });
     saveTurn(message, '整段消息正文没有增量也能显示');
     process.exit(0);
@@ -134,6 +137,12 @@ async function handle(command) {
     const parts = ['第一段已经实时可见；', '第二段继续生成；', '第三段马上完成。'];
     let full = '';
     for (let i = 0; i < parts.length; i++) {
+      if (i === 1) {
+        for (const delta of ['<thi','nk>内部片段','</think>']) {
+          write({ type:'message_update', assistantMessageEvent:{ type:'text_delta', delta } });
+          await sleep(45);
+        }
+      }
       if (i > 0) await sleep(520);
       full += parts[i];
       write({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: parts[i] } });
@@ -152,7 +161,7 @@ async function handle(command) {
     await sleep(120);
     write({ type: 'tool_execution_update', toolCallId: 'tool-1', toolName: 'read', partialResult: '正在读取…' });
     await sleep(120);
-    write({ type: 'tool_execution_end', toolCallId: 'tool-1', toolName: 'read', isError: false, result: { content: [{ type: 'text', text: 'README 内容摘要' }] } });
+    write({ type: 'tool_execution_end', toolCallId: 'tool-1', toolName: 'read', isError: false, result: { publicSummary: 'README 内容摘要', reasoning_content: '隐藏推理', content: [{ type: 'text', text: '隐藏输出' }] } });
   }
 
   const chunks = [answer.slice(0, Math.ceil(answer.length / 2)), answer.slice(Math.ceil(answer.length / 2))];

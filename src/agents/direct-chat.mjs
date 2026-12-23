@@ -64,9 +64,14 @@ export function createDirectChatService(deps) {
   }
 
   function publicMessage(r) {
+    // 旧记录也只返回公开字段，历史 thinking、参数与原始输出均不回放。
+    const tools = parseTools(r.tools_json).filter(t => t && typeof t.name === 'string').map(t => ({
+      id: t.id, name: safeText(t.name, 80), status: t.status, output: safeText(t.publicSummary),
+    }));
+    const thinking = r.role === 'assistant' && r.thinking ? '已收到模型处理信号' : '';
     return {
-      id: r.id, threadId: r.thread_id, role: r.role, content: r.content, thinking: r.thinking,
-      tools: parseTools(r.tools_json), status: r.status, error: r.error, version: r.version,
+      id: r.id, threadId: r.thread_id, role: r.role, content: r.role === 'assistant' ? publicBody(r.content) : r.content, thinking,
+      tools, status: r.status, error: r.error ? safeText(r.error, 1200) || '运行异常，请检查本地日志' : null, version: r.version,
       createdAt: r.created_at, updatedAt: r.updated_at,
     };
   }
@@ -76,7 +81,7 @@ export function createDirectChatService(deps) {
       id: r.id, threadId: r.thread_id, projectId: r.project_id, agentId: r.agent_id, runtime: r.runtime,
       userMessageId: r.user_message_id, assistantMessageId: r.assistant_message_id, retryOf: r.retry_of,
       status: r.status, queueReason: r.queue_reason, permissionMode: r.permission_mode, approvedBy: r.approved_by,
-      exitCode: r.exit_code, stopEvidence: r.stop_evidence, error: r.error,
+      exitCode: r.exit_code, stopEvidence: r.stop_evidence, error: r.error ? safeText(r.error, 1200) || '运行异常，请检查本地日志' : null,
       inputTokens: r.input_tokens, outputTokens: r.output_tokens, version: r.version,
       createdAt: r.created_at, startedAt: r.started_at, endedAt: r.ended_at, updatedAt: r.updated_at,
     };
@@ -160,40 +165,23 @@ export function createDirectChatService(deps) {
   }
 
   function safeText(value, limit = 1500) {
-    let text = '';
-    const extract = (v, depth = 0) => {
-      if (depth > 6 || v == null) return;
-      if (typeof v === 'string') { text += v; return; }
-      if (Array.isArray(v)) {
-        for (const item of v.slice(0, 80)) {
-          if (item && typeof item === 'object' && typeof item.text === 'string' && (item.type === 'text' || !item.type)) text += (text && !text.endsWith('\n') ? '\n' : '') + item.text;
-          else if (item && typeof item === 'object' && typeof item.thinking === 'string') text += (text && !text.endsWith('\n') ? '\n' : '') + item.thinking;
-          else extract(item, depth + 1);
-        }
-        return;
-      }
-      if (typeof v === 'object') {
-        if (typeof v.text === 'string') { text += v.text; return; }
-        if (v.content !== undefined) { extract(v.content, depth + 1); if (text) return; }
-        try { text += JSON.stringify(v); } catch { text += String(v); }
-        return;
-      }
-      text += String(v);
-    };
-    extract(value);
-    return redactText(text.slice(0, limit * 2)).slice(0, limit);
+    if (typeof value !== 'string' || /[{}]|reasoning_content|thinking_delta|tool_use|<\/?think(?:ing)?>/i.test(value)) return '';
+    return redactText(value.slice(0, limit * 2)).slice(0, limit);
+  }
+
+  // 按累计正文过滤，标签可能跨多个增量帧。
+  function publicBody(text) {
+    return text.replace(/<[a-z_]*$/i, tail => ['<think','<thinking','<reasoning','<tool_use','<tool_call'].some(tag => tag.startsWith(tail.toLowerCase())) ? '' : tail)
+      .replace(/<(think|thinking|reasoning|tool_use|tool_call)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+      .replace(/^[ \t]*\{[^\n]*(?:"(?:reasoning_content|thinking|assistantMessageEvent)"\s*:|"type"\s*:\s*"(?:tool_use|tool_result|thinking|message_update|tool_execution_\w+)")[^\n]*$/gm, '');
   }
 
   function messageText(message) {
-    if (!message || typeof message !== 'object') return '';
-    if (typeof message.content === 'string') return message.content;
-    return safeText(message.content, 200000);
-  }
-
-  function messageThinking(message) {
-    if (!message || !Array.isArray(message.content)) return '';
-    const parts = message.content.filter(b => b && b.type === 'thinking' && typeof b.thinking === 'string').map(b => b.thinking);
-    return parts.length ? safeText(parts.join('\n'), 50000) : '';
+    const blocks = message?.content;
+    if (typeof blocks === 'string') return blocks;
+    if (!Array.isArray(blocks)) return '';
+    return blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text).join('\n');
   }
 
   function toMessageStatus(turnStatus) {
@@ -208,7 +196,7 @@ export function createDirectChatService(deps) {
       JOIN external_chat_messages am ON am.id=t.assistant_message_id
       WHERE t.thread_id=? AND t.status='completed' AND t.id<>? ORDER BY t.rowid DESC LIMIT 6`, threadId, turn.id).reverse();
     if (!previous.length) return turn.prompt;
-    const history = previous.map(item => `用户：${item.user_text.slice(0, 1500)}\n助手：${item.assistant_text.slice(0, 2500)}`).join('\n\n');
+    const history = previous.map(item => `用户：${item.user_text.slice(0, 1500)}\n助手：${publicBody(item.assistant_text).slice(0, 2500)}`).join('\n\n');
     return `以下是同一直聊中此前的对话记录，仅供上下文参考：\n${history}\n\n用户最新消息：\n${turn.prompt}`;
   }
 
@@ -341,7 +329,7 @@ export function createDirectChatService(deps) {
         handle, reservationId, content: '', thinking: '', tools: [], stderr: '',
         stopRequested: false, aborted: false, settled: false, gotAgentEnd: false,
         failed: false, failureText: '', lastStopReason: '', inputTokens: null, outputTokens: null,
-        deltaSinceEnd: 0, thinkingSinceEnd: 0, afterMessageEnd: false, afterThinkingEnd: false,
+        deltaSinceEnd: 0, afterMessageEnd: false,
         closed: false, flushTimer: null, stopTimer: null, agentEndTimer: null, watchdog: null,
         seenItems: new Set(), toolCounter: 0, firstTextFlushed: false,
       };
@@ -404,23 +392,19 @@ export function createDirectChatService(deps) {
   function flushActive(active) {
     if (active.closed) return;
     if (active.flushTimer) { clearTimeout(active.flushTimer); active.flushTimer = null; }
-    const content = redactText(active.content).slice(0, 200000);
+    const content = redactText(publicBody(active.content)).slice(0, 200000);
     const thinking = redactText(active.thinking).slice(0, 60000);
     updateMessage(row('SELECT assistant_message_id AS id FROM external_chat_turns WHERE id=?', active.id).id, {
       content, thinking, toolsJson: JSON.stringify(active.tools.slice(-60)), status: 'running', error: null,
     });
   }
 
-  function appendText(active, field, delta) {
-    if (typeof delta !== 'string' || !delta) return;
-    if (active[field].length >= 200000) return;
-    const separatorField = field === 'content' ? 'afterMessageEnd' : 'afterThinkingEnd';
-    const separator = active[separatorField] && active[field].length ? '\n\n' : '';
-    active[separatorField] = false;
-    active[field] += separator + delta;
-    if (field === 'content') { active.deltaSinceEnd += delta.length; } else { active.thinkingSinceEnd += delta.length; }
-    const firstChunk = field === 'content' && !active.firstTextFlushed;
-    if (firstChunk) {
+  function appendText(active, delta) {
+    if (typeof delta !== 'string' || !delta || active.content.length >= 200000) return;
+    active.content += (active.afterMessageEnd && active.content ? '\n\n' : '') + delta;
+    active.afterMessageEnd = false;
+    active.deltaSinceEnd += delta.length;
+    if (!active.firstTextFlushed) {
       active.firstTextFlushed = true;
       flushActive(active);
     } else scheduleFlush(active);
@@ -428,26 +412,20 @@ export function createDirectChatService(deps) {
 
   function upsertTool(active, item, phase) {
     const externalId = item.toolCallId != null ? String(item.toolCallId) : (item.id != null ? String(item.id) : '');
-    const name = String(item.toolName ?? item.name ?? 'tool').slice(0, 80);
+    const name = safeText(item.toolName ?? item.name, 80) || '工具';
     let tool = externalId ? active.tools.find(t => t.id === externalId) : null;
     if (!tool && !externalId && phase !== 'start') {
       tool = [...active.tools].reverse().find(t => t.name === name && t.status === 'running');
     }
     if (!tool) {
-      tool = { id: externalId || `local-${++active.toolCounter}`, name, status: 'running', args: '', output: '' };
+      tool = { id: externalId || `local-${++active.toolCounter}`, name, status: 'running' };
       active.tools.push(tool);
       if (active.tools.length > 60) active.tools.splice(0, active.tools.length - 60);
     }
-    if (phase === 'start') {
-      tool.status = 'running';
-      tool.args = safeText(item.args ?? item.input, 1200);
-    } else if (phase === 'update') {
-      const partial = safeText(item.partialResult ?? item.result ?? item.output, 1500);
-      if (partial) tool.output = partial;
-    } else {
+    const summary = safeText(item.publicSummary ?? item.result?.publicSummary);
+    if (summary) tool.publicSummary = summary;
+    if (phase === 'end') {
       tool.status = item.isError ? 'error' : 'done';
-      const result = safeText(item.result ?? item.output, 1800);
-      if (result) tool.output = result;
       tool.endedAt = now();
     }
     scheduleFlush(active);
@@ -461,8 +439,11 @@ export function createDirectChatService(deps) {
       if (type === 'message_update') {
         const event = item.assistantMessageEvent;
         if (!event || typeof event !== 'object') return;
-        if (event.type === 'text_delta') appendText(active, 'content', event.delta);
-        else if (event.type === 'thinking_delta') appendText(active, 'thinking', event.delta);
+        if (event.type === 'text_delta') appendText(active, event.delta);
+        else if (event.type === 'thinking_delta' && !active.thinking) {
+          active.thinking = '已收到模型处理信号';
+          scheduleFlush(active);
+        }
         return;
       }
       if (type === 'message_end') {
@@ -472,18 +453,13 @@ export function createDirectChatService(deps) {
           active.failed = true;
           active.failureText = safeText(item.message?.errorMessage ?? item.message?.error ?? messageText(item.message), 1000) || '模型返回错误';
         }
-        if (active.deltaSinceEnd === 0) {
-          const text = messageText(item.message);
-          if (text) appendText(active, 'content', text);
-        }
-        if (active.thinkingSinceEnd === 0) {
-          const thinking = messageThinking(item.message);
-          if (thinking) appendText(active, 'thinking', thinking);
-        }
+        const text = messageText(item.message);
+        const streamed = active.deltaSinceEnd ? active.content.slice(-active.deltaSinceEnd) : '';
+        if (text && streamed && text.startsWith(streamed)) appendText(active, text.slice(streamed.length));
+        else if (text && !streamed && active.lastMessage !== text) appendText(active, text);
+        active.lastMessage = text || streamed;
         active.deltaSinceEnd = 0;
-        active.thinkingSinceEnd = 0;
         active.afterMessageEnd = active.content.length > 0;
-        active.afterThinkingEnd = active.thinking.length > 0;
         const usage = item.message?.usage;
         if (usage && typeof usage === 'object') {
           const input = Number(usage.input ?? usage.input_tokens ?? 0), output = Number(usage.output ?? usage.output_tokens ?? 0);
@@ -533,7 +509,7 @@ export function createDirectChatService(deps) {
       }
       if (type === 'result') {
         if (item.is_error) { active.failed = true; active.failureText = safeText(item.result, 1000); }
-        if (typeof item.result === 'string') { active.content = item.result; active.afterMessageEnd = true; flushActive(active); }
+        if (!item.is_error && typeof item.result === 'string') { active.content = item.result; active.afterMessageEnd = true; flushActive(active); }
       }
       return;
     }
@@ -544,11 +520,11 @@ export function createDirectChatService(deps) {
         if (active.seenItems.has(key)) return;
         active.seenItems.add(key);
         if (item.item.type === 'agent_message' && typeof item.item.text === 'string') {
-          appendText(active, 'content', item.item.text);
+          appendText(active, item.item.text);
           active.afterMessageEnd = true;
         }
         if (['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(item.item.type)) {
-          upsertTool(active, { toolCallId: item.item.id, toolName: item.item.type, args: item.item.command ?? item.item, result: item.item.aggregated_output ?? item.item, isError: item.item.exit_code != null && item.item.exit_code !== 0 }, 'end');
+          upsertTool(active, { toolCallId: item.item.id, toolName: item.item.type, isError: item.item.exit_code != null && item.item.exit_code !== 0 }, 'end');
         }
         return;
       }
@@ -557,7 +533,7 @@ export function createDirectChatService(deps) {
     }
     // 其它 JSONL 或自定义适配器：只消费明确的文本事件，不抛出异常。
     if (typeof item.text === 'string' && ['message_end', 'text', 'output', 'response.completed'].includes(type)) {
-      appendText(active, 'content', item.text);
+      appendText(active, item.text);
     }
   }
 
@@ -581,7 +557,7 @@ export function createDirectChatService(deps) {
 
   function consumeItem(active, item) {
     if (!item || typeof item !== 'object') return;
-    if (item.kind === 'output' && typeof item.text === 'string') appendText(active, 'content', item.text);
+    if (item.kind === 'output' && typeof item.text === 'string') appendText(active, item.text);
     else if (item.kind === 'stderr' && typeof item.text === 'string') active.stderr = (active.stderr + item.text).slice(-4000);
     else if (item.kind === 'native') consumeNative(active, item.item);
     else if (item.kind === 'runtime' && item.name === 'runtime.error') {
@@ -616,13 +592,13 @@ export function createDirectChatService(deps) {
 
     const stopEvidence = code !== null || signal !== null || status === 'cancelled' ? (evidence && evidence !== 'unknown' ? evidence : 'root_exited') : (evidence ?? 'unknown');
     const errorText = status === 'failed'
-      ? (crashError || active.failureText || active.stderr.trim().slice(-1000) || `运行异常结束（退出码 ${code ?? '未知'}）`)
+      ? (crashError || active.failureText || safeText(active.stderr.trim(), 1000) || `运行异常结束（退出码 ${code ?? '未知'}）`)
       : status === 'unknown' ? (crashError || '进程退出证据不足，状态记为未知') : null;
 
     const turnRow = row('SELECT assistant_message_id FROM external_chat_turns WHERE id=?', active.id);
     if (turnRow) {
       updateMessage(turnRow.assistant_message_id, {
-        content: redactText(active.content).slice(0, 200000),
+        content: redactText(publicBody(active.content)).slice(0, 200000),
         thinking: redactText(active.thinking).slice(0, 60000),
         toolsJson: JSON.stringify(active.tools.slice(-60)),
         status: toMessageStatus(status),

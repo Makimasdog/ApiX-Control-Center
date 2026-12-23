@@ -100,6 +100,7 @@ try {
   }, null, { timeout: 2000 });
   const firstChunkMs = Date.now() - tSlow;
   const lastRow = workspace.locator('.chat-row.assistant').last();
+  assert.equal(await lastRow.locator('.dc-thinking').evaluate(n => n.open), true);
   await lastRow.locator('.dc-turn-status', { hasText: '已完成' }).waitFor({ timeout: 15000 });
   const completedMs = Date.now() - tSlow;
   assert(firstChunkMs < completedMs - 800, `慢流式首段 ${firstChunkMs}ms 可见，早于整轮完成(${completedMs}ms)至少 800ms`);
@@ -107,7 +108,13 @@ try {
     const rows = [...document.querySelectorAll('#chat-list .chat-row.assistant .dc-assistant-text')];
     return rows.at(-1)?.textContent === '第一段已经实时可见；第二段继续生成；第三段马上完成。';
   });
-  assert((await lastRow.locator('.dc-thinking-text').textContent()).includes('先想一下'));
+  assert.doesNotMatch(await lastRow.textContent(), /先想|慢慢说/);
+  const progress = lastRow.locator('.dc-thinking');
+  assert.equal(await progress.evaluate(n => n.open), false);
+  await progress.locator('summary').press('Enter');
+  assert.equal(await progress.evaluate(n => n.open), true);
+  await progress.locator('summary').press('Space');
+  assert.equal(await progress.evaluate(n => n.open), false);
   const composerBox = await page.locator('.composer-wrap').boundingBox();
   const thinkingBox = await lastRow.locator('.dc-thinking').boundingBox();
   assert(thinkingBox.y < composerBox.y, '思考块在输入框上方的消息流内');

@@ -170,7 +170,8 @@ test('SSE 实时首段先于完成可见、思考与工具在消息流内且幂�
     assert(firstVisible.at - t0 < 1000, `首段延迟 ${firstVisible.at - t0}ms 应小于 1s`);
     const finalMessage = (await getThread(fixture.projectId, threadId)).messages.find(m => m.id === slow.assistantMessageId);
     assert.equal(finalMessage.content, '第一段已经实时可见；第二段继续生成；第三段马上完成。', 'message_end 不重复拼接增量正文');
-    assert(finalMessage.thinking.includes('先想一下，再慢慢说。'));
+    assert.equal(finalMessage.thinking, '已收到模型处理信号');
+    assert.doesNotMatch(JSON.stringify(received.filter(e => e.data.role === 'assistant')), /先想|慢慢说|内部片段/);
 
     const toolSend = await send(fixture.projectId, { threadId, agentId: 'runtime:pi', content: 'chat-tool 帮我读一下文件' });
     await waitTurn(fixture.projectId, threadId, toolSend.turnId, 'completed');
@@ -180,7 +181,7 @@ test('SSE 实时首段先于完成可见、思考与工具在消息流内且幂�
     assert.equal(toolMessage.tools[0].name, 'read');
     assert.equal(toolMessage.tools[0].status, 'done');
     assert(toolMessage.tools[0].output.includes('README 内容摘要'));
-    assert(toolMessage.thinking.includes('先理解用户意思'));
+    assert.doesNotMatch(JSON.stringify(toolMessage), /先理解用户意思|隐藏推理|隐藏输出|README\.md/);
     assert(toolMessage.content.includes('chat-tool'), '正文保留且不混入工具原始 JSON');
   } finally {
     controller.abort();
@@ -220,7 +221,10 @@ test('停止、失败重试、空回复与畸形 Pi 事件均不锁后续对话'
   await waitTurn(fixture.projectId, threadId, noise.turnId, 'completed');
   const finalState = await getThread(fixture.projectId, threadId);
   assert.equal(finalState.messages.find(m => m.id === weird.assistantMessageId).content, '异常事件后的正常增量');
-  assert(finalState.messages.find(m => m.id === noise.assistantMessageId).thinking.includes('只发整段事件时的思考'));
+  const mixed = finalState.messages.find(m => m.id === noise.assistantMessageId);
+  assert.equal(mixed.content,'整段消息正文没有增量也能显示');
+  assert.equal(mixed.thinking,'');
+  assert.doesNotMatch(JSON.stringify(mixed),/隐藏|只发整段事件时的思考|tool_use|reasoning_content/);
 
   const last = await send(fixture.projectId, { threadId, agentId: 'runtime:pi', content: '最后一轮依然能发' });
   await waitTurn(fixture.projectId, threadId, last.turnId, 'completed');

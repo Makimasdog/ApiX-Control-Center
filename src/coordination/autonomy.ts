@@ -333,7 +333,12 @@ export function createAutonomy(deps:Dependencies) {
       if(pendingTicks.delete(plan.plan_id))await tick(plan.plan_id);
     }
   }
-  return {settings,save,bindPlan,details,resumeFingerprint,resume,assertPlan,context,tick,waiting:(planId:string)=>rows<{id:string}>("SELECT id FROM tasks WHERE plan_id=? AND status='needs_revision'",planId).some(t=>waitingRepair(t.id))};
+  // 只投影仍在自动推进的计划，复用 tick 的冲突与前置依赖判据。
+  function waitingTaskIds() {
+    const candidates = rows<ManagedTask>("SELECT t.* FROM tasks t JOIN autonomy_plans p ON p.plan_id=t.plan_id WHERE p.state='running' AND t.status IN ('blocked','needs_revision')");
+    return new Set(candidates.filter(t => t.status === 'blocked' ? waitingDependency(t) : waitingRepair(t.id)).map(t => t.id));
+  }
+  return {waitingTaskIds,settings,save,bindPlan,details,resumeFingerprint,resume,assertPlan,context,tick,waiting:(planId:string)=>rows<{id:string}>("SELECT id FROM tasks WHERE plan_id=? AND status='needs_revision'",planId).some(t=>waitingRepair(t.id))};
 }
 /** 自主交付引擎实例类型（用于类型引用） */
 export type Autonomy=ReturnType<typeof createAutonomy>;

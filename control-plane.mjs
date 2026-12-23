@@ -895,6 +895,7 @@ const snapshotEpoch=randomUUID();
 export function snapshot(ifNoneMatch) {
   const etag='"'+snapshotEpoch+':'+row('SELECT total_changes() AS n').n+':'+row('PRAGMA data_version').data_version+':'+Math.floor(Date.now()/10000)+'"';
   if(ifNoneMatch===etag)return {etag,notModified:true};
+  const waitingTasks = autonomy.waitingTaskIds();
   // 快照每个域都设上限：此前 artifacts / sharedArtifacts / directorMessages 无 LIMIT，
   // 大字段随历史无限增长，而前端每 1.5 秒拉一次全量。完整内容仍可通过
   // taskDetails / 交付详情按 id 读取，这里只保留最近窗口。
@@ -914,7 +915,7 @@ export function snapshot(ifNoneMatch) {
     directorThreads: rows("SELECT * FROM director_threads ORDER BY updated_at DESC"),
     directorMessages: rows("SELECT * FROM (SELECT * FROM director_messages ORDER BY created_at DESC,id DESC LIMIT 500) ORDER BY created_at,id"),
     directorProposals: rows("SELECT * FROM director_proposals ORDER BY created_at DESC").map((item) => ({ ...item, steps: JSON.parse(item.steps_json) })),
-    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC"),
+    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC").map(task => waitingTasks.has(task.id) ? {...task, automatic_wait: true} : task),
     // 导入会话只带出短标识供列表展示；完整会话 ID 仍由 taskDetails 按 id 读取。
     taskImports: rows("SELECT task_id,substr(native_session_id,1,8) AS session_hint,source_task_id FROM agent_acp_session_imports"),
     approvals: rows("SELECT * FROM approvals ORDER BY created_at DESC"),

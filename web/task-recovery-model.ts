@@ -10,6 +10,7 @@ export interface BoardTaskLike {
   id: string;
   status: string;
   queue_reason?: string | null;
+  automatic_wait?: boolean;
   plan_id?: string | null;
   conversation_id?: string | null;
   resumes_task_id?: string | null;
@@ -22,10 +23,10 @@ export interface BoardRunLike {
 }
 
 export const BOARD_COLUMNS: {id: BoardColumnId; name: string; mark: string; hint: string}[] = [
-  {id: 'todo', name: '待办', mark: '--text-muted', hint: '已计划或排队中，等待调度执行'},
+  {id: 'todo', name: '待办', mark: '--text-muted', hint: '已计划，尚未进入执行队列'},
   {id: 'doing', name: '进行中', mark: '--warning', hint: '正在运行或正在执行停止指令'},
-  {id: 'waiting', name: '等待中', mark: '--accent', hint: '等待启动审批，或运行中等待你回答/确认交互'},
-  {id: 'confirm', name: '待确认', mark: '--danger', hint: '状态未知、失败、阻塞或验收未通过，需要你就地处理'},
+  {id: 'waiting', name: '等待中', mark: '--accent', hint: '排队、等待资源或前置任务，条件满足后自动推进'},
+  {id: 'confirm', name: '待确认', mark: '--danger', hint: '需要你批准、回答、核实状态或处理异常'},
   {id: 'review', name: '待验收', mark: '--success', hint: '执行完成，等待你验收交付结果'},
   {id: 'done', name: '已结束', mark: '--border', hint: '已验收完成的任务'},
 ];
@@ -47,14 +48,16 @@ export function classifyBoardColumn(task: BoardTaskLike, run?: BoardRunLike | nu
   switch (task.status) {
     case 'accepted': return 'done';
     case 'completed': return 'review';
-    case 'awaiting_approval': return 'waiting';
+    case 'queued': return 'waiting';
+    case 'awaiting_approval':
     case 'unknown':
     case 'failed':
+      return 'confirm';
     case 'blocked':
-    case 'needs_revision': return 'confirm';
+    case 'needs_revision': return task.automatic_wait ? 'waiting' : 'confirm';
     case 'running': {
       const phase = run?.runtime_phase ?? '';
-      if ((Number(run?.pending_interactions) || 0) > 0 || phase === 'waiting_input' || phase === 'waiting_approval') return 'waiting';
+      if ((Number(run?.pending_interactions) || 0) > 0 || phase === 'waiting_input' || phase === 'waiting_approval') return 'confirm';
       return 'doing';
     }
     case 'stopping': return 'doing';
@@ -63,10 +66,8 @@ export function classifyBoardColumn(task: BoardTaskLike, run?: BoardRunLike | nu
 }
 
 export function isTaskNeedsMine(task: BoardTaskLike, run?: BoardRunLike | null, superseded?: Set<string>): boolean {
-  if (isHistoryTask(task, superseded)) return false;
-  if (task.status === 'awaiting_approval' || task.status === 'completed') return true;
-  if (['unknown', 'failed', 'blocked', 'needs_revision'].includes(task.status)) return true;
-  return task.status === 'running' && ((Number(run?.pending_interactions) || 0) > 0 || run?.runtime_phase === 'waiting_input' || run?.runtime_phase === 'waiting_approval');
+  const column = classifyBoardColumn(task, run, superseded);
+  return column === 'confirm' || column === 'review';
 }
 
 const RAW_STATUS_CN: Record<string, string> = {
@@ -82,12 +83,13 @@ export function boardReasonText(task: BoardTaskLike, run?: BoardRunLike | null, 
   if (task.status === 'cancelled') return '任务已取消或确认原进程停止后安全结束，已退入历史归档，不再阻塞对话或占用提醒。';
   if (task.status === 'rejected') return '启动审批已被拒绝，任务未执行并已退入历史归档。';
   if (task.status === 'unknown') return '上一次运行中断或服务重启后没有拿到可靠的进程退出确认，系统无法确认原进程是否仍在写文件，因此暂时锁定了该对话的新发送。请先「核实状态」；系统只会在确认进程退出后才自动结束，否则需你人工「确认已停止并解锁」。';
+  if (task.automatic_wait) return '正在等待修复资源或前置任务恢复，系统会自动推进，无需手动重试。';
   if (task.status === 'blocked') return task.queue_reason || '前置任务未完成或执行交接存在冲突，当前步骤暂时无法继续推进。可查看冲突文件、选择换 Agent 重试或放弃该任务。';
   if (task.status === 'failed') return '上一轮执行未成功结束。你可以核对下方真实失败信息后重试、换用其他 Agent 重试，或放弃该任务（不会自动重放旧副作用）。';
   if (task.status === 'needs_revision') return '上次验收未通过，需要按修改意见重新执行。可补充修改要求后直接重试，或放弃该任务。';
   if (task.status === 'awaiting_approval') return '任务已创建，按当前项目权限设置正在等待你批准启动。批准后才会调用外部 Agent 读取或修改项目。';
   if (task.status === 'completed') return '运行已结束并产出交付结果，等待你核对交付与代码变更后通过验收或要求修改。';
-  if (task.status === 'running' && run && ((Number(run.pending_interactions) || 0) > 0 || run.runtime_phase === 'waiting_input')) return 'Agent 正在运行中，但有操作审批或问题正在等待你回答，回答后才会继续。';
+  if (task.status === 'running' && classifyBoardColumn(task, run) === 'confirm') return 'Agent 正在运行中，但有操作审批或问题正在等待你回答，回答后才会继续。';
   if (task.status === 'running') return '任务正在执行，你可以随时请求停止本轮运行。';
   if (task.status === 'stopping') return '已发出停止请求，正在等待原进程退出确认。若长时间无变化可先核实进程状态。';
   if (task.status === 'queued') return task.queue_reason ? '排队中：' + task.queue_reason : '任务已进入执行队列，将按并发与授权规则自动派发。';

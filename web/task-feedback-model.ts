@@ -24,6 +24,7 @@ export interface FeedbackTask {
   conversation_id?: string | null;
   plan_id?: string | null;
   resumes_task_id?: string | null;
+  automatic_wait?: boolean;
   employee_name?: string | null;
   prompt?: string;
   status: string;
@@ -233,6 +234,7 @@ function buildCandidates(snapshot: FeedbackSnapshot, nowIso: string): FeedbackIt
   }
 
   for (const task of snapshot.tasks ?? []) {
+    if (task.automatic_wait) continue;
     const kind = classifyTaskStatus(task.status);
     if (!kind) continue;
     const projectName = projects.get(task.project_id) ?? task.project_name ?? '未知项目';
@@ -278,7 +280,7 @@ function isReminderResolved(item: FeedbackItem, snapshot: FeedbackSnapshot, cand
   const tasks = snapshot.tasks ?? [];
   const task = tasks.find(entry => entry.id === item.taskId);
   if (!task) return false;
-  if (tasks.some(entry => entry.resumes_task_id === item.taskId)) return true;
+  if (task.automatic_wait || tasks.some(entry => entry.resumes_task_id === item.taskId)) return true;
   if (item.kind === 'approval') {
     if (task.status !== 'awaiting_approval') return true;
     if (item.dedupeKey.startsWith('approval:')) return !candidateKeys.has(item.dedupeKey);
