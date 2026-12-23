@@ -112,7 +112,12 @@ try {
   await assertOnlyOfficialLinks(card);
   await page.screenshot({ path: join(output, 'updates-anonymous-404-1920-light.png') });
 
-  // 用户显式勾选 gh 授权后：读取私有仓 Release（稳定 0.5.0 + 预发行 0.6.0-beta.1），Beta 高于 Stable 不降级
+  // 模拟与本机一致的预发行版，以及下一版。版本来自清单，独立于被测页面。
+  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const [, base, sequence] = /^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$/.exec(version);
+  const currentTag = `v${version}`;
+  const nextTag = sequence ? `v${base}-beta.${Number(sequence) + 1}` : `v${base.replace(/\d+$/, n => String(Number(n) + 1))}-beta.1`;
+  // 用户显式勾选 gh 授权后，Beta 高于 Stable 时不降级。
   await setGhSpec({
     status: 200,
     body: [
@@ -125,10 +130,10 @@ try {
         assets: [{ name: 'ApiX-Setup-0.5.0-x64.exe', size: 120000000, browser_download_url: `${trustedPrefix}/download/v0.5.0/ApiX-Setup-0.5.0-x64.exe` }],
       },
       {
-        tag_name: 'v0.6.0-beta.1',
+        tag_name: currentTag,
         prerelease: true,
         draft: false,
-        html_url: `${trustedPrefix}/tag/v0.6.0-beta.1`,
+        html_url: `${trustedPrefix}/tag/${currentTag}`,
         published_at: '2026-12-21T00:00:00Z',
         assets: [],
       },
@@ -138,7 +143,7 @@ try {
   await card.locator('[data-updates-check]').click();
   await page.waitForFunction(() => document.querySelector('[data-updates-status]')?.textContent?.includes('无需降级'));
   statusText = await card.locator('[data-updates-status]').innerText();
-  assert.match(statusText, /当前版本 v0\.6\.0-beta\.1 已高于最新正式版 v0\.5\.0/);
+  assert.ok(statusText.includes(`当前版本 ${currentTag} 已高于最新正式版 v0.5.0`), statusText);
   assert.equal(await card.locator('[data-updates-status] a[href*=".exe"]').count(), 0, 'Beta 高于 Stable 时不得提供降级安装包下载链接');
   assert.equal(ghCalls(), 1, '勾选 gh 并点击后应恰好调用一次 gh');
   await assertHealthyStatusBox(card, 'Beta高于Stable');
@@ -167,19 +172,19 @@ try {
   mockSpec = {
     status: 200,
     body: [{
-      tag_name: 'v0.6.0-beta.2',
+      tag_name: nextTag,
       prerelease: true,
       draft: false,
-      html_url: `${trustedPrefix}/tag/v0.6.0-beta.2`,
+      html_url: `${trustedPrefix}/tag/${nextTag}`,
       assets: [],
     }],
   };
   await card.locator('[data-updates-channel]').selectOption('stable');
   await card.locator('[data-updates-check]').click();
   await page.waitForFunction(() => document.querySelector('[data-updates-status]')?.textContent?.includes('官方仓库暂无正式版'));
-  assert.match(await card.locator('[data-updates-status]').innerText(), /v0\.6\.0-beta\.2/);
+  assert.ok((await card.locator('[data-updates-status]').innerText()).includes(nextTag));
   await card.locator('[data-updates-switch-channel="beta"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-updates-status]')?.textContent?.includes('Beta 测试版更新可用：v0.6.0-beta.2'));
+  await page.waitForFunction(tag => document.querySelector('[data-updates-status]')?.textContent?.includes(`Beta 测试版更新可用：${tag}`), nextTag);
   assert.equal(await card.locator('[data-updates-channel]').inputValue(), 'beta');
 
   // Stable 更新可用 + 可信安装包链接（原有场景回归）
