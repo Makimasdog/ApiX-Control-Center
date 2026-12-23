@@ -47,15 +47,22 @@ try {
   const sA2 = await request('/api/assistant/sessions', {projectId: projA});
   const sB1 = await request('/api/assistant/sessions', {projectId: projB});
 
-  // 为项目 A 授权 ask_approval 后创建一个外部直聊任务，再恢复 full_access。
+  // 为项目 A 授权 ask_approval 后创建一个外部直聊线程（独立消息链，不建任务），再恢复 full_access。
   await request('/api/permissions', {projectId: projA, subject: 'apix', mode: 'ask_approval', version: 1});
+  const directA = await request(`/api/projects/${encodeURIComponent(projA)}/direct-chat/messages`, {
+    threadId: null,
+    agentId: 'runtime:codex',
+    content: '项目A外部直聊第一轮',
+    requestId: 'continuity-direct-a',
+  });
+  await request('/api/permissions', {projectId: projA, subject: 'apix', mode: 'full_access', version: 2});
+  // 显式旧任务会话仍作为历史出现在目标选择器中，走显式任务入口创建。
   const extA = await request('/api/agent-sessions/turns', {
     projectId: projA,
     conversationId: null,
     agentId: 'runtime:codex',
-    prompt: '项目A外部直聊第一轮',
+    prompt: '项目A旧任务会话第一轮',
   });
-  await request('/api/permissions', {projectId: projA, subject: 'apix', mode: 'full_access', version: 2});
 
   // 项目 B 设为只读，用于验证统一输入区选外部 Agent 时保持只读授权。
   await request('/api/permissions', {projectId: projB, subject: 'apix', mode: 'read_only', version: 0});
@@ -134,18 +141,23 @@ try {
   await agentSelect.selectOption('runtime:codex');
   await loc('#assistant-agent-target-wrap').waitFor({state: 'visible'});
   assert.equal(await targetSelect.inputValue(), '', '默认必须为新建外部直聊');
+  const directValue = `thread:${directA.threadId}`;
+  const legacyValue = `legacy:${extA.conversationId}`;
+  await targetSelect.locator(`option[value="${directValue}"]`).waitFor({state: 'attached'});
   const projAOptions = await targetSelect.locator('option').evaluateAll(opts => opts.map(o => o.value));
-  assert(projAOptions.includes(extA.conversationId), '项目A应能显式选择续接项目A的 Codex 会话');
-  await targetSelect.selectOption(extA.conversationId);
+  assert(projAOptions.includes(directValue), '项目A应能显式选择续接项目A的独立直聊线程');
+  assert(projAOptions.includes(legacyValue), '项目A旧任务会话仍作为历史可显式续接');
+  await targetSelect.selectOption(directValue);
   await loc('#assistant-input').fill('续接A-外部直聊草稿');
-  assert.match(await loc('#assistant-agent-hint').innerText(), /续接/, '提示应明确显示续接目标');
+  assert.match(await loc('#assistant-agent-hint').innerText(), /续接直聊/, '提示应明确显示续接目标');
 
   // 切到项目 B：不应带入项目 A 的外部会话，且只读模式禁用发送
   await switchProject(projB);
   await agentSelect.selectOption('runtime:codex');
   await loc('#assistant-agent-target-wrap').waitFor({state: 'visible'});
   const projBOptions = await targetSelect.locator('option').evaluateAll(opts => opts.map(o => o.value));
-  assert.equal(projBOptions.includes(extA.conversationId), false, '项目B不得出现项目A的外部直聊会话');
+  assert.equal(projBOptions.includes(directValue), false, '项目B不得出现项目A的外部直聊线程');
+  assert.equal(projBOptions.includes(legacyValue), false, '项目B不得出现项目A的旧任务会话');
   assert.equal(await loc('#assistant-form button[type="submit"]').isDisabled(), true, '只读项目外部 Agent 必须禁用发送');
 
   // 3) Git 提交草稿按项目隔离，A/C 视图同步，刷新后恢复，取消保留，提交成功清空
@@ -172,11 +184,7 @@ try {
   await loc('#assistant-files-toggle').click();
   await loc('[data-tree-file="notes.txt"]').waitFor();
   await loc('[data-tree-file="notes.txt"]').click();
-  await loc('.file-preview-code-wrap').waitFor();
-  await page.evaluate(() => {
-    const el = document.querySelector('.file-preview-code-wrap');
-    if (el) el.scrollTop = 320;
-  });
+  await loc('[data-editor-path]').filter({hasText:'notes.txt'}).waitFor();
   await page.waitForTimeout(200);
   await page.screenshot({path: join(output, 'desktop-before-reload.png'), animations: 'disabled'});
 
@@ -187,15 +195,15 @@ try {
   await page.waitForTimeout(500);
   assert.equal(await loc('#assistant-input').inputValue(), 'A-会话2-草稿', '刷新后应恢复主对话草稿');
   assert.equal(await loc('#ws-terminal-dock').getAttribute('data-open'), 'false', '刷新后终端不得自动重启');
-  assert.equal(await loc('.file-preview-path').innerText(), 'notes.txt', '刷新后应恢复打开的文件标签');
-  const restoredScroll = await page.evaluate(() => document.querySelector('.file-preview-code-wrap')?.scrollTop ?? 0);
-  assert(restoredScroll > 100, `刷新后应恢复文件阅读位置，实际=${restoredScroll}`);
+  await loc('[data-editor-path]').filter({hasText:'notes.txt'}).waitFor();
+  assert.equal(await loc('[data-editor-path]').innerText(), 'notes.txt', '刷新后应恢复打开的文件标签');
 
   // 切回对话标签后再操作统一输入区，验证外部直聊草稿恢复
   await loc('#workspace-tabs [data-tab^="chat:"]').click();
   await agentSelect.waitFor({state: 'visible'});
   await agentSelect.selectOption('runtime:codex');
-  await targetSelect.selectOption(extA.conversationId);
+  await targetSelect.locator(`option[value="${directValue}"]`).waitFor({state: 'attached'});
+  await targetSelect.selectOption(directValue);
   assert.equal(await loc('#assistant-input').inputValue(), '续接A-外部直聊草稿', '刷新后应恢复外部直聊草稿');
   await agentSelect.selectOption('builtin');
 

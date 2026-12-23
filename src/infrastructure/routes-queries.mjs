@@ -7,7 +7,7 @@ import { get, requiredProject } from './route-definition.mjs';
 export const settingsQueryRoutes = [
   // 应用版本信息与用户主动检查更新（不自动请求、不静默下载执行）
   get(/^\/api\/app-version$/,()=>readAppVersionInfo()),
-  get(/^\/api\/app-updates$/,({query})=>checkForAppUpdates({channel:query.get('channel')==='beta'?'beta':'stable'})),
+  get(/^\/api\/app-updates$/,({query})=>checkForAppUpdates({channel:query.get('channel')==='beta'?'beta':'stable',authMode:query.get('auth')==='gh'?'gh':'anonymous'})),
   // 管理者设置与 Agent 供应商
   get(/^\/api\/manager\/settings$/,()=>managerSettings()),
   get(/^\/api\/agent-providers$/,()=>listAgentProviders()),

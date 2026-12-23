@@ -470,3 +470,6 @@
     white-space: nowrap;
   }
 }
+
+.task-feedback-resolved-tag { font-size: var(--fs-micro); color: var(--text-secondary); padding: 0 6px; }
+@media (max-width: 640px) { .task-feedback-filters { flex-wrap: wrap; } .task-feedback-filters button { min-height: 38px; } }

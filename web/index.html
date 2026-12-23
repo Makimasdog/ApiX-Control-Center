@@ -42,6 +42,7 @@
     <link rel="stylesheet" href="./session-handoff.css" />
     <link rel="stylesheet" href="./arena.css" />
     <link rel="stylesheet" href="./ssh-workspace.css" />
+    <link rel="stylesheet" href="./direct-chat.css" />
     <script type="module" src="./dist/web/arena.js"></script>
     <script type="module" src="./agent-os.js"></script>
   </head>
@@ -221,11 +222,11 @@
         <main id="page-flow-builder" class="page settings-page"></main>
         <main id="page-workspace" class="page workspace-page">
           <section class="conversation-area">
-            <div class="conversation-header"><div><h1>外部直聊</h1><p>在当前项目中并行运行多个 外部 Agent，并回到各自的会话继续工作。</p></div><div class="card-actions"><button class="outline-button" data-page-target="missions">运行记录</button><button class="primary-button" id="new-conversation"><svg class="icon"><use href="#icon-plus"/></svg>新建会话</button></div></div>
+            <div class="conversation-header"><div><h1>外部直聊</h1><p>与外部 Agent 直接聊天，保留独立会话消息，不生成看板任务。</p></div><div class="card-actions"><button class="outline-button" type="button" id="new-dev-task">发起开发任务</button><button class="outline-button" data-page-target="missions">运行记录</button><button class="primary-button" type="button" id="new-conversation"><svg class="icon"><use href="#icon-plus"/></svg>新建会话</button></div></div>
             <div class="conversation-context"><label for="workspace-project" class="context-label">当前项目</label><select id="workspace-project" class="context-project"></select><span class="context-separator"></span><span class="context-label"><span id="message-count">0</span> 轮</span><button class="text-action" id="open-split">双栏会话</button><button class="text-action" id="open-templates">直聊模板</button></div>
             <div class="conversation-switcher"><div class="conversation-switcher-heading"><strong id="conversation-name">新对话</strong><span>项目内对话</span></div><div id="conversation-list" class="conversation-list" aria-label="当前项目的对话"></div></div>
             <div id="chat-scroll" class="chat-scroll"><div id="chat-list" class="chat-list" aria-live="polite"></div></div>
-            <div class="composer-wrap"><p class="demo-notice">手动会话共享项目目录，需要隔离改动时请在协作计划中使用独立 worktree。</p><form id="chat-form" class="composer"><textarea id="chat-input" rows="2" maxlength="20000" placeholder="输入要交给 外部 Agent 的任务…" aria-label="任务内容" required></textarea><div class="composer-bottom"><div class="composer-hints"><select id="session-agent" aria-label="会话外部 Agent"></select><span id="session-agent-status" role="status"></span></div><button class="send-button" type="submit" aria-label="提交本轮"><svg class="icon"><use href="#icon-send"/></svg></button></div></form></div>
+            <div class="composer-wrap"><p class="demo-notice">普通聊天与任务分开；需要看板追踪时可点上方「发起开发任务」。</p><form id="chat-form" class="composer"><textarea id="chat-input" rows="2" maxlength="20000" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" aria-label="消息内容" required></textarea><div class="composer-bottom"><div class="composer-hints"><select id="session-agent" aria-label="会话外部 Agent"></select><span id="session-agent-status" role="status"></span></div><button class="send-button" type="submit" aria-label="提交本轮"><svg class="icon"><use href="#icon-send"/></svg></button></div></form></div>
           </section>
 
           <aside class="activity-panel"><div class="activity-heading"><div><div class="eyebrow tiny-eyebrow">LIVE ACTIVITY</div><h2>运行动态</h2></div><span class="activity-count" id="activity-count">00</span></div><div class="activity-intro">来自 外部接口或本地进程的事件。</div><div id="activity-list" class="activity-list"></div><div class="activity-footer"><div class="activity-footer-icon"><svg class="icon"><use href="#icon-spark"/></svg></div><div><strong>状态来源</strong><span>运行状态由本地服务确认</span></div></div></aside>

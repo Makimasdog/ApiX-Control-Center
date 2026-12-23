@@ -155,3 +155,122 @@ export function createLiveAnswer(){
   const onDelta:AnswerDelta=(delta,env)=>current.onDelta(delta,env);
   return {onDelta,read:()=>current.read(),reset:()=>{current=stream();}};
 }
+
+// 工具步骤的公开说明没有 outcome 字段，且 tool/args 常排在 message 前；
+// 这里只做词法级顶层 message 提取，不执行动作、不输出参数或嵌套字段。
+function publicNote(limit:number){
+  const stack:{type:'object'|'array';expectKey:boolean}[]=[];
+  let inString=false,escape='',keyText='',lastKey='',capturePending=false,capturing=false;
+  let message='',visible=0,preview:string|undefined,tail='',high='',domain=false,nonblank=false,dirty=false,failed=false,ended=false,keyEnv='',wire=0;
+  const credentials:Array<ReturnType<typeof credential>>=[];
+  function fail(){failed=true;preview=undefined;message=tail='';credentials.length=0;}
+  function append(c:string){
+    if(message.length===limit)return;
+    if(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(c))return fail();
+    if(high){
+      if(!/[\uDC00-\uDFFF]/.test(c))return fail();
+      high='';
+    }else if(/[\uD800-\uDBFF]/.test(c))high=c;
+    else if(/[\uDC00-\uDFFF]/.test(c))return fail();
+    let held=high.length;
+    for(const advance of credentials){
+      const n=advance(c);
+      if(n<0)return fail();
+      held=Math.max(held,n);
+    }
+    if(domain&&/[\w.-]\.[a-z]$/i.test(tail)&&/[a-z]/i.test(c))return fail();
+    if(!/[\w.-]/.test(c))domain=c==='@'&&/[\w.+-]$/.test(tail);
+    if(!/\s/.test(c))tail+=c;
+    else if(!/[ \n]$/.test(tail))tail+=c==='\n'?'\n':' ';
+    if(tail.length>=128){if(unsafe(tail))return fail();tail=tail.slice(-64);}
+    message+=c;
+    if(!nonblank&&/\S/.test(c))nonblank=true;
+    visible=message.length-held;
+    dirty=true;
+  }
+  function decoded(c:string){
+    if(capturing)append(c);
+    else if(keyText.length<=32)keyText+=c;
+  }
+  function stringChar(c:string){
+    if(escape==='\\'){
+      if(c==='u'){escape='u';return;}
+      escape='';const value=escapes[c];return value===undefined?fail():decoded(value);
+    }
+    if(escape){
+      if(!/[\da-f]/i.test(c))return fail();
+      escape+=c;
+      if(escape.length===5){const value=String.fromCharCode(parseInt(escape.slice(1),16));escape='';decoded(value);}
+      return;
+    }
+    if(c==='\\'){escape=c;return;}
+    if(c<' ')return fail();
+    if(c!=='"')return decoded(c);
+    inString=false;
+    if(capturing){capturing=false;return;}
+    const top=stack[stack.length-1];
+    if(stack.length===1&&top?.type==='object'&&top.expectKey){lastKey=keyText;keyText='';top.expectKey=false;}
+    else keyText='';
+  }
+  function consume(c:string){
+    if(failed||ended)return;
+    if(inString)return stringChar(c);
+    if(/[ \r\n\t]/.test(c))return;
+    if(c==='"'){
+      inString=true;escape='';keyText='';
+      const top=stack[stack.length-1];
+      if(capturePending&&stack.length===1&&top?.type==='object'){capturing=true;capturePending=false;}
+      return;
+    }
+    if(c==='{'){stack.push({type:'object',expectKey:true});capturePending=false;return;}
+    if(c==='['){stack.push({type:'array',expectKey:false});capturePending=false;return;}
+    if(c==='}'||c===']'){
+      if(!stack.length)return fail();
+      stack.pop();capturePending=false;keyText='';
+      if(!stack.length)ended=true;
+      return;
+    }
+    if(c===':'){
+      if(stack.length===1&&stack[0]!.type==='object'&&lastKey==='message'&&!stack[0]!.expectKey)capturePending=true;
+      return;
+    }
+    if(c===','){
+      if(stack.length===1&&stack[0]!.type==='object'){stack[0]!.expectKey=true;lastKey='';}
+      capturePending=false;
+      return;
+    }
+    capturePending=false;
+  }
+  const onDelta:AnswerDelta=(delta,env)=>{
+    if(failed||ended)return;
+    if((wire+=delta.length)>100000)return fail();
+    if(!keyEnv&&env){
+      keyEnv=env;
+      const secret=process.env[env];
+      if(secret){
+        const advance=credential(secret);credentials.push(advance);
+        for(let i=0;i<message.length;i++){const n=advance(message[i]!);if(n<0)return fail();}
+      }
+    }else if(env&&env!==keyEnv)return fail();
+    for(let i=0;i<delta.length;i++){consume(delta[i]!);if(failed||ended)return;}
+  };
+  return {
+    onDelta,
+    read(){
+      if(failed||!nonblank)return;
+      if(!dirty)return preview;
+      if(unsafe(tail)){fail();return;}
+      let end=Math.min(visible,message.length,limit);
+      while(end&&/[\uD800-\uDBFF]/.test(message[end-1]!))end--;
+      preview=end?message.slice(0,end):undefined;
+      dirty=false;
+      return preview;
+    },
+  };
+}
+
+export function createPublicNote(limit=2000){
+  let current=publicNote(limit);
+  const onDelta:AnswerDelta=(delta,env)=>current.onDelta(delta,env);
+  return {onDelta,read:()=>current.read(),reset:()=>{current=publicNote(limit);}};
+}

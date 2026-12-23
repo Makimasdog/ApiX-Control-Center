@@ -23,6 +23,7 @@ export interface FeedbackTask {
   project_name?: string;
   conversation_id?: string | null;
   plan_id?: string | null;
+  resumes_task_id?: string | null;
   employee_name?: string | null;
   prompt?: string;
   status: string;
@@ -67,6 +68,7 @@ export interface FeedbackItem {
   summary: string;
   createdAt: string;
   read: boolean;
+  resolved?: boolean;
 }
 
 export interface FeedbackPersistedState {
@@ -94,7 +96,7 @@ export const FEEDBACK_KIND_LABELS: Record<FeedbackKind, string> = {
   attention: '需关注',
 };
 
-const FAILED_STATUSES = new Set(['failed', 'rejected']);
+const FAILED_STATUSES = new Set(['failed']);
 const ATTENTION_STATUSES = new Set(['blocked', 'unknown', 'needs_revision']);
 const COMPLETED_STATUSES = new Set(['completed', 'accepted']);
 
@@ -145,6 +147,7 @@ export function parseFeedbackState(raw: string | null | undefined): FeedbackPers
           summary: truncateSummary(item.summary, 90),
           createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
           read: Boolean(item.read),
+          resolved: Boolean(item.resolved),
         }))
       : [];
     return {version: 1, systemEnabled: Boolean(parsed.systemEnabled), seenKeys, items};
@@ -269,6 +272,33 @@ function buildCandidates(snapshot: FeedbackSnapshot, nowIso: string): FeedbackIt
  *   当前仍待审批/待交互的事项会进入收件箱（read: false）但不弹实时提醒。
  * - initialized === true：仅把未见过的 dedupeKey 作为 added 返回并置顶入收件箱。
  */
+/** 判断已有提醒在最新快照下是否已被处理或失效；快照里查不到任务时不武断清理。 */
+function isReminderResolved(item: FeedbackItem, snapshot: FeedbackSnapshot, candidateKeys: Set<string>): boolean {
+  if (!item.taskId) return false;
+  const tasks = snapshot.tasks ?? [];
+  const task = tasks.find(entry => entry.id === item.taskId);
+  if (!task) return false;
+  if (tasks.some(entry => entry.resumes_task_id === item.taskId)) return true;
+  if (item.kind === 'approval') {
+    if (task.status !== 'awaiting_approval') return true;
+    if (item.dedupeKey.startsWith('approval:')) return !candidateKeys.has(item.dedupeKey);
+    return false;
+  }
+  if (item.kind === 'interaction') {
+    const runs = snapshot.runs ?? [];
+    const own = item.runId ? runs.find(run => run.id === item.runId) : undefined;
+    if (own) return Number(own.pending_interactions ?? 0) === 0;
+    return !runs.some(run => run.task_id === item.taskId && Number(run.pending_interactions ?? 0) > 0);
+  }
+  if (item.dedupeKey.startsWith('task:')) return !candidateKeys.has(item.dedupeKey);
+  return false;
+}
+
+export function itemNeedsMe(item: FeedbackItem): boolean {
+  if (item.resolved) return false;
+  return item.kind === 'approval' || item.kind === 'interaction' || item.kind === 'attention' || item.kind === 'failed';
+}
+
 export function applyFeedbackSnapshot(
   state: FeedbackPersistedState,
   snapshot: FeedbackSnapshot,
@@ -276,12 +306,23 @@ export function applyFeedbackSnapshot(
   nowIso = new Date().toISOString(),
 ): FeedbackUpdateResult {
   const candidates = buildCandidates(snapshot, nowIso);
+  const candidateKeys = new Set(candidates.map(candidate => candidate.dedupeKey));
   const seen = new Set(state.seenKeys);
   const existingKeys = new Set(state.items.map(item => item.dedupeKey));
 
+  let settledAny = false;
+  const settledItems = state.items.map(item => {
+    if (item.resolved) return item;
+    if (isReminderResolved(item, snapshot, candidateKeys)) {
+      settledAny = true;
+      return {...item, resolved: true, read: true};
+    }
+    return item;
+  });
+
   if (!initialized) {
     const nextSeen = [...state.seenKeys];
-    const seededItems = [...state.items];
+    const seededItems = [...settledItems];
     for (const candidate of candidates) {
       if (!seen.has(candidate.dedupeKey)) {
         seen.add(candidate.dedupeKey);
@@ -311,10 +352,10 @@ export function applyFeedbackSnapshot(
     nextSeen.push(candidate.dedupeKey);
     added.push(candidate);
   }
-  if (!added.length) {
+  if (!added.length && !settledAny) {
     return {next: state, added: [], seeded: false};
   }
-  const mergedItems = [...added, ...state.items.filter(item => !added.some(a => a.dedupeKey === item.dedupeKey))]
+  const mergedItems = [...added, ...settledItems.filter(item => !added.some(a => a.dedupeKey === item.dedupeKey))]
     .slice(0, MAX_FEEDBACK_ITEMS);
   return {
     next: {

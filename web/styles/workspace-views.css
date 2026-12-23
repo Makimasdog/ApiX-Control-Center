@@ -964,3 +964,50 @@
 .wv-c-main { overflow: auto; }
 .wv-c-diff { min-height: 160px; }
 @media(max-width:720px){ .wv-layer .wv-btn-sm, .wv-q-act, .wv-seg button { min-height: 34px; } .wv-col-cards:has(.wv-col-empty){ min-height: 0; } .wv-dock-head .wv-ellipsis { flex:1; } }
+
+/* ===== 异常恢复与六列看板增强（仅用语义主题变量） ===== */
+.wv-board-grid-six { grid-auto-columns: minmax(208px, 1fr); }
+.wv-needs-pill {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  min-height: 28px; padding: 2px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-secondary);
+  font-size: var(--fs-caption); cursor: pointer;
+}
+.wv-needs-pill.has-items { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-subtle); color: var(--danger); }
+.wv-needs-pill strong { font-variant-numeric: tabular-nums; }
+.wv-reason-box {
+  display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--r-control);
+  border: 1px solid var(--border); background: var(--surface-hover);
+}
+.wv-reason-box strong { font-size: var(--fs-caption); color: var(--text-secondary); }
+.wv-reason-box p { margin: 0; font-size: var(--fs-body); line-height: 1.55; overflow-wrap: anywhere; }
+.wv-ok-note { color: var(--success); }
+.wv-inline-note {
+  padding: 8px 10px; border-radius: var(--r-control); font-size: var(--fs-caption);
+  border: 1px solid var(--border); background: var(--surface-hover); color: var(--text-primary); overflow-wrap: anywhere;
+}
+.wv-tech-details { border: 1px solid var(--border); border-radius: var(--r-control); padding: 8px 10px; }
+.wv-tech-details summary { cursor: pointer; color: var(--text-secondary); font-size: var(--fs-caption); }
+.wv-meta-compact { margin-top: 8px; overflow-wrap: anywhere; }
+.wv-meta-compact dd { overflow-wrap: anywhere; word-break: break-all; }
+.wv-q-label { display: grid; gap: 4px; font-size: var(--fs-caption); color: var(--text-secondary); min-width: 0; }
+.wv-q-label select, .wv-retry-input {
+  width: 100%; min-width: 0; min-height: 30px; padding: 4px 8px; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: var(--r-control);
+  background: var(--surface); color: var(--text-primary); font-size: var(--fs-caption);
+}
+.wv-retry-box { display: grid; gap: 8px; margin: 6px 0; min-width: 0; }
+.wv-interaction-wrap { display: grid; gap: 8px; }
+.wv-interaction-card { border-style: dashed; margin-top: 6px; }
+.wv-conflict-list { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; gap: 4px; }
+.wv-conflict-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-caption); }
+.wv-conflict-list code { overflow-wrap: anywhere; word-break: break-all; }
+.wv-archive-panel { display: grid; gap: 14px; padding: 4px 2px 12px; }
+.wv-archive-group { display: grid; gap: 8px; }
+.wv-archive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+@media (max-width: 720px) {
+  .wv-needs-pill { min-height: 34px; }
+  .wv-q-label select, .wv-retry-input { min-height: 40px; font-size: 16px; }
+  .wv-archive-grid { grid-template-columns: minmax(0, 1fr); }
+  .wv-dock { max-height: none; }
+}

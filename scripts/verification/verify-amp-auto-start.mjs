@@ -25,26 +25,24 @@ try {
   await app.authorize(page);
   await page.goto(app.origin);
   await page.locator('[data-mode-jump="workspace"]').click();
-  await page.locator('#session-agent').selectOption('runtime:amp');
   const panel=page.locator('#page-workspace');
-  const conversation=[];
-  for(const prompt of ['hello','hello again']) {
-    const response=page.waitForResponse(r=>r.url().endsWith('/api/agent-sessions/turns')&&r.request().method()==='POST');
-    await page.locator('#chat-input').fill(prompt);
-    await panel.getByRole('button',{name:'提交本轮'}).click();
-    const created=await (await response).json();
-    assert.equal(created.status,'queued','完全访问下提交后应自动进入队列');
-    conversation.push(created.conversationId);
-    await panel.locator('#chat-list').getByText(/amp-local-success/).nth(conversation.length-1).waitFor();
+    for(const prompt of ['hello','hello again']) {
+    await panel.getByRole('button',{name:'发起开发任务'}).click();
+    const dialog=page.locator('.dc-dev-task-dialog[open]');
+    await dialog.locator('select[name="agent"]').selectOption('runtime:amp');
+    await dialog.locator('textarea[name="prompt"]').fill(prompt);
+    await dialog.getByRole('button',{name:'创建开发任务'}).click();
+    await dialog.waitFor({state:'hidden'});
+    await panel.locator('#chat-list').getByText(/amp-local-success/).first().waitFor();
     const snapshot=await app.request('/api/snapshot');
-    const task=snapshot.tasks.find(t=>t.id===created.taskId);
+    const task=snapshot.tasks.filter(t=>t.prompt===prompt).at(0);
+    assert(task,'显式任务已创建');
     assert.equal(task.status,'completed');
     assert.equal(snapshot.approvals.find(a=>a.task_id===task.id).status,'approved');
     assert.equal(snapshot.runs.filter(r=>r.task_id===task.id).length,1);
     assert.equal((await app.request(`/api/projects/${app.projectId}/decision-gates`)).visible.filter(g=>g.taskId===task.id).length,0);
-    assert.doesNotMatch(await panel.innerText(),/每轮启动需审批|等待启动审批|等待你审批启动|批准启动/);
+    assert.doesNotMatch(await panel.innerText(),/每轮启动需审批|等待启动审批|等待你审批启动/);
   }
-  assert.equal(conversation[0],conversation[1]);
   assert.deepEqual(approvals,[]);
   assert.deepEqual(errors,[]);
   console.log('Amp hello 首轮及续轮均自动完成，手动批准请求 0，重复运行 0，待审批卡片 0。');

@@ -31,7 +31,7 @@ const assets = new Map([
   ['index.html', 'web/index.html'],
   ['agent-os.js', 'web/agent-os.js'],
   ['owner-login.js','web/owner-login.js'],
-  ...['tokens', 'styles', 'phase4', 'director', 'coordinator', 'overview', 'desktop', 'assistant', 'design-system', 'components', 'agent-workbench', 'workflow-graph', 'flow-builder', 'knowledge', 'workspace-appearance', 'workspace-views', 'workspace-shell', 'navigation-focus', 'task-feedback', 'project-editor', 'checkpoints', 'session-handoff', 'arena', 'context-control', 'ssh-workspace']
+  ...['tokens', 'styles', 'phase4', 'director', 'coordinator', 'overview', 'desktop', 'assistant', 'design-system', 'components', 'agent-workbench', 'workflow-graph', 'flow-builder', 'knowledge', 'workspace-appearance', 'workspace-views', 'workspace-shell', 'navigation-focus', 'task-feedback', 'project-editor', 'checkpoints', 'session-handoff', 'arena', 'context-control', 'ssh-workspace', 'direct-chat']
     .map(name => [`${name}.css`, `web/styles/${name}.css`]),
 ]);
 

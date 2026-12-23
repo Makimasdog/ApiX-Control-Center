@@ -13,6 +13,7 @@ import { mailboxRoutes } from './routes-mailbox.mjs';
 import { executionRoutes } from './routes-execution.mjs';
 import { flowBuilderRoutes } from './routes-flow-builder.mjs';
 import { handoffRoutes } from './routes-handoff.mjs';
+import { directChatRoutes } from './routes-direct-chat.mjs';
 import { legacyRoutes } from './routes-legacy.mjs';
 
 export { requiredProject, messageLimit, configLimit, defaultLimit } from './route-definition.mjs';
@@ -36,5 +37,6 @@ export const apiRoutes = [
   ...executionRoutes,
   ...flowBuilderRoutes,
   ...handoffRoutes,
+  ...directChatRoutes,
   ...legacyRoutes,
 ];

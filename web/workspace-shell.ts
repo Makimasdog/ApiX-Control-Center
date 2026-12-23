@@ -83,23 +83,26 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
     }else element('ws-terminal-dock-toggle').click();
   };
   // Git 面板已经按项目请求状态，侧栏直接复用其分支和变更计数。
-  const pill=document.querySelector<HTMLElement>('[data-git-branch-pill]')!;
+  const pill=document.querySelector<HTMLElement>('[data-git-branch-pill]');
   function syncBranch(){
+    if(!pill)return;
     const branch=element('ws-side-branch-name');
     branch.title=branch.textContent=pill.hidden?'—':pill.textContent||'—';
     element('ws-side-head-code').textContent=pill.dataset.head??'';
   }
-  new MutationObserver(syncBranch).observe(pill,{childList:true,attributes:true});
+  if(pill)new MutationObserver(syncBranch).observe(pill,{childList:true,attributes:true});
   syncBranch();
-  function mirrorCount(source:HTMLElement,targets:string[]){
+  function mirrorCount(source:HTMLElement|null,targets:string[]){
+    if(!source)return;
+    const origin=source;
     function sync(){
       for(const id of targets){
         const badge=element(id);
-        badge.hidden=source.hidden;
-        badge.textContent=source.textContent;
+        badge.hidden=origin.hidden;
+        badge.textContent=origin.textContent;
       }
     }
-    new MutationObserver(sync).observe(source,{childList:true,attributeFilter:['hidden']});
+    new MutationObserver(sync).observe(origin,{childList:true,attributeFilter:['hidden']});
     sync();
   }
   mirrorCount(element('assistant-git-badge'),['ws-rail-git-badge','ws-rail-review-badge','ws-right-git-count']);

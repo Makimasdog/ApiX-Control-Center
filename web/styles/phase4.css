@@ -194,3 +194,22 @@
     width: 40px;
   }
 }
+
+/* 直聊内嵌异常恢复卡（仅语义变量） */
+.chat-recovery-banner {
+  margin: 8px 12px; padding: 12px 14px; border-radius: var(--r-card, 12px);
+  border: 1px solid var(--border); background: var(--surface-raised, var(--surface)); color: var(--text-primary);
+  display: grid; gap: 6px;
+}
+.chat-recovery-banner[hidden] { display: none; }
+.chat-recovery-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.chat-recovery-tag { font-size: var(--fs-caption, 12px); color: var(--danger); }
+.chat-recovery-note { margin: 0; font-size: var(--fs-body, 13px); line-height: 1.5; overflow-wrap: anywhere; }
+.chat-recovery-sub { margin: 0; font-size: var(--fs-caption, 12px); color: var(--text-secondary); }
+.chat-recovery-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-details-recovery-bar {
+  margin: 0 0 10px; padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: var(--r-card, 12px); background: var(--surface-raised, var(--surface)); font-size: var(--fs-caption, 12px);
+}
+.task-details-recovery-bar[hidden] { display: none; }
+@media (max-width: 640px) { .chat-recovery-banner { margin: 8px; } .chat-recovery-actions button { min-height: 40px; } }

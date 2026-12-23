@@ -1,4 +1,4 @@
-import { decisionGateList, decisionGateDetails, answerDecisionGate, resolveDecisionGate, decisionGatePolicy, saveDecisionGatePolicy, openDecisionGate } from '../../control-plane.mjs';
+import { decisionGateList, decisionGateDetails, answerDecisionGate, resolveDecisionGate, decisionGatePolicy, saveDecisionGatePolicy, openDecisionGate, markDecisionGatesRead } from '../../control-plane.mjs';
 import { get, post, configLimit } from './route-definition.mjs';
 
 export const decisionRoutes = [
@@ -10,4 +10,6 @@ export const decisionRoutes = [
   post(/^\/api\/projects\/([^/]+)\/decision-gate-policy$/,({m,body})=>saveDecisionGatePolicy(m[1],body),configLimit),
   post(/^\/api\/decision-gates\/([^/]+)\/answer$/,({m,body})=>answerDecisionGate(m[1],body),configLimit),
   post(/^\/api\/decision-gates\/([^/]+)\/resolve$/,({m,body})=>resolveDecisionGate(m[1],body),configLimit),
+  // 批量标已读：停止重复提醒并记录 readAt，不关闭门也不替人作答
+  post(/^\/api\/projects\/([^/]+)\/decision-gates\/read$/,({m,body})=>markDecisionGatesRead(m[1],body),configLimit,{strictOwner:true}),
 ];

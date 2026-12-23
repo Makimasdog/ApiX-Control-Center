@@ -78,7 +78,7 @@ function finalText(data:Json,api:string):string {
 /**
  * InferenceOptions - 推理请求的可选项配置
  */
-interface InferenceOptions {signal?:AbortSignal;timeoutMs?:number;maxAttempts?:number;onRetry?:(info:{attempt:number;delayMs:number;fault:ReturnType<typeof classifyFault>})=>void;onAttemptStart?:(attempt:number)=>void;onAttempt?:(value:ModelAttempt)=>void;onUsage?:(usage:ModelUsage,complete:boolean)=>void;onRequestPrepared?:(attempt:number,value:RequestDiagnostic)=>void;promptDescriptor?:PromptDescriptor;diagnostics?:{scope:DiagnosticScope;usageId:()=>string;tracker?:ReturnType<typeof createPromptDiagnostics>}}
+interface InferenceOptions {signal?:AbortSignal;timeoutMs?:number;maxAttempts?:number;onRetry?:(info:{attempt:number;delayMs:number;fault:ReturnType<typeof classifyFault>})=>void;onAttemptStart?:(attempt:number)=>void;onAttempt?:(value:ModelAttempt)=>void;onUsage?:(usage:ModelUsage,complete:boolean)=>void;onRequestPrepared?:(attempt:number,value:RequestDiagnostic)=>void;onSummary?:(delta:string)=>void;promptDescriptor?:PromptDescriptor;diagnostics?:{scope:DiagnosticScope;usageId:()=>string;tracker?:ReturnType<typeof createPromptDiagnostics>}}
 
 /**
  * inferModel - 带重试和超时的模型推理入口
@@ -102,6 +102,7 @@ export async function inferModel(saved:ModelSettings,prompt:string,onDelta?:(del
     // A listener (including the ledger hook) can itself throw a retryable FaultError.
     let delivered=false;
     const deliver=onDelta?(part:string)=>{if(part)delivered=true;onDelta(part);}:undefined;
+    const deliverSummary=options.onSummary?(part:string)=>{if(part){delivered=true;options.onSummary!(part);}}:undefined;
     // 登记失败时直接停止，确保请求不会在缺少账本记录的情况下发往供应商。
     options.onAttemptStart?.(attempt);
     try{
@@ -118,7 +119,7 @@ export async function inferModel(saved:ModelSettings,prompt:string,onDelta?:(del
         if(remaining<=0)throw new Error('模型请求准备或记账已超过总时限；没有启动网络请求');
         if(options.signal?.aborted)throw new Error('模型请求已停止');
         networkReady=true;
-        const result=await inferAttempt(prepared,deliver,{...options,timeoutMs:remaining,onUsage:(value,complete)=>{usage=value;usageComplete=complete;}},transportObservation,()=>{if(diagnostic){tracker.headers(diagnostic);eligible=diagnostic;}});status='completed';return result;
+        const result=await inferAttempt(prepared,deliver,{...options,onSummary:deliverSummary,timeoutMs:remaining,onUsage:(value,complete)=>{usage=value;usageComplete=complete;}},transportObservation,()=>{if(diagnostic){tracker.headers(diagnostic);eligible=diagnostic;}});status='completed';return result;
       }
       catch(error){primary=error;throw error;}
       // 清理未知是更高优先级的安全事实；记账再次失败时补充说明，不覆盖原来的清理错误。
@@ -166,7 +167,8 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
       if(!settled){observe(null,true);observation.terminal=true;phase='protocol';finish(undefined,answer);}
       return true;
     };
-    let blockIndex:unknown,blockType:unknown;
+    let blockIndex:unknown,blockType:unknown,summaryDeltaSeen=false;
+    const summaryFromResponse=(value:Json)=>Array.isArray(value?.output)?value.output.filter((p:Json)=>p?.type==='reasoning').map((p:Json)=>parts(p.summary,'summary_text')).filter(Boolean).join('\n'):'';
     const responseItems=new Map<number,{id:unknown;publicText:boolean}>();
     const event=(name:string,payload:string):boolean=>{
       const named=name==='message'?'':name;
@@ -193,6 +195,10 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
           const item=data.item;
           responseItems.set(data.output_index,{id:item?.id,publicText:item?.type==='message'&&item.role==='assistant'});
         }
+        if(type==='response.reasoning_summary_text.delta'){
+          if(typeof data.delta!=='string')throw new Error('模型摘要增量格式无效');
+          if(data.delta){summaryDeltaSeen=true;options.onSummary?.(data.delta);}
+        }
         if(type==='response.output_text.delta'){
           // Minimal streams can omit item events. Once declared, only assistant messages own text.
           const item=responseItems.get(data.output_index);
@@ -200,6 +206,7 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
           append(data.delta);
         }
         if(type==='response.completed'){
+          if(!summaryDeltaSeen){const summary=summaryFromResponse(data.response);if(summary){summaryDeltaSeen=true;options.onSummary?.(summary);}}
           const full=finalText(data.response,api);
           if(!answer)append(full);else if(full!==answer)throw new Error('模型流与最终文本不一致');
           return terminal();
@@ -266,6 +273,7 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
             if(sse)throw new Error('模型流中断，未收到完整结束标记');
             const data=JSON.parse(raw+decoder.decode()) as Json;observe(data.usage);answer=finalText(data,api);observation.terminal=true;observe(null,true);
             if(answer.length>100000)throw new Error('模型输出超过 100000 字符');onDelta?.(answer);
+            if(api==='openai-responses'&&!summaryDeltaSeen){const summary=summaryFromResponse(data);if(summary){summaryDeltaSeen=true;options.onSummary?.(summary);}}
             phase='protocol';finish(undefined,answer);
           }));
           incoming.on('close',()=>{if(!incoming.complete)failed();});

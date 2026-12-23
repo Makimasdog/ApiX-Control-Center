@@ -1,4 +1,5 @@
 import {html} from './html.js';
+import {streamStatusLabel,type LocalSend} from './assistant-stream.js';
 
 export type SessionTodo={content:string;status:'pending'|'in_progress'|'completed';priority:'high'|'medium'|'low'};
 export function todoMarkup(items:SessionTodo[]){
@@ -141,9 +142,9 @@ function formatClock(value:unknown){
   const time=Date.parse(String(value??''));
   return Number.isFinite(time)?new Date(time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
 }
-function chatMessage(speaker:string,avatar:string,content:string,id?:number,time='',inline=false){
+function chatMessage(speaker:string,avatar:string,content:string,id?:number,time='',inline=false,extraTop=''){
   const label=time&&!inline?speaker+' · '+time:speaker;
-  return html`<article class="assistant-message chat-row ${speaker==='你'?'from-user':''}" data-event-id="${id}">`+(inline?'':html`<span class="collaboration-avatar chat-avatar" aria-hidden="true">${avatar}</span>`)+html`<div class="chat-bubble"><small>${label}</small><div class="chat-content">`+content+'</div></div></article>';
+  return html`<article class="assistant-message chat-row ${speaker==='你'?'from-user':''}" data-event-id="${id}">`+(inline?'':html`<span class="collaboration-avatar chat-avatar" aria-hidden="true">${avatar}</span>`)+html`<div class="chat-bubble"><small>${label}</small>`+extraTop+'<div class="chat-content">'+content+'</div></div></article>';
 }
 function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='model_retry')return html`<p class="assistant-system-note">模型临时故障 · ${e.body.delayMs} ms 后重试第 ${e.body.attempt} 次请求；尚未执行工具</p>`;
@@ -153,7 +154,7 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   // 系统与模型侧的空内容/纯标点占位(如孤立的".")不渲染成消息气泡;用户原话始终保留。
   if(typeof content==='string'&&e.role!=='user'&&!content.replace(/[\p{P}\p{S}\s]/gu,''))return '';
   const channel=({wechat:'微信',telegram:'Telegram',discord:'Discord'} as Record<string,string>)[String(e.body.channel??'')];
-  if(content)return chatMessage(e.role==='user'?channel??'你':e.role==='system'?'系统':'ApiX',e.role==='user'?'你':e.role==='system'?'系':'✦',formattedContent(content,e.body.textFormat),e.id,inline?'':formatClock(e.created_at),inline)+attachmentCards(sessionId,e.body.attachments);
+  if(content){const ps=e.role!=='user'&&typeof e.body.publicSummary==='string'&&e.body.publicSummary.trim()?html`<details class="assistant-summary-fold"><summary>模型公开摘要</summary><p>${e.body.publicSummary}</p></details>`:'';return chatMessage(e.role==='user'?channel??'你':e.role==='system'?'系统':'ApiX',e.role==='user'?'你':e.role==='system'?'系':'✦',formattedContent(content,e.body.textFormat),e.id,inline?'':formatClock(e.created_at),inline,ps)+attachmentCards(sessionId,e.body.attachments);}
   if(e.kind==='tool_started')return html`<details class="assistant-tool-detail"><summary>↗ ${e.body.tool}</summary><pre>${JSON.stringify(e.body.args,null,2)}</pre>` + (outputLink(e.body.args)) + html`</details>`;
   if(e.kind.startsWith('npm_validation_'))return html`<details class="assistant-tool-detail"><summary>Node/npm · ${e.body.status??e.kind}</summary><pre>${JSON.stringify(e.body,null,2)}</pre></details>`;
   if(e.kind==='command_intent')return html`<details class="assistant-tool-detail"><summary>命令已登记 · 等待托管启动</summary><code>${e.body.operationId}</code>` + (logLinks(e.body.operationId)) + html`</details>`;
@@ -163,7 +164,7 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='command_log_expired')return html`<p class="assistant-evidence-warning">日志已过期或按总容量清理：${e.body.operationId}</p>`;
   if(e.kind==='file_edit_intent')return html`<p class="assistant-system-note">正在提交文件修改：${e.body.path}</p>`;
   if(e.kind==='file_edit_result')return fileCard('实际文件变更',(e.body.result??e.body) as Record<string,unknown>);
-  if(e.kind==='delivery_summary')return html`<details class="assistant-tool-detail"><summary>交付证据 · ${(e.body.verification as Record<string,unknown>)?.verificationStatus??'见引用'} · ${e.body.acceptanceStatus==='accepted'?'ApiX 已自动验收':'尚未正式验收'}</summary><p>本次修改和检查证据如下。</p><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body.result??e.body)) + html`</details>`;
+  if(e.kind==='delivery_summary'){const vs=(e.body.verification as Record<string,unknown>)?.verificationStatus;return html`<details class="assistant-tool-detail"><summary>${vs==='not_required'?'本轮记录':`交付证据 · ${vs??'见引用'}`} · ${vs==='not_required'?'无代码验收项':e.body.acceptanceStatus==='accepted'?'ApiX 已自动验收':'尚未正式验收'}</summary><p>本次修改和检查证据如下。</p><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body.result??e.body)) + html`</details>`; }
   if(e.kind==='command_started')return html`<details class="assistant-tool-detail"><summary>进程启动 · PID ${e.body.pid}</summary><pre>${JSON.stringify(e.body,null,2)}</pre></details>`;
   if(e.kind==='verification_evidence')return html`<details class="assistant-tool-detail"><summary>${e.body.passed===true?'✓':'!'} 可信检查 ${e.body.checkId} · ${e.body.verificationStatus}</summary><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body)) + html`</details>`;
   if(e.kind==='delegation_result'&&e.body.kind==='subagent'){
@@ -180,9 +181,32 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
     return failureNote(e.body.tool,e.body) + html`<details class="assistant-tool-detail"><summary>${toolResultSucceeded(e.body)?'✓':'!'} ${e.body.tool??'角色验收结果'} ${e.body.reused?'· 复用已完成结果，未再次执行':''} ${e.body.tool==='read_output'?(r.complete?'· 日志片段':'· 日志不完整 / 正在采集'):''}</summary><pre>${JSON.stringify(e.body.result??e.body,null,2)}</pre>` + (outputLink(e.body.result)) + html`</details>`;
   }
   if(e.kind==='request_answer')return html`<p class="assistant-system-note">已收到你的${'approved'in e.body?(e.body.approved?'批准':'拒绝'):'选择'}，ApiX 将继续处理。</p>`;
-  return html`<p class="assistant-system-note">${({context_budget:'已记录本次上下文占用与指令版本',compacted:'已整理上下文，原始记录仍可回看',stopped:'已请求停止',resumed:'已确认继续',memory_edited:'项目记忆已更新',review_snapshot:'已保存工作区核对快照',delivery_record:'已保存本轮结果',task_started:'任务已开始'} as Record<string,string>)[e.kind]??e.kind}</p>`;
+  return html`<p class="assistant-system-note">${({context_budget:'已记录本次上下文占用与指令版本',compacted:'已整理上下文，原始记录仍可回看',stopped:'已请求停止',resumed:'已确认继续',memory_edited:'项目记忆已更新',review_snapshot:'已保存工作区核对快照',delivery_record:'已保存本轮结果',task_started:'任务已开始',task_baseline_deferred:'普通对话已跳过项目基线扫描',task_baseline_required:'写入前已建立项目基线'} as Record<string,string>)[e.kind]??e.kind}</p>`;
 }
-export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpeech[]=[],sessionId='',state:{settled?:boolean;blocked?:boolean}={}){
+export type LiveTurnPreview={text:string;note?:string;summary?:string;phase?:string;tool?:string;busy?:boolean};
+
+function liveTurnMarkup(live:LiveTurnPreview){
+  const status=streamStatusLabel(live.phase,live.tool);
+  const showNote=live.note&&live.note!==live.text?live.note:'';
+  const parts:string[]=[];
+  if(live.summary)parts.push(html`<div class="assistant-public-summary"><small>模型公开摘要</small><p>${live.summary}</p></div>`);
+  if(showNote)parts.push(html`<p class="assistant-public-note">${showNote}</p>`);
+  if(!live.summary&&!showNote&&live.busy!==false&&!live.text)parts.push(html`<p class="assistant-live-waiting">${status}…</p>`);
+  const process=parts.length?html`<details class="assistant-run-records assistant-live-process" data-live-process="1"><summary>${live.busy===false?'本轮公开过程':status+(live.summary?' · 公开摘要':'')}</summary>`+parts.join('')+'</details>':'';
+  const bubble=live.text?html`<div class="assistant-message chat-row assistant-live-message"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><div class="chat-bubble"><small>${live.busy===false?'ApiX':'ApiX · 正在回复'}</small><div class="chat-content assistant-live-text">${messageContent(live.text)}</div></div></div>`:'';
+  return process+bubble;
+}
+
+export function optimisticBubbles(items:LocalSend[]){
+  return items.map(item=>{
+    const failed=item.status==='failed';
+    const meta=failed?html`<small class="send-fail-label">你 · 发送未成功</small>`:html`<small>你 · 正在发送</small>`;
+    const actions=failed?html`<div class="assistant-send-actions"><button type="button" class="outline-button" data-retry-send="${item.clientId}">重试</button><button type="button" class="text-action" data-restore-draft="${item.clientId}">恢复草稿到输入框</button></div>`+(item.error?html`<p class="assistant-send-error" role="status">${item.error}</p>`:''):'';
+    return html`<article class="assistant-message chat-row from-user assistant-local-send${failed?' is-failed':''}" data-local-send="${item.clientId}"><span class="collaboration-avatar chat-avatar" aria-hidden="true">你</span><div class="chat-bubble">`+meta+'<div class="chat-content">'+html`${item.content||'〔已添加附件〕'}`+'</div>'+actions+'</div></article>';
+  }).join('');
+}
+
+export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpeech[]=[],sessionId='',state:{settled?:boolean;blocked?:boolean;live?:LiveTurnPreview|null;optimistic?:LocalSend[]}={}){
  let result='',records:TimelineEvent[]=[];
  // 一段对话的最后一轮只有在"已静止、无门禁阻断、末尾是本轮助手消息"时才升格为收口块。
  // 其余情况保持普通气泡，避免把中途汇报或反问误标成结论。
@@ -272,5 +296,13 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
    result+=last.eligible&&state.settled===true&&state.blocked!==true&&!tail?conclusionTurn(last.markup):last.markup;
    pendingTurn.current=null;
  }
- return result+tail;
+ const liveMarkup=state.live?liveTurnMarkup(state.live):'';
+ if(liveMarkup){
+   // 优先并入当前最后一个助手回合内；若本轮尚无助手事件则新建带头部的当前回合。
+   const anchor=result.lastIndexOf('<footer class="assistant-turn-foot">');
+   const articleEnd=result.lastIndexOf('</article>');
+   if(anchor>0&&anchor<articleEnd)result=result.slice(0,anchor)+liveMarkup+result.slice(anchor);
+   else result+='<article class="assistant-turn assistant-turn-live"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX · 正在处理</small></header>'+liveMarkup+'</article>';
+ }
+ return result+tail+optimisticBubbles(state.optimistic??[]);
 }

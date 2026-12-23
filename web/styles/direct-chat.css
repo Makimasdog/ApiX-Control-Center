@@ -1,0 +1,286 @@
+/* 外部直聊：消息流内的思考/工具过程、内联审批与恢复条（仅消费语义主题变量） */
+
+#page-workspace .dc-group-label {
+  padding: var(--s-2) var(--s-3) var(--s-1);
+  font-size: var(--fs-micro, 11px);
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+
+#page-workspace .dc-group-empty {
+  padding: 0 var(--s-3) var(--s-2);
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+#page-workspace .dc-side-group + .dc-side-group {
+  margin-top: var(--s-2);
+  border-top: 1px solid var(--border);
+  padding-top: var(--s-1);
+}
+
+#page-workspace .dc-message-body {
+  min-width: 0;
+  flex: 1;
+  max-width: min(780px, calc(100% - 44px));
+}
+
+#page-workspace .dc-bubble {
+  border-radius: var(--r-card, 14px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#page-workspace .dc-user-text {
+  white-space: pre-wrap;
+}
+
+#page-workspace .dc-assistant-text {
+  white-space: pre-wrap;
+  line-height: 1.65;
+  color: var(--text-primary);
+}
+
+#page-workspace .dc-assistant-text + .dc-placeholder,
+#page-workspace .dc-thinking + .dc-assistant-text {
+  margin-top: var(--s-2);
+}
+
+#page-workspace .dc-thinking {
+  margin-bottom: var(--s-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, 8px);
+  background: var(--surface-inset);
+  padding: var(--s-1) var(--s-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+}
+
+#page-workspace .dc-thinking[hidden] {
+  display: none;
+}
+
+#page-workspace .dc-thinking summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+#page-workspace .dc-thinking-text {
+  white-space: pre-wrap;
+  margin-top: var(--s-1);
+  line-height: 1.55;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+#page-workspace .dc-tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+#page-workspace .dc-tools:empty {
+  display: none;
+}
+
+#page-workspace .dc-tool {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, 8px);
+  background: var(--surface);
+  padding: var(--s-1) var(--s-2);
+  font-size: var(--fs-caption);
+}
+
+#page-workspace .dc-tool summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+#page-workspace .dc-tool-running {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+#page-workspace .dc-tool-error {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+}
+
+#page-workspace .dc-tool pre {
+  margin: var(--s-1) 0 0;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro, 11px);
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+#page-workspace .dc-placeholder {
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+#page-workspace .dc-placeholder:empty,
+#page-workspace .dc-error:empty {
+  display: none;
+}
+
+#page-workspace .dc-error {
+  margin-top: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm, 8px);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  font-size: var(--fs-caption);
+  line-height: 1.55;
+}
+
+#page-workspace .dc-turn-status[data-status="failed"] {
+  color: var(--danger);
+}
+
+#page-workspace .dc-turn-status[data-status="unknown"],
+#page-workspace .dc-turn-status[data-status="awaiting_approval"] {
+  color: var(--warning);
+}
+
+#page-workspace .dc-turn-status[data-status="running"] {
+  color: var(--accent);
+}
+
+#page-workspace .dc-retry-tag {
+  display: inline-block;
+  margin-top: var(--s-1);
+  font-size: var(--fs-micro, 11px);
+  color: var(--text-muted);
+}
+
+#page-workspace .dc-retry-tag[hidden] {
+  display: none;
+}
+
+#page-workspace .dc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+
+#page-workspace .dc-btn,
+#new-dev-task {
+  border-radius: var(--r-control, 8px);
+  padding: var(--s-1) var(--s-3);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+#new-dev-task {
+  white-space: nowrap;
+}
+
+#page-workspace .dc-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#page-workspace .dc-foot-note {
+  font-size: var(--fs-micro, 11px);
+  color: var(--text-muted);
+}
+
+#page-workspace .dc-recovery,
+#page-workspace .dc-unknown-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  margin: var(--s-3) 0;
+  padding: var(--s-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-card, 14px);
+  background: var(--surface);
+}
+
+#page-workspace .dc-recovery p,
+#page-workspace .dc-unknown-banner p {
+  margin: var(--s-1) 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+#page-workspace .dc-recovery-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.dc-dev-task-dialog .dc-task-dialog-status {
+  color: var(--danger);
+  font-size: var(--fs-caption);
+}
+
+@media (max-width: 560px) {
+  #page-workspace .dc-message-body {
+    max-width: calc(100% - 34px);
+  }
+  #page-workspace .conversation-header {
+    flex-wrap: wrap;
+    gap: var(--s-2);
+  }
+  #page-workspace .conversation-header .card-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  #page-workspace .dc-recovery,
+  #page-workspace .dc-unknown-banner {
+    padding: var(--s-2);
+  }
+}
+
+#page-workspace .conversation-list {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: 210px;
+}
+#page-workspace .conversation-list .dc-side-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  min-width: 0;
+}
+#page-workspace .conversation-list .conversation-pill {
+  width: 100%;
+  max-width: none;
+  flex: 0 0 auto;
+}
+#page-workspace .conversation-list .conversation-pill > button:first-child {
+  min-width: 0;
+  flex: 1;
+}
+@media (max-width: 650px) {
+  #page-workspace .conversation-switcher {
+    padding-top: var(--s-1);
+    padding-bottom: var(--s-1);
+  }
+  #page-workspace .conversation-switcher-heading {
+    margin-bottom: var(--s-1);
+  }
+  #page-workspace .conversation-list {
+    max-height: 136px;
+  }
+}

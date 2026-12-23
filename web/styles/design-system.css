@@ -857,62 +857,53 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .activity-footer strong { color: var(--text-primary); font-size: var(--fs-micro); }
 .activity-footer span { color: var(--text-muted); font-size: var(--fs-micro); }
 
-/* ---------- 13.5 流式与思考指示（参照 Alma 的 caret / working dots / 文字微光） ----------
- * 动画来源：Alma 渲染层的 streamingCursorPulse、workingDotBlink、shimmerTextSweep、
- * streamingTextReveal。这里只复刻"有新内容才动"的节奏，不做整页循环动画。 */
-.assistant-thinking {
-  display: flex; align-items: center; gap: var(--s-2);
-  width: 100%; min-height: 24px; padding-block: 0 var(--s-2);
-  /* 与对话列的正文左边缘对齐：列内边距 + 头像宽 + 间隙 */
-  padding-inline: calc(max(var(--s-4), (100% - 720px) / 2) + 32px) var(--s-4);
-  color: var(--text-muted); font-size: var(--fs-caption); line-height: 1;
+/* ---------- 13.5 消息内流式过程、公开摘要与乐观发送 ----------
+ * 进度与工具详情在消息流内的助手回合里展示，完成后可折叠回看。 */
+.assistant-live-process { margin: 0 0 var(--s-2); border-left: 2px solid var(--border-control); padding-left: var(--s-3); }
+.assistant-live-process > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); max-width: 100%; overflow-wrap: anywhere; }
+.assistant-transcript[data-busy="true"] .assistant-live-process > summary::before {
+  content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent);
+  animation: apix-caret-pulse var(--motion-caret) ease-in-out infinite;
 }
-.assistant-thinking[hidden] { display: none; }
-.thinking-caret {
-  width: 2px; height: 13px; flex: none; border-radius: 1px; background: var(--accent);
-  animation: apix-caret-pulse var(--motion-caret) var(--ease-standard) infinite;
-}
-.thinking-dots { display: inline-grid; grid-template-columns: repeat(2, 3px); grid-auto-rows: 3px; gap: 2px; }
-.thinking-dots[hidden] { display: none; }
-.thinking-dots i { background: currentColor; border-radius: 1px; opacity: .3; animation: apix-dot-blink var(--motion-pulse) ease-in-out infinite; }
-.thinking-dots i:nth-child(2) { animation-delay: .25s; }
-.thinking-dots i:nth-child(3) { animation-delay: .5s; }
-.thinking-dots i:nth-child(4) { animation-delay: .75s; }
-.thinking-elapsed { color: var(--text-muted); font-variant-numeric: tabular-nums; opacity: .7; }
-.thinking-elapsed:empty { display: none; }
-@supports (-webkit-background-clip: text) or (background-clip: text) {
-  .thinking-label {
-    background-image: linear-gradient(90deg,
-      var(--text-muted) 0%, var(--text-muted) 38%,
-      var(--accent) 50%,
-      var(--text-muted) 62%, var(--text-muted) 100%);
-    background-size: 260% 100%; background-position: -120% 0;
-    -webkit-background-clip: text; background-clip: text;
-    -webkit-text-fill-color: transparent; color: transparent;
-    animation: apix-text-shimmer var(--motion-shimmer) linear infinite;
-  }
-}
-/* 正在生成时：最后一条气泡末尾跟随光标（Alma 的 streaming caret） */
-.assistant-transcript[data-busy="true"] .chat-row:last-child .chat-content::after {
+.assistant-public-summary { margin: var(--s-2) 0; color: var(--text-muted); font-size: var(--fs-caption); }
+.assistant-public-summary small { display: block; margin-bottom: 2px; color: var(--text-muted); }
+.assistant-public-summary p, .assistant-public-note, .assistant-live-waiting { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.assistant-public-note { color: var(--text-primary); font-size: var(--fs-caption); }
+.assistant-live-waiting { color: var(--text-muted); font-size: var(--fs-caption); }
+.assistant-live-message { margin-top: var(--s-2); }
+.assistant-live-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 正在生成时：最后一条气泡与流式正文末尾跟随光标 */
+.assistant-transcript[data-busy="true"] .chat-row:last-child .chat-content::after,
+.assistant-transcript[data-busy="true"] .assistant-live-message .assistant-live-text::after {
   content: ""; display: inline-block; width: 2px; height: 1em; margin-inline-start: 3px;
   vertical-align: -2px; border-radius: 1px; background: var(--accent);
   box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
   animation: apix-caret-pulse var(--motion-caret) var(--ease-standard) infinite;
 }
-/* 新到达的消息/证据块：一次入场，不重复触发 */
 .assistant-message.is-new { animation: apix-reveal var(--dur-4) var(--ease-in) both; }
 .assistant-tool-detail[open] > pre,
 .assistant-tool-detail[open] > p { animation: apix-reveal var(--dur-3) var(--ease-in) both; }
 .assistant-composer[aria-busy="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-control)); animation: apix-work-glow var(--motion-shimmer) ease-in-out infinite; }
-/* 等待用户决定时不算"正在工作"：停止动画，改用警告色 */
-.assistant-thinking[data-phase="waiting_user"] { color: var(--warning); }
-.assistant-thinking[data-phase="waiting_user"] .thinking-caret { background: var(--warning); animation: none; opacity: 1; }
-.assistant-thinking[data-phase="waiting_user"] .thinking-label {
-  background-image: none; color: var(--warning); -webkit-text-fill-color: currentColor; animation: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .thinking-label { background-image: none; color: var(--text-muted); -webkit-text-fill-color: currentColor; animation: none; }
-  .assistant-thinking[data-phase="waiting_user"] .thinking-label { color: var(--warning); }
+.assistant-local-send { opacity: .86; }
+.assistant-local-send.is-failed { opacity: 1; }
+.assistant-local-send.is-failed .chat-bubble { border-color: color-mix(in srgb, var(--warning) 65%, var(--border-control)); }
+.send-fail-label { color: var(--danger); }
+.assistant-send-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-2); }
+.assistant-send-actions .outline-button, .assistant-send-actions .text-action { font-size: var(--fs-micro); padding: 3px 10px; min-height: 28px; border-radius: var(--r-sm); }
+.assistant-send-error { margin: var(--s-1) 0 0; color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.assistant-summary-fold { margin: 0 0 var(--s-2); font-size: var(--fs-caption); color: var(--text-muted); }
+.assistant-summary-fold > summary { cursor: pointer; }
+.assistant-summary-fold p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.policy-source-fold { display: inline-block; max-width: 100%; }
+.policy-source-fold > summary { cursor: pointer; font-size: var(--fs-micro); color: var(--text-muted); list-style: none; }
+.policy-source-fold > summary::-webkit-details-marker { display: none; }
+.policy-source-fold > summary::before { content: "ⓘ "; }
+.policy-source-fold > span { margin-inline-end: var(--s-2); overflow-wrap: anywhere; }
+#assistant-mode-source { margin: 2px 0 0; color: var(--text-muted); font-size: var(--fs-micro); }
+#assistant-mode-hint { opacity: .78; font-weight: 400; }
+@media (max-width: 640px) {
+  .assistant-live-process { padding-left: var(--s-2); }
+  .assistant-send-actions button { min-height: 32px; }
 }
 @keyframes apix-caret-pulse { 0%, 100% { opacity: .35; transform: scaleY(.9); } 50% { opacity: 1; transform: scaleY(1.08); } }
 @keyframes apix-dot-blink { 0%, 100% { opacity: .22; } 35% { opacity: .95; } 70% { opacity: .4; } }
@@ -1465,6 +1456,11 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
   .overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
   .surface-card, .resource-card, .project-card, .model-card, .mission-card { padding: var(--s-4); }
   .assistant-header { padding: 0 var(--s-3); }
+  .assistant-header { flex-wrap: wrap; min-width: 0; }
+  .assistant-header > div { flex-wrap: wrap; min-width: 0; }
+  .assistant-header-context { flex: 1 1 auto; }
+  .assistant-header-actions { flex: 1 1 auto; justify-content: flex-end; }
+  .assistant-header-actions .text-action { padding-inline: 6px; }
   .assistant-transcript { padding: var(--s-4) var(--s-3); }
   .assistant-main:has(.assistant-welcome) .assistant-transcript { padding-inline: var(--s-2); }
   .starter-actions button { min-height: 44px; padding-inline: 9px; gap: 5px; font-size: var(--fs-caption); }

@@ -96,13 +96,15 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   }
 
   // ── 视图 ──────────────────────────────────────────────────────────────
+  const parseBody = value => { try { return JSON.parse(value || '{}'); } catch { return {}; } };
   const view = gate => gate && {
     id: gate.id,
     projectId: gate.project_id,
     kind: gate.kind,
     source: gate.source,
     title: gate.title,
-    body: JSON.parse(gate.body || '{}'),
+    body: parseBody(gate.body),
+    readAt: parseBody(gate.body).readAt ?? null,
     options: JSON.parse(gate.options || '[]'),
     recommend: gate.recommend,
     taskId: gate.task_id,
@@ -352,8 +354,15 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     const settings = policy(projectId);
     const states = input.includeClosed ? "('open','answered','closed','expired')" : "('open','answered')";
     const gates = rows(`SELECT * FROM decision_gates WHERE project_id=? AND state IN ${states} ORDER BY created_at`, projectId).map(view);
-    if (settings.tell === 'never') return {attentionCount: 0, total: gates.length, visible: [], hidden: [], folds: 0, policy: settings, muted: true};
     const needAttention = gates.filter(gate => gate.state === 'open');
+    const unreadCount = needAttention.filter(gate => !gate.readAt).length;
+    const closedList = input.includeClosed ? gates.filter(gate => gate.state === 'closed' || gate.state === 'expired') : undefined;
+    const extras = {...(input.includeClosed ? {closed: closedList, archivedCount: closedList.length} : {}), unreadCount};
+    if (settings.tell === 'never') {
+      // 静默策略只折叠 active 投影；total 保持原有 open+answered 口径
+      const activeTotal = gates.filter(gate => gate.state === 'open' || gate.state === 'answered').length;
+      return {attentionCount: 0, total: activeTotal, visible: [], hidden: [], folds: 0, policy: settings, muted: true, ...extras};
+    }
     const approval = needAttention.filter(gate => gate.kind === 'approval');
     const others = needAttention.filter(gate => gate.kind !== 'approval');
     // always：已回答但还没关闭的门也要让人看见，标成「待确认」
@@ -365,13 +374,61 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
     return {
       attentionCount: needAttention.length,
       confirmCount: confirm.length,
-      total: gates.length,
+      total: gates.filter(gate => gate.state === 'open' || gate.state === 'answered').length,
       visible,
       hidden: sortGates(folded),
       folds: folded.length,
       policy: settings,
-      ...(input.includeClosed ? {closed: gates.filter(gate => gate.state !== 'open')} : {}),
+      ...extras,
     };
+  }
+
+  /**
+   * 批量标已读：只停止后续提醒投递并记录 readAt，不关闭门、不替人作答，也不递增 version 以免打断正在填写的回答。
+   */
+  function markRead(projectId, input = {}) {
+    if (!row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('项目不存在');
+    const ids = Array.isArray(input.ids) ? input.ids.map(String).filter(Boolean).slice(0, 200) : [];
+    const targets = ids.length
+      ? rows("SELECT * FROM decision_gates WHERE project_id=? AND state='open' AND id IN (" + ids.map(() => '?').join(',') + ") LIMIT 200", projectId, ...ids)
+      : rows("SELECT * FROM decision_gates WHERE project_id=? AND state='open' ORDER BY created_at LIMIT 200", projectId);
+    const at = now();
+    const updatedIds = [];
+    for (const gate of targets) {
+      const body = parseBody(gate.body);
+      if (body.readAt) continue;
+      body.readAt = at;
+      const updated = db.prepare("UPDATE decision_gates SET body=?,next_notify_at=NULL,updated_at=? WHERE id=? AND state='open'")
+        .run(JSON.stringify(body), at, gate.id);
+      if (updated.changes) updatedIds.push(gate.id);
+    }
+    if (updatedIds.length) record(projectId, null, 'decision.gates.read_batch', {count: updatedIds.length, ids: updatedIds.slice(0, 20)});
+    return {changed: updatedIds.length, ids: updatedIds};
+  }
+
+  /**
+   * 已处理项同步消退：任务已进入终态（验收/取消/拒绝）或审批已处理、失败已重跑时，自动关掉对应 open 门。
+   * 仅处理 tasks 表中真实存在且状态明确满足条件的门，不碰自定义/独立问题门。
+   */
+  function reconcileTasks() {
+    const stale = rows(
+      "SELECT g.id,g.project_id,g.task_id,g.kind,t.status AS task_status FROM decision_gates g JOIN tasks t ON t.id=g.task_id WHERE g.state='open' AND (" +
+      "t.status IN ('accepted','cancelled','rejected')" +
+      " OR (g.kind='approval' AND t.status!='awaiting_approval')" +
+      " OR (g.kind='failure' AND t.status IN ('queued','running','completed'))" +
+      ") ORDER BY g.created_at LIMIT 100",
+    );
+    const at = now();
+    let closed = 0;
+    for (const item of stale) {
+      const updated = db.prepare("UPDATE decision_gates SET state='closed',answered_by='auto',answer_note=?,decided_at=?,version=version+1,updated_at=?,next_notify_at=NULL WHERE id=? AND state='open'")
+        .run('任务状态已变化（' + item.task_status + '），相关待办自动消退', at, at, item.id);
+      if (updated.changes) {
+        closed += 1;
+        try { record(item.project_id, item.task_id, 'decision.gate.reconciled', {id: item.id, kind: item.kind, taskStatus: item.task_status}); } catch { /* 审计失败不回滚关闭 */ }
+      }
+    }
+    return closed;
   }
 
   function details(id) {
@@ -381,10 +438,11 @@ export function createDecisionGates({db, row, rows, now, record = () => {}, onAn
   /** 定时驱动：过期回收 + 失联检测，返回本轮新开的门数 */
   function tick() {
     expire();
+    try { reconcileTasks(); } catch { /* 同步消退失败不影响失联检测与过期回收 */ }
     return sweepStalls();
   }
 
-  return {open, answer, resolve, claimDue, expire, sweepStalls, noteFailure, clearFailures, list, details, policy, savePolicy, tick};
+  return {open, answer, resolve, markRead, reconcileTasks, claimDue, expire, sweepStalls, noteFailure, clearFailures, list, details, policy, savePolicy, tick};
 }
 
 export const decisionGateConstants = {FAIL_ASK_THRESHOLD, MAX_ATTEMPTS, RESEND_AT_MINUTES, RESEND_WINDOW_MS, MIN_RESEND_GAP_MS, LEASE_MS, OFFLINE_MS, FOLD_CAP};
