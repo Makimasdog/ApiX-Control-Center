@@ -3,12 +3,13 @@ import {mountAppearance, THEMES, type AppearanceTheme} from './workspace-appeara
 import {mountSshWorkspace} from './ssh-workspace.js';
 
 const element = (id:string) => document.getElementById(id)!;
-const viewNames = ['A','B','C'] as const;
+const viewNames = ['A','B','C','IDE'] as const;
 const panels = {files:'assistant-files-toggle',git:'assistant-git-toggle',process:'assistant-details'};
 type Snapshot = {projectId:string; data:{projects:{id:string; name:string; path:string}[]}};
 
 export function mountWorkspaceShell(go:(page:string)=>void) {
-  let view:WorkspaceView='A';
+  type ShellView=WorkspaceView|'IDE';
+  let view:ShellView='A';
   let projectId:string|null=null;
   const views=mountWorkspaceViews({navigate:next=>navigate(next)});
   mountAppearance();
@@ -19,7 +20,8 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
   const switcher=document.querySelector<HTMLElement>('.workspace-view-switch')!;
 
   // 旧页面保持挂载。切换视图时不重新创建会话、编辑器或终端。
-  function navigate(next:WorkspaceView,keepPage=false){
+  function navigate(next:ShellView,keepPage=false){
+    if(next==='IDE'&&!assistant.classList.contains('active-page'))go('assistant');
     view=next;
     document.body.dataset.workspaceView=view;
     for(const button of buttons){
@@ -31,9 +33,9 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
       }else button.setAttribute('aria-pressed',String(active));
     }
     if(view==='A'&&!keepPage&&!assistant.classList.contains('active-page'))go('assistant');
-    views.show(view,projectId);
+    views.show(view==='IDE'?'A':view,projectId);
     if(view!=='A'){
-      const label=view==='B'?'任务看板':'代码审查';
+      const label=view==='IDE'?'IDE':view==='B'?'任务看板':'代码审查';
       element('breadcrumb-page').textContent=label;
       document.title=label+' · ApiX';
     }else if(!keepPage&&assistant.classList.contains('active-page')){
@@ -42,10 +44,10 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
     }
     document.dispatchEvent(new CustomEvent('apix:workspace-view',{detail:view}));
   }
-  for(const button of buttons)button.onclick=()=>navigate(button.dataset.workspaceViewTarget as WorkspaceView);
+  for(const button of buttons)button.onclick=()=>navigate(button.dataset.workspaceViewTarget as ShellView);
   switcher.onkeydown=event=>{
     const index=viewNames.indexOf(view);
-    const keys:Record<string,number>={ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2};
+    const keys:Record<string,number>={ArrowLeft:(index+viewNames.length-1)%viewNames.length,ArrowRight:(index+1)%viewNames.length,Home:0,End:viewNames.length-1};
     const next=keys[event.key];
     if(next===undefined)return;
     event.preventDefault();
@@ -54,7 +56,7 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
   };
   document.addEventListener('keydown',event=>{
     if(!event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.repeat||document.querySelector('dialog[open],:popover-open')||document.body.hasAttribute('data-navigation-open'))return;
-    if(event.target instanceof Element&&event.target.closest('input,textarea,select,[contenteditable=true]'))return;
+    if(event.key!=='4'&&view!=='IDE'&&event.target instanceof Element&&event.target.closest('input,textarea,select,[contenteditable=true]'))return;
     const next=viewNames[Number(event.key)-1];
     if(next){event.preventDefault();navigate(next);}
   });
@@ -66,7 +68,7 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
     if(name.textContent!==project?.name)name.textContent=name.title=project?.name??'未选择项目';
     if(path.textContent!==project?.path)path.textContent=path.title=project?.path??'';
     const next=id||null;
-    if(projectId!==next){projectId=next;sshWorkspace.setProjectId(next);views.show(view,projectId);}
+    if(projectId!==next){projectId=next;sshWorkspace.setProjectId(next);views.show(view==='IDE'?'A':view,projectId);}
   }) as EventListener);
   element('ws-side-project-switch').onclick=()=>go('projects');
   element('ws-ssh-open').onclick=()=>sshWorkspace.open();
@@ -105,7 +107,7 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
     new MutationObserver(sync).observe(origin,{childList:true,attributeFilter:['hidden']});
     sync();
   }
-  mirrorCount(element('assistant-git-badge'),['ws-rail-git-badge','ws-rail-review-badge','ws-right-git-count']);
+  mirrorCount(element('assistant-git-badge'),['ws-rail-git-badge','ws-rail-review-badge','ws-right-git-count','ide-git-count']);
   mirrorCount(document.querySelector<HTMLElement>('[data-files-change-badge]')!,['ws-right-files-count']);
   function syncAppearance(){
     const theme=document.documentElement.dataset.appearanceTheme as AppearanceTheme;

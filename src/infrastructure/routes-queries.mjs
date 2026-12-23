@@ -18,7 +18,7 @@ export const settingsQueryRoutes = [
 ];
 
 export const projectQueryRoutes = [
-  get(/^\/api\/activity-insights$/,({query})=>projectActivity(requiredProject(query),query)),
+  get(/^\/api\/activity-insights$/,({query})=>projectActivity(query.get('projectId')?.trim()||requiredProject(query),query)),
   // 项目目录浏览
   get(/^\/api\/project-folders$/,({query})=>browseFolders(query.get('path'))),
   // 项目内只读文件树与文件内容预览

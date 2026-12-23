@@ -1026,10 +1026,10 @@ export function deleteEmployee(id) {
   db.prepare("UPDATE employees SET enabled=0,deleted_at=?,updated_at=? WHERE id=?").run(now(), now(), id);
 }
 
-const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent, projectFileReaderContent,
   projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory,
   safeProfile, projectAtDirectory } = createProjectService(store, ensureMailbox);
-export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent, projectFileReaderContent,
   projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory };
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
 const { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
@@ -1955,7 +1955,8 @@ export const changeChatHistory=(kind,id,input)=>history.change(kind,id,input);
 // 只处理没有任何活动运行的任务；版本号保证重复启动不再执行。
 // 位置说明：这里要写账本、关决策门、迁移后复核队列，所以不放在文件顶部的结构迁移序列里，
 // 而是放到所有服务与调度器都建好之后、开始接请求之前。
-if(!row('SELECT version FROM schema_migrations WHERE version=17')) {
+function releaseLegacyTasks() {
+  if (row('SELECT version FROM schema_migrations WHERE version=17')) return;
   const legacyTasks=rows(`SELECT t.id,t.project_id FROM tasks t
     WHERE t.status='awaiting_approval'
       AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
@@ -2045,6 +2046,8 @@ const flowBuilder = createFlowBuilder(store, {
   scheduleDependents,
   pumpTasks,
 });
+// 放行时可能同步进入 launch，必须先准备好执行上下文。
+releaseLegacyTasks();
 export const flowBuilderCapabilities = () => flowBuilder.capabilities();
 export const validateFlowBuilderDefinition = (definition) => flowBuilder.validate(definition);
 export const listFlowTemplates = (projectId) => flowBuilder.listTemplates(projectId);

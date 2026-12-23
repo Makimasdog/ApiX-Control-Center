@@ -36,10 +36,10 @@ export function mountTerminals(root:HTMLElement,project:()=>string,open:(id:stri
     }
   },true);
   function clear() { clearPicker(); for (const id of panes.keys()) close(id); }
-  return {close,clear,show(id:string) {
+  return {close,clear,show(id:string,focus=true) {
     root.classList.toggle('using-terminal',!!id);
     for (const [key,pane] of panes) pane.element.hidden = key!==id;
-    panes.get(id)?.focus();
+    if(focus) panes.get(id)?.focus();
   }};
 }
 

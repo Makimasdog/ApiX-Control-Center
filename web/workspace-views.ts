@@ -11,6 +11,7 @@ import {escapeHtml as esc} from './html.js';
 import {draftStore} from './workspace-continuity.js';
 import {confirmAction, emptyState, errorState, toast} from './ui.js';
 import type {GitFileEntry, GitStatusPayload} from './project-git.js';
+import {isReaderPreviewPath, mountFileReader, type FileReaderController} from './file-reader.js';
 import {buildHunkRevertConfirm, renderHunkDiffRows, renderHunkNotice, type GitDiffWithHunks, type ReviewHunkAction} from './workspace-review-hunks.js';
 import {BOARD_COLUMNS, classifyBoardColumn, isTaskNeedsMine, boardReasonText, buildSupersededSet, type BoardColumnId} from './task-recovery-model.js';
 
@@ -402,6 +403,7 @@ function resetProjectState(): void {
   state.gitBanner = null;
   gitToken++;
   diffToken++;
+  reviewReader?.setTarget(null);
 }
 
 /* ============================== 快照 ============================== */
@@ -1221,6 +1223,26 @@ function queueHtml(status: GitStatusPayload | null, entries: ReviewEntry[]): str
   }).join('');
 }
 
+function useReviewReader(entry: ReviewEntry | null): boolean {
+  if (!entry) return false;
+  if (isReaderPreviewPath(entry.path)) return true;
+  const diff = state.diff;
+  return Boolean(diff && diff.path === entry.path && diff.scope === entry.scope && diff.binary);
+}
+
+function reviewDiffBodyHtml(entry: ReviewEntry, diff: GitDiffWithHunks | null): string {
+  if (!diff) return `<div class="wv-c-empty" role="status">${state.diffError ? errorState('差异读取失败', state.diffError, '<button type="button" class="outline-button" data-wv-action="retry-diff" data-wv-focus="retry-diff">重试</button>') : '正在读取差异…'}</div>`;
+  if (diff.binary) return `<div class="wv-c-empty">二进制文件没有文本差异，请切换到「预览」查看内容。<br><span class="wv-mono">${esc(entry.path)}</span></div>`;
+  const rows = parseDiffRows(diff.diff);
+  const busy = state.gitLoading || Boolean(state.gitBusy);
+  const canWrite = Boolean(state.gitStatus?.canWrite) && !state.gitStatus?.truncated;
+  const renderedRows = renderHunkDiffRows(rows, {scope: entry.scope, hunkInfo: diff.hunkInfo, canWrite, busy});
+  return `${renderHunkNotice(diff)}
+    <div class="wv-diff-scroll">
+      ${rows.length ? `<div class="wv-diff-code${state.wrap ? ' wv-wrap' : ''}">${renderedRows}</div>` : '<p class="wv-note wv-diff-none">没有可显示的文本差异。</p>'}
+    </div>`;
+}
+
 function reviewDiffHtml(entry: ReviewEntry | null): string {
   if (!entry) {
     if (!state.gitStatus) {
@@ -1230,17 +1252,27 @@ function reviewDiffHtml(entry: ReviewEntry | null): string {
     }
     return `<div class="wv-c-empty">${emptyState('没有待审查的变更', '修改文件或暂存变更后，真实 diff 会带着行号出现在这里。')}</div>`;
   }
+  if (useReviewReader(entry)) {
+    const diff = state.diff && state.diff.path === entry.path && state.diff.scope === entry.scope ? state.diff : null;
+    const stats = diff ? diffStats(parseDiffRows(diff.diff)) : {add: 0, del: 0};
+    const statusChar = entry.status === '?' || entry.status === '??' ? '?' : entry.status.charAt(0).toUpperCase();
+    return `<div class="wv-diff-head">
+        <span class="wv-status-badge" data-status="${esc(statusChar)}">${esc(statusChar)}</span>
+        <span class="wv-diff-path wv-mono">${esc(entry.path)}</span>
+        <span class="wv-tag">${esc(GIT_SCOPE_LABELS[entry.scope])}</span>
+        ${entry.origPath && entry.origPath !== entry.path ? `<span class="wv-tag wv-mono">← ${esc(entry.origPath)}</span>` : ''}
+        <span class="wv-grow"></span>
+        ${diff ? `<span class="wv-diff-stat"><i class="is-add">+${stats.add}</i><i class="is-del">−${stats.del}</i></span>` : ''}
+      </div>
+      <div class="wv-reader-slot" data-wv-reader-slot></div>`;
+  }
   if (state.diffLoading) return `<div class="wv-c-empty" role="status">正在读取差异…</div>`;
   if (state.diffError) return `<div class="wv-c-empty">${errorState('差异读取失败', state.diffError, '<button type="button" class="outline-button" data-wv-action="retry-diff" data-wv-focus="retry-diff">重试</button>')}</div>`;
   const diff = state.diff;
   if (!diff || diff.path !== entry.path || diff.scope !== entry.scope) return `<div class="wv-c-empty" role="status">正在读取差异…</div>`;
-  if (diff.binary) return `<div class="wv-c-empty"><div>二进制文件，无法显示文本差异。<br><span class="wv-mono">${esc(entry.path)}</span></div></div>`;
   const rows = parseDiffRows(diff.diff);
   const stats = diffStats(rows);
   const statusChar = entry.status === '?' || entry.status === '??' ? '?' : entry.status.charAt(0).toUpperCase();
-  const busy = state.gitLoading || Boolean(state.gitBusy);
-  const canWrite = Boolean(state.gitStatus?.canWrite) && !state.gitStatus?.truncated;
-  const renderedRows = renderHunkDiffRows(rows, {scope: entry.scope, hunkInfo: diff.hunkInfo, canWrite, busy});
   return `<div class="wv-diff-head">
       <span class="wv-status-badge" data-status="${esc(statusChar)}">${esc(statusChar)}</span>
       <span class="wv-diff-path wv-mono">${esc(entry.path)}</span>
@@ -1250,10 +1282,7 @@ function reviewDiffHtml(entry: ReviewEntry | null): string {
       <span class="wv-diff-stat"><i class="is-add">+${stats.add}</i><i class="is-del">−${stats.del}</i></span>
       ${diff.truncated ? '<span class="wv-tag wv-tag-warn">差异过长，已截断</span>' : ''}
     </div>
-    ${renderHunkNotice(diff)}
-    <div class="wv-diff-scroll" data-wv-scroll="diff">
-      ${rows.length ? `<div class="wv-diff-code${state.wrap ? ' wv-wrap' : ''}">${renderedRows}</div>` : '<p class="wv-note wv-diff-none">没有可显示的文本差异。</p>'}
-    </div>`;
+    ${reviewDiffBodyHtml(entry, diff)}`;
 }
 
 function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): string {
@@ -1335,7 +1364,7 @@ function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): str
         <span class="wv-grow"></span>
         <button type="button" class="outline-button wv-btn-sm" data-wv-action="toggle-wrap" data-wv-focus="toggle-wrap" aria-pressed="${state.wrap}" title="切换 diff 折行">${icon('file')}${state.wrap ? '折行' : '不折行'}</button>
       </div>
-      <div class="wv-c-diff">${reviewDiffHtml(entry)}</div>
+      <div class="wv-c-diff${useReviewReader(entry) ? ' has-file-reader' : ''}">${reviewDiffHtml(entry)}</div>
       ${strip}
       ${actions}
       ${commitPanel}
@@ -1343,15 +1372,50 @@ function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): str
   </div>`;
 }
 
+function clearReviewReader(): void {
+  reviewReader?.setTarget(null);
+  reviewReaderWrap?.remove();
+  reviewEl?.querySelectorAll('.wv-c-diff.has-file-reader').forEach(el => el.classList.remove('has-file-reader'));
+}
+
+function syncReviewReader(entry: ReviewEntry | null): void {
+  if (!entry || !reviewReader || !reviewReaderWrap) {
+    clearReviewReader();
+    return;
+  }
+  const slot = reviewEl?.querySelector<HTMLElement>('[data-wv-reader-slot]');
+  if (!slot) {
+    clearReviewReader();
+    return;
+  }
+  if (reviewReaderWrap.parentElement !== slot) slot.append(reviewReaderWrap);
+  const projectId = state.projectId ?? '';
+  const diff = state.diff && state.diff.path === entry.path && state.diff.scope === entry.scope ? state.diff : null;
+  const diffCacheKey = `${entry.key}|${state.diffLoading}|${diff?.diff.length ?? -1}|${diff?.binary ? 1 : 0}|${diff?.truncated ? 1 : 0}|${state.diffError}`;
+  reviewReader.setTarget({
+    source: {type: 'git', projectId, path: entry.path, scope: entry.scope},
+    showDiff: true,
+    defaultMode: 'preview',
+    cacheKey: `${state.gitStatus?.stateToken ?? ''}|${diffCacheKey}`,
+    renderDiff(container) {
+      if (container.dataset.diffCacheKey === diffCacheKey && container.childElementCount > 0) return;
+      container.innerHTML = reviewDiffBodyHtml(entry, diff);
+      container.dataset.diffCacheKey = diffCacheKey;
+    },
+  });
+}
+
 function renderReview(): void {
   if (!reviewEl) return;
   if (!state.projectId) {
+    clearReviewReader();
     renderPreserving(reviewEl, `<div class="wv-review-empty"><button type="button" class="outline-button" data-wv-action="back-workbench">返回工作台</button>${emptyState('还没有选择项目', '在左侧选择或添加项目后，这里会显示该项目的 Git 差异、暂存与提交。')}</div>`);
     return;
   }
   const status = state.gitStatus;
   const entries = reviewEntries(status);
   if (status && !status.isRepo) {
+    clearReviewReader();
     const reason = status.reason === 'parent_repo'
       ? emptyState('项目位于上级 Git 仓库内', `当前目录没有独立的 .git${status.error ? `（${status.error}）` : ''}。请直接选择仓库根目录，或在终端中初始化后再试。`, '<button type="button" class="outline-button" data-wv-action="back-workbench" data-wv-focus="back-a">返回工作台</button>')
       : errorState('当前项目不是 Git 仓库', status.error || '初始化 Git 仓库后，变更、差异与提交会显示在这里。', '<button type="button" class="outline-button" data-wv-action="refresh-git" data-wv-focus="retry-git">重试</button>');
@@ -1360,6 +1424,7 @@ function renderReview(): void {
   }
   const entry = entries.find(item => item.key === state.activeKey) ?? null;
   renderPreserving(reviewEl, reviewShellHtml(entry, entries));
+  syncReviewReader(entry);
 }
 
 async function loadGitStatus(gen = state.generation, silent = false): Promise<void> {
@@ -1888,9 +1953,15 @@ function handleSubmit(event: SubmitEvent): void {
 /* ============================== 挂载 ============================== */
 
 let navigate: (view: WorkspaceView) => void = () => {};
+let reviewReader: FileReaderController | null = null;
+let reviewReaderWrap: HTMLElement | null = null;
 
 export function mountWorkspaceViews(options: WorkspaceViewsOptions): WorkspaceViewsController {
   navigate = options.navigate;
+  reviewReader?.dispose();
+  reviewReaderWrap = document.createElement('div');
+  reviewReaderWrap.className = 'wv-reader-slot';
+  reviewReader = mountFileReader(reviewReaderWrap);
   document.getElementById('workspace-views')?.remove();
   const shell = document.querySelector<HTMLElement>('.main-shell') ?? document.body;
   const root = document.createElement('div');

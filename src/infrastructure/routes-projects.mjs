@@ -1,9 +1,35 @@
-import { projectWorktrees, projectGit, projectGitSync, projectGitHub, sshWorkspace, projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
+import { projectWorktrees, projectGit, projectGitSync, projectGitHub, sshWorkspace, projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory, projectFileReaderContent, teamRoles, saveTeamRole, registerEmployee, updateEmployee, deleteEmployee, createProject, updateProject, createConversation, renameConversation, createMemory, updateMemory, deleteMemory, createDepartment, updateDepartment, addRepository, prepareIntegration, applyIntegration } from '../../control-plane.mjs';
 import { get, post, configLimit, messageLimit } from './route-definition.mjs';
 
 const editorSaveLimit = [2 * 1024 * 1024, true];
 
+function sendReaderBytes(res, result) {
+  const name = encodeURIComponent(result.name).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+  res.writeHead(200, {
+    'Content-Type': result.mime,
+    'Content-Length': result.bytes.byteLength,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Content-Disposition': `inline; filename*=UTF-8''${name}`,
+    'X-ApiX-Source': result.source === 'index' ? 'index' : 'worktree',
+    'X-ApiX-Sha256': result.sha256,
+  });
+  res.end(result.bytes);
+}
+
 export const projectsRoutes = [
+  // 本地轻量阅读器原始内容（严格所有者校验，staged 读索引而非工作区）
+  get(/^\/api\/projects\/([^/]+)\/files\/reader-content$/, ({m, query, res}) => {
+    sendReaderBytes(res, projectFileReaderContent(m[1], query.get('path') ?? ''));
+  }, { strictOwner: true, raw: true }),
+  get(/^\/api\/projects\/([^/]+)\/git\/file-content$/, async ({m, query, res}) => {
+    sendReaderBytes(res, await projectGit.getReaderContent(m[1], {
+      path: query.get('path') ?? '',
+      scope: query.get('scope') ?? 'unstaged',
+    }));
+  }, { strictOwner: true, raw: true }),
   post(/^\/api\/projects\/([^/]+)\/files\/save$/,({m,body})=>projectFileSave(m[1],body),editorSaveLimit,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/files\/create$/,({m,body})=>projectFileCreate(m[1],body),editorSaveLimit,{strictOwner:true}),
   post(/^\/api\/projects\/([^/]+)\/files\/rename$/,({m,body})=>projectFileRename(m[1],body),configLimit,{strictOwner:true}),

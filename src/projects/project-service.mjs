@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sensitiveMemory } from '../../dist/src/assistant/project-memory.js';
 import { projectDirectory, sameProjectDirectory } from './project-folders.mjs';
 import { listProjectFiles, readProjectFilePreview } from './project-files.mjs';
+import { readWorkspaceReaderFile } from './file-reader.mjs';
 import {
   saveProjectFile,
   createProjectEntry,
@@ -96,6 +97,12 @@ export function createProjectService({ db, row, rows, now }, ensureMailbox) {
     return readProjectFilePreview(project.path, relativePath);
   }
 
+  function projectFileReaderContent(projectId, relativePath = '') {
+    const project = row('SELECT * FROM projects WHERE id=?', projectId);
+    if (!project) throw new Error('项目不存在');
+    return readWorkspaceReaderFile(project.path, relativePath);
+  }
+
   function requireProject(projectId) {
     const project = row('SELECT * FROM projects WHERE id=?', projectId);
     if (!project) throw new Error('项目不存在');
@@ -142,6 +149,7 @@ export function createProjectService({ db, row, rows, now }, ensureMailbox) {
     saveProjectProfile,
     projectFileTree,
     projectFileContent,
+    projectFileReaderContent,
     projectFileSave,
     projectFileCreate,
     projectFileRename,

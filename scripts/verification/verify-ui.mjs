@@ -97,6 +97,11 @@ async function verifyWorkspace(page) {
   for (const width of [1280,764,390,320]) {
     await page.setViewportSize({width,height:width===320?568:800});
     assert(await page.locator('.assistant-main').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    for (const selector of ['#assistant-checkpoints-toggle','#assistant-input']) {
+      await page.locator(selector).click({trial:true, timeout:5000});
+      const box = await page.locator(selector).boundingBox();
+      assert(box && box.width > 0 && box.height > 0 && box.x >= -1 && box.x + box.width <= width+1 && box.y >= -1 && box.y + box.height <= page.viewportSize().height+1, selector+' '+width+' '+JSON.stringify(box));
+    }
     await page.locator('#assistant-mode-hint').scrollIntoViewIfNeeded();
     assert(await page.locator('#assistant-mode-hint').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight+1));
     const tools = page.locator('#assistant-tools summary');

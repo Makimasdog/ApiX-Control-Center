@@ -150,6 +150,7 @@ test("P0 task lifecycle, both adapters, stop, review, and restart history", asyn
 test("schema migration releases a pending task from version 1 exactly once", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "apix-os-migrate-"));
   const port = await freePort();
+  const legacyPath = await isolatedProject(dataDir);
   const projectId = "legacy-project";
   const taskId = "legacy-task";
   const approvalId = "legacy-approval";
@@ -161,7 +162,7 @@ test("schema migration releases a pending task from version 1 exactly once", asy
     CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
     CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), runtime TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE approvals (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), action TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT);`);
-  old.prepare("INSERT INTO projects VALUES (?,?,?,?,?)").run(projectId, "Legacy", root, "", new Date().toISOString());
+  old.prepare("INSERT INTO projects VALUES (?,?,?,?,?)").run(projectId, "Legacy", legacyPath, "", new Date().toISOString());
   old.prepare("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,?)").run(taskId, projectId, "pi", "inspect", "awaiting_approval", "", new Date().toISOString(), new Date().toISOString());
   old.prepare("INSERT INTO approvals VALUES (?,?,?,?,?,?)").run(approvalId, taskId, "start-agent-in-project", "pending", new Date().toISOString(), null);
   // 用真实模块建表语句补出决策门，避免在测试里抄一份 DDL；迁移必须关掉这张历史卡。
@@ -176,6 +177,7 @@ test("schema migration releases a pending task from version 1 exactly once", asy
         approval: db.prepare("SELECT status,resolved_at FROM approvals WHERE id=?").get(approvalId),
         gate: db.prepare("SELECT state,answered_by FROM decision_gates WHERE id=?").get(gateId),
         events: db.prepare("SELECT COUNT(*) AS n FROM apix_ledger WHERE aggregate_id=? AND kind='task.status_changed' AND json_extract(payload,'$.reason')='migration-auto-allow'").get(taskId).n,
+        queued: db.prepare("SELECT json_extract(payload,'$.status') AS status FROM apix_ledger WHERE aggregate_id=? AND kind='task.status_changed' AND json_extract(payload,'$.reason')='migration-auto-allow'").get(taskId)?.status,
         version: db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE version=17").get().n,
       };
     } finally { db.close(); }
@@ -187,14 +189,16 @@ test("schema migration releases a pending task from version 1 exactly once", asy
     // 历史待审任务按默认全自动放行：审批通过并留下放行时间、审批卡关闭、账本记 queued。
     // 迁移后的队列复核会立刻派发这个任务（本夹具的运行时可用），所以线上状态可能已越过 queued。
     assert.notEqual(migrated.tasks.find((item) => item.id === taskId).status, "awaiting_approval");
-    assert(["queued", "running", "completed", "accepted"].includes(migrated.tasks.find((item) => item.id === taskId).status));
-    assert.equal(migrated.approvals.find((item) => item.id === approvalId).target_path, root);
+    const current = migrated.tasks.find(item => item.id === taskId);
+    assert(["queued", "running", "completed", "accepted"].includes(current.status), `迁移后状态 ${current.status} ${current.result?.slice(0,120)}`);
+    assert.equal(migrated.approvals.find((item) => item.id === approvalId).target_path, legacyPath);
     const released = readLegacy();
     assert.equal(released.approval.status, "approved");
     assert.ok(released.approval.resolved_at, "审批应补上 resolved_at");
     assert.equal(released.gate.state, "closed");
     assert.equal(released.gate.answered_by, "auto");
     assert.equal(released.events, 1, "迁移应只写一条放行事件");
+    assert.equal(released.queued, "queued");
     assert.equal(released.version, 1);
     assert.equal(migrated.employees.length, 0);
     assert.equal(migrated.conversations.length, 1);

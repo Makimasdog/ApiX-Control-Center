@@ -5,6 +5,8 @@ import { git } from './git.mjs';
 import { generateLocalCommitSuggestion, getCommitGraphLog } from './project-git-plus.mjs';
 import { createProjectGitStashMerge } from './project-git-stash-merge.mjs';
 import { createProjectGitHunks, inspectDiffHunks } from './project-git-hunks.mjs';
+import { isSensitiveProjectPath } from './project-editor.mjs';
+import { classifyReaderFile, maxReaderBytesForKind, packageReaderContent, readerError, readWorkspaceReaderFile } from './file-reader.mjs';
 
 const real = realpathSync.native;
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
@@ -336,6 +338,73 @@ export function createProjectGit({ project, permissions, dataDir }) {
     return { projectId: id, path: safePath, scope, binary: false, ...clipped, hunkInfo: inspectDiffHunks({ raw, path: safePath, scope, binary: false, truncated: clipped.truncated, conflicted: scope === 'conflict' }) };
   }
 
+  async function getReaderContent(id, { path: filePath, scope = 'unstaged' } = {}) {
+    if (!['staged', 'unstaged', 'untracked', 'conflict'].includes(scope)) {
+      throw readerError('预览范围无效', 400, 'INVALID_SCOPE');
+    }
+    const { repo } = await requireRepo(id);
+    const safePath = validateFilePath(repo.root, filePath);
+    if (isSensitiveProjectPath(safePath)) {
+      throw readerError('敏感文件受保护，禁止预览内容', 403, 'SENSITIVE_FILE');
+    }
+
+    // 非暂存范围一律读工作区当前文件；暂存范围严格读索引 stage 0，绝不回退到工作区。
+    if (scope !== 'staged') {
+      return readWorkspaceReaderFile(repo.root, safePath);
+    }
+
+    const classified = classifyReaderFile(safePath);
+    if (!classified) {
+      packageReaderContent(safePath, Buffer.alloc(0), 'index');
+    }
+
+    let listing;
+    try {
+      listing = await run(repo.root, ['ls-files', '--stage', '-z', '--', safePath], { encoding: 'utf8' });
+    } catch {
+      throw readerError('读取 Git 暂存区索引失败', 400, 'GIT_INDEX_READ_FAILED');
+    }
+    const entries = String(listing).split('\0').filter(Boolean).map(record => {
+      const tab = record.indexOf('\t');
+      if (tab < 0) return null;
+      const fields = record.slice(0, tab).split(' ');
+      return { oid: fields[1] ?? '', stage: fields[2] ?? '', path: record.slice(tab + 1) };
+    }).filter(item => item && item.path === safePath);
+
+    const stageZero = entries.find(item => item.stage === '0');
+    if (!stageZero || !/^[0-9a-f]{40,64}$/i.test(stageZero.oid)) {
+      if (entries.length) throw readerError('该文件在索引中存在未解决冲突，无法读取暂存版本', 409, 'GIT_CONFLICT_INDEX');
+      throw readerError('该文件在暂存区中已删除或不存在，没有可预览的暂存内容', 404, 'INDEX_BLOB_NOT_FOUND');
+    }
+
+    const limit = maxReaderBytesForKind(classified.kind);
+    let sizeRaw;
+    try {
+      sizeRaw = await run(repo.root, ['cat-file', '-s', stageZero.oid], { encoding: 'utf8' });
+    } catch {
+      throw readerError('读取 Git 暂存对象大小失败', 400, 'GIT_BLOB_SIZE_FAILED');
+    }
+    const byteSize = Number(String(sizeRaw).trim());
+    if (!Number.isSafeInteger(byteSize) || byteSize < 0) {
+      throw readerError('Git 暂存对象大小无效', 400, 'GIT_BLOB_SIZE_INVALID');
+    }
+    if (byteSize > limit) {
+      throw readerError(`暂存文件超出预览大小上限（${Math.round(limit / (1024 * 1024))} MB）`, 413, 'FILE_TOO_LARGE');
+    }
+
+    let raw;
+    try {
+      raw = await run(repo.root, ['cat-file', 'blob', stageZero.oid], {
+        encoding: 'buffer',
+        maxBuffer: limit + 4096,
+        timeout: 20000,
+      });
+    } catch {
+      throw readerError('读取 Git 暂存文件内容失败', 400, 'GIT_BLOB_READ_FAILED');
+    }
+    return packageReaderContent(safePath, Buffer.isBuffer(raw) ? raw : Buffer.from(raw), 'index');
+  }
+
   async function getLog(id, { limit = 40 } = {}) {
     const { repo } = await requireRepo(id);
     const result = await getCommitGraphLog(run, repo.root, { limit });
@@ -453,6 +522,7 @@ export function createProjectGit({ project, permissions, dataDir }) {
   return {
     getStatus,
     getDiff,
+    getReaderContent,
     getLog,
     getCommitSuggestion,
     stageFiles,

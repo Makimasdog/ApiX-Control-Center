@@ -1,0 +1,513 @@
+/* 本地轻量文件阅读器样式：全部使用主题 token，兼容 13 主题与 390px 窄屏 */
+
+.file-reader {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface, #fff);
+  color: var(--text-primary, #151a21);
+  font-size: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.file-reader[hidden] {
+  display: none !important;
+}
+
+.file-reader-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface, #fff);
+  flex-shrink: 0;
+}
+
+.file-reader-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-inset, var(--surface-hover, #f3f4f6));
+}
+
+.file-reader-source-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-inset, var(--surface-hover, #f3f4f6));
+  color: var(--text-secondary, #4b5563);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-reader-source-badge[data-source-kind="index"] {
+  border-color: var(--accent, #655cf0);
+  background: var(--accent-subtle, color-mix(in srgb, var(--accent, #655cf0) 12%, transparent));
+  color: var(--accent, #655cf0);
+  font-weight: 600;
+}
+
+.file-reader-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.file-reader-controls[hidden] {
+  display: none !important;
+}
+
+.file-reader-search-group,
+.file-reader-page-group,
+.file-reader-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.file-reader-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary, #151a21);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.file-reader-btn:hover:not(:disabled) {
+  background: var(--surface-hover, var(--surface-inset, #f1f3f7));
+  border-color: var(--border);
+}
+.file-reader-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.file-reader-modes .file-reader-mode-btn.is-active {
+  background: var(--surface, #fff);
+  border-color: var(--border);
+  color: var(--accent, #655cf0);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+.file-reader-refresh {
+  border-color: var(--border);
+  color: var(--text-secondary, #4b5563);
+}
+
+.file-reader-input {
+  height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-control, var(--border));
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  color: var(--text-primary, #151a21);
+  font: inherit;
+  font-size: 12px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.file-reader-search-input {
+  width: 132px;
+  max-width: 32vw;
+}
+.file-reader-page-input {
+  width: 46px;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+.file-reader-page-input::-webkit-outer-spin-button,
+.file-reader-page-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.file-reader-search-status,
+.file-reader-page-total,
+.file-reader-zoom-label {
+  color: var(--text-muted, var(--text-secondary));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.file-reader-zoom-label {
+  min-width: 40px;
+  text-align: center;
+}
+
+.file-reader-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: auto;
+  background: var(--surface-inset, var(--surface-hover, #f4f5f7));
+  box-sizing: border-box;
+}
+
+.file-reader-pdf-scroll {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 16px 12px 28px;
+  box-sizing: border-box;
+}
+
+.file-reader-page {
+  position: relative;
+  flex-shrink: 0;
+  background: #ffffff;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 20%);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.file-reader-canvas {
+  display: block;
+  position: relative;
+  z-index: 0;
+}
+
+/* PDF.js TextLayer 必需样式（限定在阅读器页面内） */
+.file-reader-page .textLayer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 1;
+  pointer-events: auto;
+}
+.file-reader-page .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.file-reader-page .textLayer > :not(.markedContent),
+.file-reader-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+}
+.file-reader-page .textLayer span.markedContent {
+  top: 0;
+  height: 0;
+}
+.file-reader-page .textLayer span[role="img"] {
+  user-select: none;
+  cursor: default;
+}
+.file-reader-page .textLayer ::selection {
+  background: color-mix(in srgb, var(--accent, #3b62f0), transparent 65%);
+}
+.file-reader-page .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+
+.reader-search-rect {
+  position: absolute;
+  z-index: 2;
+  background: rgb(255 196 0 / 0.36);
+  border: 1px solid rgb(235 160 0 / 0.65);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.reader-search-rect.is-current {
+  background: rgb(255 150 0 / 0.5);
+  border-color: #e06d00;
+  box-shadow: 0 0 0 1px #e06d00;
+}
+
+/* 图片与 SVG 预览 */
+.file-reader-image-stage {
+  display: flex;
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
+  height: max-content;
+}
+.file-reader-image-pad {
+  margin: auto;
+  padding: 18px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.file-reader-image {
+  display: block;
+  background: repeating-conic-gradient(var(--surface, #fff) 0% 25%, var(--surface-inset, #eef0f4) 0% 50%) 50% / 16px 16px;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 14%);
+  border-radius: 4px;
+  user-select: none;
+}
+
+.file-reader-inline-loading {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  margin: 0;
+  color: var(--text-muted, var(--text-secondary));
+}
+
+/* Markdown 源码与预览 */
+.file-reader-source {
+  margin: 0;
+  padding: 14px 16px 28px;
+  font-family: var(--font-mono, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--surface);
+  min-height: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+  user-select: text;
+}
+
+.file-reader-markdown {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 16px 20px 36px;
+  background: var(--surface);
+  color: var(--text-primary);
+  line-height: 1.65;
+  font-size: 13px;
+  min-height: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.file-reader-markdown h1,
+.file-reader-markdown h2,
+.file-reader-markdown h3,
+.file-reader-markdown h4 {
+  margin: 1.2em 0 0.55em;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+.file-reader-markdown h1 { font-size: 22px; }
+.file-reader-markdown h2 { font-size: 18px; }
+.file-reader-markdown h3 { font-size: 15px; }
+.file-reader-markdown p { margin: 0.65em 0; }
+.file-reader-markdown ul,
+.file-reader-markdown ol { padding-left: 22px; margin: 0.6em 0; }
+.file-reader-markdown blockquote {
+  margin: 0.8em 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-inset, var(--surface-hover));
+  color: var(--text-secondary);
+  border-radius: 0 6px 6px 0;
+}
+.file-reader-markdown code {
+  font-family: var(--font-mono, Consolas, monospace);
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-inset, var(--surface-hover));
+}
+.file-reader-markdown pre {
+  margin: 0.8em 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface-inset, var(--surface-hover));
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+.file-reader-markdown pre code {
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+}
+.file-reader-markdown table {
+  border-collapse: collapse;
+  margin: 0.8em 0;
+  max-width: 100%;
+}
+.file-reader-markdown th,
+.file-reader-markdown td {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  text-align: left;
+}
+.file-reader-markdown th {
+  background: var(--surface-inset, var(--surface-hover));
+}
+.file-reader-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.2em 0;
+}
+.file-reader-markdown .reader-md-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+.file-reader-markdown .reader-md-link {
+  color: var(--accent);
+  text-decoration: underline dotted;
+  cursor: default;
+}
+.file-reader-markdown .reader-md-img-blocked,
+.file-reader-markdown .reader-md-html-blocked {
+  display: inline;
+  color: var(--text-muted, var(--text-secondary));
+  font-size: 0.92em;
+}
+.file-reader-markdown .reader-md-html-blocked {
+  background: var(--surface-inset, var(--surface-hover));
+}
+
+.file-reader-diff-host {
+  display: block;
+  min-width: 0;
+  background: var(--surface);
+}
+.file-reader-diff-host .git-diff-code {
+  margin: 0;
+  padding: 8px 0;
+  font-family: var(--font-mono, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.file-reader-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 180px;
+  height: 100%;
+  padding: 24px 18px;
+  text-align: center;
+  color: var(--text-muted, var(--text-secondary));
+  box-sizing: border-box;
+}
+.file-reader-notice strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.file-reader-notice p {
+  margin: 0;
+  max-width: 460px;
+  line-height: 1.6;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.file-reader-notice.is-sensitive strong,
+.file-reader-notice.is-oversize strong,
+.file-reader-notice.is-error strong {
+  color: var(--danger, #d4380d);
+}
+
+/* 文件树编辑器与 Git 面板中的阅读器容器 */
+.editor-reader-mount {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.editor-reader-mount:not([hidden]) {
+  display: flex;
+}
+.editor-reader-mount > .file-reader {
+  flex: 1 1 auto;
+}
+
+.git-reader-slot,
+.wv-reader-slot {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+[data-git-diff-preview].has-file-reader {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.wv-c-diff.has-file-reader {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+@media (max-width: 860px) {
+  .wv-c-diff.has-file-reader {
+    flex: 1 0 380px;
+    min-height: 380px;
+  }
+  .wv-c-main:has(.wv-c-diff.has-file-reader) {
+    min-height: 560px;
+  }
+}
+
+@media (max-width: 520px) {
+  .file-reader-bar {
+    padding: 5px 6px;
+    gap: 5px 6px;
+  }
+  .file-reader-source-badge {
+    order: initial;
+    flex: 0 1 auto;
+    max-width: 44%;
+  }
+  .file-reader-controls {
+    flex: 1 1 auto;
+  }
+  .file-reader-search-input {
+    width: 100px;
+    max-width: 30vw;
+  }
+  .file-reader-search-group {
+    gap: 2px;
+  }
+  .file-reader-wide-btn {
+    padding: 2px 5px;
+  }
+  .file-reader-markdown {
+    padding: 12px 12px 28px;
+    font-size: 13px;
+  }
+}

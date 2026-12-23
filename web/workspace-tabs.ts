@@ -17,6 +17,20 @@ export function mountWorkspaceTabs(
   let project = '';
   let active = '';
   const terminals = mountTerminals(root,()=>project,(id,title)=>open({kind:'terminal',id,title:title??'终端 '+id}));
+  let ide = false;
+  let dockOpen = false;
+  function latest(...kinds:Tab['kind'][]) {
+    const id = recent.slice().reverse().find(id=>kinds.includes(tabs.get(id)!.kind));
+    return id ? tabs.get(id) : undefined;
+  }
+  function syncPanes(focusTerminal = false) {
+    const selected = tabs.get(active);
+    const doc = ide ? latest('file','diff') : selected;
+    root.classList.toggle('reading-file',doc?.kind==='file');
+    root.classList.toggle('reading-git-diff',doc?.kind==='diff');
+    const terminal = ide ? (dockOpen ? latest('terminal') : undefined) : selected;
+    terminals.show(terminal?.kind==='terminal'?terminal.id:'',focusTerminal);
+  }
   function selectTab(tab:Tab) {
     if(tab.kind==='terminal') open(tab);
     else select(tab);
@@ -32,8 +46,8 @@ export function mountWorkspaceTabs(
     const focused = list.contains(document.activeElement);
     list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
       <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>${dirtyTabs.has(id)?'<span class="workspace-tab-dirty" title="未保存">●</span>':''}
-      </button>` + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
+        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>` + (dirtyTabs.has(id)?'<span class="workspace-tab-dirty" title="未保存">●</span>':'') +
+      '</button>' + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     if(focused) current?.focus({preventScroll:true});
     revealActive();
@@ -42,9 +56,8 @@ export function mountWorkspaceTabs(
     active = key(tab);
     tabs.set(active,tab);
     recent = [...recent.filter(id=>id!==active),active];
-    root.classList.toggle('reading-file',tab.kind==='file');
-    root.classList.toggle('reading-git-diff',tab.kind==='diff');
-    terminals.show(tab.kind==='terminal'?tab.id:'');
+    if(tab.kind==='terminal') dockOpen = true;
+    syncPanes(tab.kind==='terminal');
     render();
   }
   function remove(id:string) {
@@ -57,9 +70,12 @@ export function mountWorkspaceTabs(
     if(options.canClose && !options.canClose(tab)) return;
     if(tab.kind==='terminal') terminals.close(tab.id);
     dirtyTabs.delete(id);
+    const closingDocument = ide && latest('file','diff')===tab;
     remove(id);
-    if(id===active) selectTab(tabs.get(recent.at(-1)??'') ?? {kind:'chat',id:'',title:'主对话'});
-    else render();
+    const previous = latest('file','diff');
+    if(closingDocument && previous) selectTab(previous);
+    else if(id===active) selectTab(tabs.get(recent.at(-1)??'') ?? {kind:'chat',id:'',title:'主对话'});
+    else { syncPanes(); render(); }
   }
   back.onclick = () => {
     const previous = tabs.get(recent.at(-2)??'');
@@ -70,7 +86,7 @@ export function mountWorkspaceTabs(
     if(!button) return;
     if(button.dataset.dismiss) close(button.dataset.dismiss);
     const tab = tabs.get(button.dataset.tab??'');
-    if(tab && key(tab)!==active) selectTab(tab);
+    if(tab && (key(tab)!==active || (ide && tab.kind==='terminal'))) selectTab(tab);
   };
   list.onkeydown = event => {
     const items = [...tabs.values()];
@@ -83,6 +99,16 @@ export function mountWorkspaceTabs(
     list.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
   };
   return {
+    setIde(enabled:boolean) {
+      if(ide===enabled) return;
+      ide = enabled;
+      syncPanes();
+    },
+    collapseDock() {
+      dockOpen = false;
+      if(tabs.get(active)?.kind==='terminal') open(latest('file','diff','chat') ?? {kind:'chat',id:'',title:'主对话'});
+      else syncPanes();
+    },
     chat(projectId:string,id:string,title?:string) {
       if(project!==projectId) {
         terminals.clear();
@@ -114,9 +140,9 @@ export function mountWorkspaceTabs(
       if (active===oldKey) active = newKey;
       render();
     },
-    closeFile() { if(tabs.get(active)?.kind==='file') close(active); },
+    closeFile() { const tab = ide ? latest('file') : tabs.get(active); if(tab?.kind==='file') close(key(tab)); },
     diff(id:string,title:string) { open({kind:'diff',id,title}); },
-    closeDiff() { if(tabs.get(active)?.kind==='diff') close(active); },
+    closeDiff() { const tab = ide ? latest('diff') : tabs.get(active); if(tab?.kind==='diff') close(key(tab)); },
     forget(id:string) { remove('chat:'+id); render(); },
     returnToChat() {
       const id = recent.filter(item=>item.startsWith('chat:')).at(-1);

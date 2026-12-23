@@ -1,5 +1,6 @@
 import {sessionAccess} from './session-tools.js';
 import {mountSessionHandoff} from './session-handoff.js';
+import {mountWorkspaceIde} from './workspace-ide.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
 import {mountTaskTelemetry} from './task-telemetry.js';
 import {draftStore,externalTargetCandidates,workspaceStateStore,type DraftScope,type RightPanelKind} from './workspace-continuity.js';
@@ -110,6 +111,8 @@ let blankTab=false;
 let projectId='',current:Session|null=null,threadId='',active=false,loading=false,generation=0,lastRequest='',lastChildAttention='',posting=false;
 let restoringProjectState=false,restoredScrollFor='',secretToastShown='';
 let mentionPicker:ComposerMentionHandle|null=null;
+const ide=mountWorkspaceIde(root);
+const inIde=()=>document.body.dataset.workspaceView==='IDE';
 const tabs=mountWorkspaceTabs(root,tab=>{
   if(tab.kind==='file') { void filesController.openFile(tab.id); return; }
   if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict'); return; }
@@ -133,6 +136,7 @@ const filesController=mountProjectFiles($('#assistant-files-pane'),{
   previewHost:$('.assistant-header'),
   onFile:path=>{
     tabs.file(path);
+    if(inIde())ide.reveal('editor');
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'file',id:path,title:path});
   },
   onCloseFile:path=>{
@@ -149,13 +153,17 @@ const filesController=mountProjectFiles($('#assistant-files-pane'),{
       workspaceStateStore.setActiveTab(projectId,{kind:'file',id:newPath,title:newPath});
     }
   },
+  onSaved:()=>{if(inIde())void gitController.refresh();},
   onInsertDraft:(snippet)=>{
     const input=$<HTMLTextAreaElement>('#assistant-input');
     const existing=input.value.trim();
     input.value=existing?`${existing}\n\n${snippet}`:snippet;
     input.dispatchEvent(new Event('input',{bubbles:true}));
-    tabs.returnToChat();
-    if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+    if(inIde())ide.reveal('chat');
+    else {
+      tabs.returnToChat();
+      if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+    }
     input.focus();
   },
   onStatus:message=>toast(message),
@@ -306,7 +314,7 @@ const terminalDockStatus=$('#ws-terminal-dock-status');
 // 跨过抽屉断点或切回终端时，原先并排的面板不能覆盖终端工具条。
 const drawerLayout=matchMedia('(max-width: 1200px)');
 function revealTerminal(){
-  if(!drawerLayout.matches || !root.classList.contains('using-terminal'))return;
+  if(inIde() || !drawerLayout.matches || !root.classList.contains('using-terminal'))return;
   if(filesController.isOpen())filesController.setOpen(false);
   if(gitController.isOpen())gitController.setOpen(false);
   if(root.classList.contains('show-inspector')){
@@ -325,6 +333,7 @@ function syncTerminalDock(){
   if(root.classList.contains('ws-terminal-collapsed')===open)root.classList.toggle('ws-terminal-collapsed',!open);
 }
 function collapseTerminal(){
+  if(inIde()){tabs.collapseDock();return;}
   tabs.returnToChat();
 }
 terminalDockToggle?.addEventListener('click',()=>{
@@ -1537,9 +1546,12 @@ $('#assistant-deny').addEventListener('click',()=>{const dialog=$<HTMLDialogElem
 $('#assistant-memory').addEventListener('submit',event=>{event.preventDefault();if(!current)return;const data=new FormData(event.currentTarget as HTMLFormElement),title=String(data.get('title')),content=String(data.get('content')),old=current.notes.find(n=>n.title===title);void api<Session>('/api/assistant/sessions/'+current.id+'/memory',{title,content,version:old?.version??0}).then(applyCurrent).catch(error);});
 root.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLElement>('[data-approve-note]');if(button&&current)void api<Session>('/api/assistant/sessions/'+current.id+'/memory',{title:button.dataset.approveNote,version:Number(button.dataset.version),approve:true}).then(applyCurrent).catch(error);});
 document.addEventListener('apix:workspace-view',()=>{
-  active=document.body.dataset.workspaceView==='A'&&root.classList.contains('active-page');
+  ide.setEnabled(inIde());
+  filesController.setIde(inIde());
+  tabs.setIde(inIde());
+  active=(inIde()||document.body.dataset.workspaceView==='A')&&root.classList.contains('active-page');
   if(active){
-    if(root.classList.contains('show-git'))void gitController.refresh();
+    if(inIde()||root.classList.contains('show-git'))void gitController.refresh();
     void refresh();
   }
 });
