@@ -40,7 +40,8 @@ test('标题与选项一律转义，不能把模型文本当标记渲染', () =>
 
 test('推荐选项带标记，已停止提醒的门显示说明', () => {
   const html = decisionGatesView(view({visible: [gate({options: ['retry', 'abandon'], recommend: 'retry', givenUp: true, attempts: 9})]}));
-  assert.match(html, /retry · 推荐/);
+  assert.match(html, /重试任务/);
+  assert.match(html, /data-gate-value="retry"[^>]*>重试任务（retry） · 推荐</);
   assert.match(html, /已停止提醒/);
 });
 

@@ -29,6 +29,32 @@ import {createHash} from 'node:crypto';
 export const moduleSchemas: Record<string, string> = {
   // 来源：src/agents/employee-insights.ts
   "agents-employee-insights": `CREATE TABLE IF NOT EXISTS apix_run_usage(run_id TEXT PRIMARY KEY REFERENCES runs(id),input_tokens INTEGER,output_tokens INTEGER,cached_tokens INTEGER,source TEXT NOT NULL,updated_at TEXT NOT NULL)`,
+  // 来源：src/agents/direct-chat.mjs
+  "agents-direct-chat": `CREATE TABLE IF NOT EXISTS external_chat_threads(
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    agent_id TEXT NOT NULL, title TEXT NOT NULL, native_session_id TEXT NOT NULL, session_dir TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS external_chat_threads_project ON external_chat_threads(project_id,updated_at);
+    CREATE TABLE IF NOT EXISTS external_chat_messages(
+    id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES external_chat_threads(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '',
+    tools_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'done', error TEXT,
+    version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS external_chat_messages_thread ON external_chat_messages(thread_id);
+    CREATE TABLE IF NOT EXISTS external_chat_turns(
+    id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES external_chat_threads(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, runtime TEXT NOT NULL,
+    prompt TEXT NOT NULL, user_message_id TEXT REFERENCES external_chat_messages(id) ON DELETE CASCADE,
+    assistant_message_id TEXT REFERENCES external_chat_messages(id) ON DELETE CASCADE, retry_of TEXT,
+    request_id TEXT, status TEXT NOT NULL, queue_reason TEXT, permission_mode TEXT NOT NULL,
+    manager_version INTEGER NOT NULL, employee_version INTEGER NOT NULL, prompt_hash TEXT NOT NULL,
+    approved_by TEXT, reservation_id TEXT, pid INTEGER, exit_code INTEGER, stop_evidence TEXT, error TEXT,
+    input_tokens INTEGER, output_tokens INTEGER, version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS external_chat_turns_thread ON external_chat_turns(thread_id);
+    CREATE INDEX IF NOT EXISTS external_chat_turns_project_status ON external_chat_turns(project_id,status);
+    CREATE UNIQUE INDEX IF NOT EXISTS external_chat_turns_running_thread ON external_chat_turns(thread_id) WHERE status IN ('running','stopping');
+    CREATE UNIQUE INDEX IF NOT EXISTS external_chat_turns_request ON external_chat_turns(project_id,request_id) WHERE request_id IS NOT NULL;`,
   // 来源：src/agents/runtime-adapters.ts
   "agents-runtime-adapters": `CREATE TABLE IF NOT EXISTS apix_adapters(id TEXT PRIMARY KEY,name TEXT NOT NULL,executable TEXT NOT NULL,args_json TEXT NOT NULL,format TEXT NOT NULL)`,
   // 来源：src/agents/runtime-controller.ts

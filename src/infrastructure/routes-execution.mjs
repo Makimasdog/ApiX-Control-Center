@@ -1,4 +1,4 @@
-import { acpSessionCandidates, acpEmployeeOptions, createAcpSessionTask, resolveApproval, stopRun, acceptTask, freezeHistoricalDelivery, createAgentSessionTurn, recoverTask } from '../../control-plane.mjs';
+import { acpSessionCandidates, acpEmployeeOptions, createAcpSessionTask, resolveApproval, stopRun, acceptTask, freezeHistoricalDelivery, createAgentSessionTurn, recoverTask, taskRecoveryState, taskRecoveryAction } from '../../control-plane.mjs';
 import { get, post, messageLimit, configLimit } from './route-definition.mjs';
 
 export const executionRoutes = [
@@ -12,6 +12,8 @@ export const executionRoutes = [
   post(/^\/api\/tasks\/([^/]+)\/delivery$/,({m,body})=>freezeHistoricalDelivery(m[1],body),configLimit),
   // 任务恢复（从失败状态重试）
   post(/^\/api\/tasks\/([^/]+)\/recovery$/,async({m,body})=>recoverTask(m[1],body)),
+  get(/^\/api\/tasks\/([^/]+)\/recovery-state$/,({m})=>taskRecoveryState(m[1]),{strictOwner:true}),
+  post(/^\/api\/tasks\/([^/]+)\/recovery-action$/,({m,body})=>taskRecoveryAction(m[1],body),configLimit,{strictOwner:true}),
   post(/^\/api\/agent-sessions\/turns$/,({body})=>createAgentSessionTurn(body),messageLimit),
   // ACP 续跑：默认模式的独立入口。列出项目下可续跑 ACP 员工、查询其会话，并创建绑定该会话的直属任务。
   // 不开放通用旧 /api/tasks，也不依赖本机旧 CLI；任务仍走既有审批、预算与全授权路径。

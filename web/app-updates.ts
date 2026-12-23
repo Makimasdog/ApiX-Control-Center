@@ -2,6 +2,8 @@ import {html} from './html.js';
 
 type RunMode='desktop'|'desktop-dev'|'source';
 type UpdateChannel='stable'|'beta';
+type UpdateAuthMode='anonymous'|'gh';
+type UpdateStatus='update_available'|'up_to_date'|'no_beta'|'no_release'|'access_denied'|'gh_unavailable'|'network_error';
 
 type VersionInfo={
   currentVersion:string;
@@ -20,8 +22,10 @@ type UpdateCheckResult={
   channel:UpdateChannel;
   currentVersion:string;
   mode:RunMode;
-  status:'update_available'|'up_to_date'|'no_beta'|'no_release'|'network_error';
+  authMode?:UpdateAuthMode;
+  status:UpdateStatus;
   latestVersion?:string|null;
+  aheadOfChannel?:boolean;
   tagName?:string;
   publishedAt?:string|null;
   releaseUrl?:string|null;
@@ -29,6 +33,11 @@ type UpdateCheckResult={
   windowsInstaller?:InstallerAsset|null;
   untrustedLinkBlocked?:boolean;
   sourceNotice?:string|null;
+  suggestedChannel?:UpdateChannel|null;
+  suggestedVersion?:string|null;
+  httpStatus?:number|null;
+  reasonCode?:string|null;
+  detail?:string;
   error?:string;
   checkedAt?:string;
 };
@@ -42,10 +51,17 @@ const modeLabels:Record<RunMode,string>={
   source:'源码运行',
 };
 
+const channelLabels:Record<UpdateChannel,string>={
+  stable:'正式版',
+  beta:'Beta 测试版',
+};
+
 function isTrustedUrl(value:unknown):value is string{
   if(typeof value!=='string')return false;
+  const trimmed=value.trim();
+  if(trimmed!==value||/[\s\u0000-\u001f\u007f]/.test(trimmed))return false;
   try{
-    const parsed=new URL(value);
+    const parsed=new URL(trimmed);
     if(parsed.protocol!=='https:')return false;
     if(parsed.hostname.toLowerCase()!=='github.com')return false;
     if(parsed.port||parsed.username||parsed.password)return false;
@@ -62,56 +78,124 @@ function formatSize(bytes:number|null){
   return `（${mb.toFixed(1)} MB）`;
 }
 
-function renderResult(result:UpdateCheckResult){
-  const notices:string[]=[];
+function renderNotes(result:UpdateCheckResult,extraNotes:string[]=[]){
+  const parts:string[]=[];
   if(result.untrustedLinkBlocked){
-    notices.push(html`<p class="updates-note is-warning">检测到非官方 Release 链接，已屏蔽；请仅通过下方官方地址查看。</p>`);
+    parts.push(html`<p class="updates-note is-warning">检测到非官方 Release 链接，已屏蔽；请仅通过官方地址手动查看。</p>`);
   }
   if(result.sourceNotice){
-    notices.push(html`<p class="updates-note">${result.sourceNotice}</p>`);
+    parts.push(html`<p class="updates-note">${result.sourceNotice}</p>`);
   }
+  for(const note of extraNotes){
+    if(note)parts.push(html`<p class="updates-note">${note}</p>`);
+  }
+  if(result.detail){
+    parts.push(html`<p class="updates-note">接口详情：${result.detail}</p>`);
+  }
+  return parts.join('');
+}
 
+function renderResult(result:UpdateCheckResult){
+  const label=channelLabels[result.channel];
+  const authNote=result.authMode==='gh'?'本次使用本机 gh 登录会话只读查询（仅 GET github.com）。':'本次为匿名查询（未使用任何登录凭证）。';
   const releaseLink=isTrustedUrl(result.releaseUrl)
     ?html`<a class="updates-link" href="${result.releaseUrl}" target="_blank" rel="noopener noreferrer">查看 ${result.tagName??`v${result.latestVersion??''}`} 官方 Release</a>`
     :'';
-  const installerLink=result.windowsInstaller&&isTrustedUrl(result.windowsInstaller.url)
-    ?html`<a class="updates-link" href="${result.windowsInstaller.url}" target="_blank" rel="noopener noreferrer">下载 ${result.windowsInstaller.name}${formatSize(result.windowsInstaller.size)}</a>`
+  const linksRow=(links:string[])=>links.some(Boolean)
+    ?'<div class="updates-links">'+links.join('')+'</div>'
     :'';
-  const linksRow=releaseLink||installerLink
-    ?'<div class="updates-links">'+releaseLink+installerLink+'</div>'
-    :'';
-  const extra=linksRow+notices.join('');
 
   if(result.status==='update_available'){
-    const label=result.channel==='beta'?'Beta 测试版':'正式版';
+    const installerLink=result.windowsInstaller&&isTrustedUrl(result.windowsInstaller.url)
+      ?html`<a class="updates-link" href="${result.windowsInstaller.url}" target="_blank" rel="noopener noreferrer">下载 ${result.windowsInstaller.name}${formatSize(result.windowsInstaller.size)}</a>`
+      :'';
     return '<div class="updates-result is-available">'
-      +html`<p><strong>发现新的${label}：v${result.latestVersion??''}</strong>（当前版本 v${result.currentVersion}）。点击链接将在浏览器打开官方页面，不会静默下载或执行安装。</p>`
-      +extra
+      +html`<p class="updates-result-title"><strong>${result.channel==='beta'?'Beta 测试版':'正式版'}更新可用：v${result.latestVersion??''}</strong>（当前版本 v${result.currentVersion}）。</p>`
+      +'<p class="updates-note">点击链接将在浏览器打开官方页面核对后下载，本页不会静默下载或执行安装包。</p>'
+      +linksRow([releaseLink,installerLink])
+      +renderNotes(result,[authNote])
       +'</div>';
   }
+
   if(result.status==='up_to_date'){
-    const label=result.channel==='beta'?'Beta 测试版':'正式版';
+    if(result.aheadOfChannel){
+      return '<div class="updates-result is-current">'
+        +html`<p class="updates-result-title"><strong>当前版本 v${result.currentVersion} 已高于最新正式版 v${result.latestVersion??''}，无需降级</strong></p>`
+        +html`<p>你正在使用预发布版本，${label}通道的最新版本为 v${result.latestVersion??''}。为避免预发布回退，本页不会提供较低版本的下载按钮。</p>`
+        +(releaseLink?linksRow([releaseLink]):'')
+        +renderNotes(result,[authNote])
+        +'</div>';
+    }
     return '<div class="updates-result is-current">'
-      +html`<p><strong>当前已是${label}最新版本</strong>（v${result.currentVersion}${result.latestVersion?`，官方最新 v${result.latestVersion}`:''}）。</p>`
-      +extra
+      +html`<p class="updates-result-title"><strong>${result.channel==='beta'?'当前 Beta 测试版':'当前正式版'}已是最新版本</strong>（当前 v${result.currentVersion}${result.latestVersion?`，官方最新 v${result.latestVersion}`:''}）。</p>`
+      +(releaseLink?linksRow([releaseLink]):'')
+      +renderNotes(result,[authNote])
       +'</div>';
   }
-  if(result.status==='no_beta'){
+
+  if(result.status==='no_beta'||result.status==='no_release'){
+    const otherLabel=result.channel==='beta'?channelLabels.stable:channelLabels.beta;
+    const suggested=result.suggestedChannel&&result.suggestedVersion
+      ?html`<p class="updates-note">仓库中已有${otherLabel} v${result.suggestedVersion}，如需查看可切换通道。</p>`
+      :'';
+    const switchButton=result.suggestedChannel
+      ?`<div class="updates-links"><button type="button" class="outline-button" data-updates-switch-channel="${result.suggestedChannel}">检查${otherLabel}</button></div>`
+      :'';
+    const title=result.status==='no_beta'?'官方仓库暂无 Beta 测试版 Release':'官方仓库暂无正式版（Stable）Release';
+    const desc=result.status==='no_beta'
+      ?'仓库当前可以访问，但尚未发布标记为 prerelease 且版本号合法的预发行版本；不会虚构 Beta 版本号。'
+      :'仓库当前可以访问，但没有已发布的正式版（非 prerelease）Release；不会把预发行版当作正式版。';
     return '<div class="updates-result is-muted">'
-      +'<p><strong>当前暂无官方 Beta 测试版。</strong>官方仓库尚未发布标记为 prerelease 的测试版本，不会虚构版本号。</p>'
-      +notices.join('')
+      +html`<p class="updates-result-title"><strong>${title}</strong></p>`
+      +html`<p>${desc}</p>`
+      +suggested
+      +switchButton
+      +renderNotes(result,['也可直接使用下方“手动获取路径”前往官方 Release 页面查看。',authNote])
       +'</div>';
   }
-  if(result.status==='no_release'){
-    return '<div class="updates-result is-muted">'
-      +'<p><strong>当前暂无可用的官方正式版 Release。</strong>你可以直接打开官方页面查看最新动态。</p>'
-      +notices.join('')
+
+  if(result.status==='access_denied'){
+    const codePart=typeof result.httpStatus==='number'?html`（HTTP ${result.httpStatus}）`:'';
+    const title=result.authMode==='gh'
+      ?'当前 gh 登录身份无权限查看官方 Release'
+      :'匿名身份无法查看官方 Release（权限不可见）';
+    const hint=result.authMode==='gh'
+      ?'请确认本机已执行 gh auth login，且该 GitHub 账号已被加入官方仓库协作者或团队；可先在终端运行 gh auth status 核对登录账号。'
+      :'私有仓库对匿名接口不可见（返回 404）。若你已在 gh 登录有权限的账号，可勾选上方 gh 授权后重新检查；也可以直接使用下方“手动获取路径”。';
+    return '<div class="updates-result is-warning">'
+      +'<p class="updates-result-title"><strong>'+title+'</strong>'+codePart+'</p>'
+      +html`<p>${result.error||'当前身份无权读取官方仓库 Release 信息，这不代表当前已是最新版本。'}</p>`
+      +renderNotes(result,[hint,'该结果只表示权限不可见，不代表“已是最新”，也未伪造任何版本号。',authNote])
       +'</div>';
   }
+
+  if(result.status==='gh_unavailable'){
+    return '<div class="updates-result is-warning">'
+      +'<p class="updates-result-title"><strong>本机 gh 授权工具不可用</strong></p>'
+      +html`<p>${result.error||'未检测到本机 gh CLI，请先安装并登录，或取消勾选改用手动获取路径。'}</p>`
+      +renderNotes(result,['取消勾选“使用本机 gh 授权”后，仍可使用官方 Release 页面手动获取。',authNote])
+      +'</div>';
+  }
+
   return '<div class="updates-result is-error">'
-    +html`<p><strong>检查更新失败：</strong>${result.error??'网络连接异常，请稍后重试。'}</p>`
-    +notices.join('')
+    +html`<p class="updates-result-title"><strong>检查更新失败：</strong>${result.error||'网络连接异常，请稍后重试。'}</p>`
+    +renderNotes(result,['网络或服务异常不会改变本地版本，也不会被当作“已是最新”；可稍后重试或使用下方手动获取路径。',authNote])
     +'</div>';
+}
+
+function manualGuideHtml(){
+  return html`<div class="updates-manual-head">
+    <strong>手动获取路径</strong>
+    <span>普通体验者无需在 ApiX 内授权 gh，按以下步骤手动下载</span>
+  </div>
+  <ol class="updates-manual-steps">
+    <li>在浏览器中先登录<strong>已被授予该仓库权限</strong>的 GitHub 账号。仓库为私有状态时，未登录或无权限账号直接打开官方页面也会看到 404。</li>
+    <li>打开 <a class="updates-link" data-updates-manual-link href="${OFFICIAL_RELEASES_FALLBACK}" target="_blank" rel="noopener noreferrer">官方 Release 页面</a>，在对应版本的 Assets 中下载 Windows x64 安装包（文件名以 「-x64.exe」 结尾）。</li>
+  </ol>
+  <div class="updates-copy-row">
+    <input type="text" readonly value="${OFFICIAL_RELEASES_FALLBACK}" data-updates-url-input aria-label="官方 Release 页面地址" />
+    <button type="button" class="outline-button" data-updates-copy>复制官方地址</button>
+  </div>`;
 }
 
 export function mountAppUpdates(container:HTMLElement|null){
@@ -137,17 +221,36 @@ export function mountAppUpdates(container:HTMLElement|null){
     </label>
     <button type="button" class="outline-button" data-updates-check>检查更新</button>
   </div>
+  <div class="updates-auth">
+    <label for="updates-use-gh">
+      <input type="checkbox" id="updates-use-gh" data-updates-use-gh />
+      使用本机已登录的 gh 授权只读查询（用于私有仓库）
+    </label>
+    <p class="updates-note">默认不勾选，不使用任何登录凭证；勾选后仅在你点击“检查更新”时调用本机 gh 向 github.com 发送只读 GET 请求，不内置凭证、不修改仓库。</p>
+  </div>
   <div class="updates-status" data-updates-status role="status" aria-live="polite">
-    <p class="updates-note">尚未检查更新。请选择通道后点击“检查更新”。</p>
-  </div>`;
+    <p class="updates-note">尚未检查更新。私有仓库下匿名检查会提示权限不可见（HTTP 404），这不是“已是最新”。</p>
+  </div>
+  <div class="updates-manual" data-updates-manual>`+manualGuideHtml()+`</div>`;
 
   const versionEl=container.querySelector<HTMLElement>('[data-updates-version]')!;
   const modeEl=container.querySelector<HTMLElement>('[data-updates-mode]')!;
   const officialLink=container.querySelector<HTMLAnchorElement>('[data-updates-official-link]')!;
+  const manualLink=container.querySelector<HTMLAnchorElement>('[data-updates-manual-link]')!;
+  const urlInput=container.querySelector<HTMLInputElement>('[data-updates-url-input]')!;
+  const copyButton=container.querySelector<HTMLButtonElement>('[data-updates-copy]')!;
   const channelSelect=container.querySelector<HTMLSelectElement>('[data-updates-channel]')!;
+  const useGhCheckbox=container.querySelector<HTMLInputElement>('[data-updates-use-gh]')!;
   const checkButton=container.querySelector<HTMLButtonElement>('[data-updates-check]')!;
   const statusEl=container.querySelector<HTMLElement>('[data-updates-status]')!;
   let checking=false;
+
+  const syncOfficialLinks=(url:unknown)=>{
+    const href=isTrustedUrl(url)?url.trim():OFFICIAL_RELEASES_FALLBACK;
+    officialLink.href=href;
+    manualLink.href=href;
+    urlInput.value=href;
+  };
 
   void fetch('/api/app-version',{headers:{Accept:'application/json'}}).then(async response=>{
     if(!response.ok)throw new Error(`HTTP ${response.status}`);
@@ -155,30 +258,27 @@ export function mountAppUpdates(container:HTMLElement|null){
     versionEl.textContent=`v${info.currentVersion}`;
     modeEl.textContent=modeLabels[info.mode]??modeLabels.source;
     modeEl.dataset.mode=info.mode;
-    officialLink.href=isTrustedUrl(info.releasesUrl)?info.releasesUrl:OFFICIAL_RELEASES_FALLBACK;
-    if(info.mode==='source'){
-      statusEl.innerHTML=html`<p class="updates-note">当前为源码运行版本，可通过 Git 或前往官方 Release 页面手动更新；点击“检查更新”仅查询版本状态。</p>`;
-    }else if(info.mode==='desktop-dev'){
-      statusEl.innerHTML=html`<p class="updates-note">当前为桌面开发模式，更新请通过 Git 同步源码；点击“检查更新”仅查询版本状态。</p>`;
-    }
+    syncOfficialLinks(info.releasesUrl);
   }).catch(()=>{
     versionEl.textContent='未知';
     modeEl.textContent='版本读取失败';
     modeEl.dataset.mode='unknown';
   });
 
-  checkButton.addEventListener('click',async()=>{
+  const runCheck=async()=>{
     if(checking)return;
     checking=true;
     checkButton.disabled=true;
     checkButton.textContent='正在检查…';
     const channel:UpdateChannel=channelSelect.value==='beta'?'beta':'stable';
-    statusEl.innerHTML=html`<p class="updates-note">正在检查官方 ${channel==='beta'?'Beta 测试版':'正式版'}…</p>`;
+    const authMode:UpdateAuthMode=useGhCheckbox.checked?'gh':'anonymous';
+    statusEl.innerHTML=html`<p class="updates-note">正在检查官方${channel==='beta'?' Beta 测试版':'正式版'}（${authMode==='gh'?'gh 授权':'匿名'}查询）…</p>`;
     try{
-      const response=await fetch(`/api/app-updates?channel=${encodeURIComponent(channel)}`,{headers:{Accept:'application/json'}});
+      const params=new URLSearchParams({channel,auth:authMode});
+      const response=await fetch(`/api/app-updates?${params.toString()}`,{headers:{Accept:'application/json'}});
       if(!response.ok)throw new Error(`HTTP ${response.status}`);
       const result=await response.json() as UpdateCheckResult;
-      if(isTrustedUrl(result.releasesPageUrl))officialLink.href=result.releasesPageUrl;
+      syncOfficialLinks(result.releasesPageUrl);
       statusEl.innerHTML=renderResult(result);
     }catch{
       statusEl.innerHTML=renderResult({
@@ -194,5 +294,35 @@ export function mountAppUpdates(container:HTMLElement|null){
       checkButton.disabled=false;
       checkButton.textContent='检查更新';
     }
+  };
+
+  checkButton.addEventListener('click',()=>{void runCheck();});
+  statusEl.addEventListener('click',event=>{
+    const target=event.target instanceof Element?event.target.closest<HTMLButtonElement>('[data-updates-switch-channel]'):null;
+    if(!target||checking)return;
+    const next=target.dataset.updatesSwitchChannel==='beta'?'beta':'stable';
+    channelSelect.value=next;
+    void runCheck();
+  });
+
+  copyButton.addEventListener('click',async()=>{
+    const url=urlInput.value;
+    let copied=false;
+    try{
+      if(typeof navigator!=='undefined'&&navigator.clipboard?.writeText){
+        await navigator.clipboard.writeText(url);
+        copied=true;
+      }
+    }catch{
+      copied=false;
+    }
+    if(!copied){
+      urlInput.focus();
+      urlInput.select();
+      copyButton.textContent='已选中，请 Ctrl+C';
+    }else{
+      copyButton.textContent='已复制';
+    }
+    window.setTimeout(()=>{copyButton.textContent='复制官方地址';},2000);
   });
 }

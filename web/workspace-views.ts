@@ -11,7 +11,9 @@ import {escapeHtml as esc} from './html.js';
 import {draftStore} from './workspace-continuity.js';
 import {confirmAction, emptyState, errorState, toast} from './ui.js';
 import type {GitFileEntry, GitStatusPayload} from './project-git.js';
+import {isReaderPreviewPath, mountFileReader, type FileReaderController} from './file-reader.js';
 import {buildHunkRevertConfirm, renderHunkDiffRows, renderHunkNotice, type GitDiffWithHunks, type ReviewHunkAction} from './workspace-review-hunks.js';
+import {BOARD_COLUMNS, classifyBoardColumn, isTaskNeedsMine, boardReasonText, buildSupersededSet, type BoardColumnId} from './task-recovery-model.js';
 
 export type WorkspaceView = 'A' | 'B' | 'C';
 
@@ -30,6 +32,9 @@ type Task = {
   status: string;
   runtime?: string;
   result?: string;
+  queue_reason?: string | null;
+  automatic_wait?: boolean;
+  resumes_task_id?: string | null;
   employee_id?: string | null;
   employee_name?: string | null;
   conversation_id?: string | null;
@@ -44,6 +49,9 @@ type Run = {
   runtime?: string;
   status: string;
   status_source?: string;
+  pid?: number | null;
+  exit_code?: number | null;
+  stop_evidence?: string | null;
   started_at?: string;
   ended_at?: string | null;
   runtime_phase?: string | null;
@@ -67,7 +75,39 @@ type Snapshot = {
   runs?: Run[];
   approvals?: Approval[];
   sessionPolicies?: {project_id:string;subject:string;mode:string}[];
-  employees?: {id: string; name: string}[];
+  employees?: {id: string; name: string; runtime?: string; enabled?: boolean}[];
+  runtimes?: {id: string; available?: boolean}[];
+};
+
+type PendingInteraction = {
+  id: string;
+  kind: string;
+  permissionVersion: string;
+  expiresAt: string;
+  request: {
+    questions?: {id?: string; question?: string}[];
+    answerFormat?: string;
+    [key: string]: unknown;
+  };
+};
+
+type RecoveryState = {
+  taskId: string;
+  projectId: string;
+  status: string;
+  managedActive: boolean;
+  processMayExist: boolean | null;
+  definitelyExited: boolean;
+  autoConcludable: boolean;
+  stopAssessment: string;
+  handoffStatus: string | null;
+  conflicts: string[];
+  canPlanRecover: boolean;
+  canDirectRetry: boolean;
+  supersedingTaskId: string | null;
+  latestRun: {id: string; status: string; statusSource: string | null; pid: number | null; exitCode: number | null; stopEvidence: string | null; startedAt: string | null; endedAt: string | null} | null;
+  pendingApprovals: {id: string; action?: string; status: string; created_at?: string}[];
+  pendingInteractions: PendingInteraction[];
 };
 
 type TaskDetails = {
@@ -80,7 +120,7 @@ type TaskDetails = {
 
 type DeliveryInfo = {fingerprint: string | null; error: string | null};
 
-type BoardFilter = 'all' | 'open' | 'done';
+type BoardFilter = 'all' | 'mine' | 'done-archive';
 type ReviewScope = 'staged' | 'unstaged' | 'untracked' | 'conflict';
 
 type ReviewEntry = {
@@ -93,14 +133,6 @@ type ReviewEntry = {
 
 type DiffRow = {kind: 'add' | 'del' | 'ctx' | 'meta' | 'hunk'; oldNo: string; newNo: string; sign: string; text: string};
 
-const BOARD_COLUMNS: {id: string; name: string; mark: string; statuses: string[]}[] = [
-  {id: 'todo', name: '待办', mark: '--text-muted', statuses: ['planned', 'awaiting_approval', 'queued']},
-  {id: 'doing', name: '进行中', mark: '--warning', statuses: ['running', 'stopping']},
-  {id: 'review', name: '待验收', mark: '--accent', statuses: ['completed']},
-  {id: 'attention', name: '需处理', mark: '--danger', statuses: ['failed', 'needs_revision', 'unknown', 'rejected', 'cancelled', 'blocked']},
-  {id: 'done', name: '已完成', mark: '--success', statuses: ['accepted']},
-];
-const FINISHED_STATUSES = new Set(['accepted']);
 const TASK_STATUS_LABELS: Record<string, string> = {
   planned: '已生成计划',
   queued: '等待依赖',
@@ -141,6 +173,12 @@ const state = {
   // B 任务看板
   filter: 'all' as BoardFilter,
   selectedTaskId: null as string | null,
+  recovery: null as RecoveryState | null,
+  recoveryFor: '',
+  recoveryLoading: false,
+  recoveryNotice: '',
+  retryDrafts: new Map<string, {employeeId: string; instruction: string}>(),
+  conflictFocusPath: null as string | null,
   boardSig: '',
   details: null as TaskDetails | null,
   detailsFor: '',
@@ -225,8 +263,20 @@ function statusLabel(status: string): string {
   return TASK_STATUS_LABELS[status] ?? status;
 }
 
-function isFinished(status: string): boolean {
-  return FINISHED_STATUSES.has(status);
+function latestRunFor(taskId: string): Run | null {
+  return runsForTask(taskId)[0] ?? null;
+}
+
+function supersededSet(): Set<string> {
+  return buildSupersededSet(projectTasks());
+}
+
+function taskNeedsMine(task: Task, superseded = supersededSet()): boolean {
+  return isTaskNeedsMine(task, latestRunFor(task.id), superseded);
+}
+
+function columnForTask(task: Task, superseded = supersededSet()): BoardColumnId | 'history' {
+  return classifyBoardColumn(task, latestRunFor(task.id), superseded);
 }
 
 function isActiveRun(run: Run): boolean {
@@ -236,6 +286,28 @@ function isActiveRun(run: Run): boolean {
 function projectInfo(): ProjectInfo | null {
   if (!state.projectId) return null;
   return state.snapshot?.projects?.find(project => project.id === state.projectId) ?? {id: state.projectId, name: state.projectId};
+}
+
+function retryDraftFor(task: Task): {employeeId: string; instruction: string} {
+  const existing = state.retryDrafts.get(task.id);
+  if (existing) return existing;
+  const next = {employeeId: task.employee_id ?? '', instruction: ''};
+  state.retryDrafts.set(task.id, next);
+  return next;
+}
+
+function availableRetryEmployees(currentId: string): {id: string; name: string; runtime?: string}[] {
+  const snapshot = state.snapshot;
+  const list = (snapshot?.employees ?? []).filter(employee => {
+    if (employee.enabled === false) return false;
+    if (!snapshot?.runtimes || !employee.runtime) return true;
+    return snapshot.runtimes.some(runtime => runtime.id === employee.runtime && runtime.available !== false);
+  });
+  if (currentId && !list.some(item => item.id === currentId)) {
+    const current = snapshot?.employees?.find(employee => employee.id === currentId);
+    list.unshift({id: currentId, name: current?.name ?? currentId, runtime: current?.runtime});
+  }
+  return list;
 }
 
 function canReviewTask(task: Task): boolean {
@@ -314,6 +386,11 @@ function resetProjectState(): void {
   state.deliveryLoading = false;
   state.busyAction = '';
   state.actionError = '';
+  state.recovery = null;
+  state.recoveryFor = '';
+  state.recoveryLoading = false;
+  state.recoveryNotice = '';
+  state.conflictFocusPath = null;
   state.gitStatus = null;
   state.gitFor = '';
   state.gitLoading = false;
@@ -327,6 +404,7 @@ function resetProjectState(): void {
   state.gitBanner = null;
   gitToken++;
   diffToken++;
+  reviewReader?.setTarget(null);
 }
 
 /* ============================== 快照 ============================== */
@@ -356,7 +434,11 @@ function applySnapshot(data: Snapshot): void {
 }
 
 function visibleTasks(): Task[] {
-  return projectTasks().filter(task => state.filter === 'all' || (state.filter === 'done') === isFinished(task.status));
+  const superseded = supersededSet();
+  const tasks = projectTasks();
+  if (state.filter === 'done-archive') return tasks.filter(task => task.status === 'accepted' || columnForTask(task, superseded) === 'history');
+  if (state.filter === 'mine') return tasks.filter(task => taskNeedsMine(task, superseded));
+  return tasks.filter(task => columnForTask(task, superseded) !== 'history');
 }
 
 function syncBoardSelection(): void {
@@ -384,7 +466,7 @@ function boardSignature(): string {
   return JSON.stringify({
     project: projectId,
     projectName: snapshot?.projects?.find(p => p.id === projectId)?.name ?? '',
-    tasks: tasks.map(task => [task.id, task.status, task.prompt, task.result, task.employee_name, task.runtime, task.updated_at]),
+    tasks: tasks.map(task => [task.id, task.status, task.automatic_wait, task.queue_reason, task.prompt, task.result, task.employee_name, task.runtime, task.updated_at]),
     runs: (snapshot?.runs ?? []).filter(run => ids.has(run.task_id)).map(run => [run.id, run.task_id, run.status, run.ended_at, run.runtime_phase, run.pending_interactions]),
     approvals: (snapshot?.approvals ?? []).filter(a => ids.has(a.task_id)).map(a => [a.id, a.task_id, a.status]),
     policies: snapshot?.sessionPolicies,
@@ -394,6 +476,9 @@ function boardSignature(): string {
     detailsError: state.detailsError,
     actionError: state.actionError,
     busyAction: state.busyAction,
+    recovery: state.recovery ? [state.recovery.taskId, state.recovery.status, state.recovery.managedActive, state.recovery.processMayExist, state.recovery.stopAssessment, state.recovery.conflicts.length, state.recovery.pendingInteractions.map(item => item.id)] : null,
+    recoveryLoading: state.recoveryLoading,
+    recoveryNotice: state.recoveryNotice,
   });
 }
 
@@ -441,59 +526,164 @@ function boardCardHtml(task: Task, selectedId: string | null): string {
   const runs = runsForTask(task.id);
   const activeRun = runs.find(isActiveRun);
   const pending = runs.reduce((sum, run) => sum + (Number(run.pending_interactions) || 0), 0);
+  const hasConflict = Boolean(state.recovery?.taskId === task.id && (state.recovery.conflicts.length || state.recovery.handoffStatus === 'conflict'));
+  const column = columnForTask(task);
+  const reasonShort: Record<string, string> = {
+    todo: '待执行',
+    doing: task.status === 'stopping' ? '正在确认停止' : '运行执行中',
+    waiting: task.automatic_wait ? '等待自动恢复' : task.queue_reason || '排队待调度',
+    confirm: task.status === 'running' ? '等待你回答或批准' : task.status === 'unknown' ? '进程状态待核实' : statusLabel(task.status),
+    review: '等待验收交付',
+    done: '已验收归档',
+  };
   const chips = [
     `<span class="wv-chip">${esc(task.employee_name || '未分配角色')}</span>`,
     task.runtime ? `<span class="wv-chip wv-mono">${esc(task.runtime)}</span>` : '',
-    activeRun ? `<span class="wv-chip wv-chip-live">${esc(RUN_STATUS_LABELS[activeRun.status] ?? activeRun.status)}</span>` : '',
-    pending > 0 ? `<span class="wv-chip wv-chip-warn">${pending} 项待处理</span>` : '',
-    `<span class="wv-chip wv-chip-dim">${esc(formatTime(task.created_at))}</span>`,
+    activeRun && task.status !== 'running' ? `<span class="wv-chip wv-chip-live">${esc(RUN_STATUS_LABELS[activeRun.status] ?? activeRun.status)}</span>` : '',
+    pending > 0 ? `<span class="wv-chip wv-chip-warn">${pending} 项待回答</span>` : '',
+    hasConflict ? '<span class="wv-chip wv-chip-warn">代码冲突</span>' : '',
+    `<span class="wv-chip wv-chip-dim">${esc(formatTime(task.updated_at ?? task.created_at))}</span>`,
   ].join('');
-  return `<button type="button" class="wv-card${task.id === selectedId ? ' is-active' : ''}" data-wv-action="select-task" data-task-id="${esc(task.id)}" data-wv-focus="task-${esc(task.id)}" aria-pressed="${task.id === selectedId}">
-    <span class="wv-card-meta"><span class="wv-mono">${esc(shortId(task.id))}</span><span class="wv-state-dot" data-status="${esc(task.status)}"></span><span>${esc(statusLabel(task.status))}</span></span>
+  return `<button type="button" class="wv-card${task.id === selectedId ? ' is-active' : ''}" data-column="${esc(column)}" data-wv-action="select-task" data-task-id="${esc(task.id)}" data-wv-focus="task-${esc(task.id)}" aria-pressed="${task.id === selectedId}">
+    <span class="wv-card-meta"><span>${esc(reasonShort[column as BoardColumnId] ?? statusLabel(task.status))}</span><span class="wv-grow"></span><span class="wv-state-dot" data-status="${esc(task.status)}"></span></span>
     <span class="wv-card-title">${esc(task.prompt || '（无任务描述）')}</span>
     <span class="wv-card-chips">${chips}</span>
   </button>`;
+}
+
+function techDetailsHtml(task: Task, run: Run | null, recovery: RecoveryState | null): string {
+  const pidText = recovery?.latestRun?.pid ? String(recovery.latestRun.pid) : run?.pid ? String(run.pid) : '无记录';
+  const processNote = recovery
+    ? recovery.processMayExist === null ? '未记录 PID，无法做存活探测' : recovery.processMayExist ? 'PID 当前有进程响应（可能原进程存活或 PID 复用）' : 'PID 已不存在（ESRCH）'
+    : '尚未探测';
+  return `<details class="wv-tech-details" data-wv-tech>
+    <summary>技术详情（运行标识 / 状态来源 / 进程证据）</summary>
+    <dl class="wv-meta-grid wv-meta-compact">
+      <div><dt>Task ID</dt><dd class="wv-mono">${esc(task.id)}</dd></div>
+      <div><dt>Run ID</dt><dd class="wv-mono">${esc(run?.id ?? '—')}</dd></div>
+      <div><dt>Task 状态</dt><dd class="wv-mono">${esc(task.status)}</dd></div>
+      <div><dt>Run 状态 / 来源</dt><dd class="wv-mono">${esc(run ? run.status + ' / ' + (run.status_source ?? '—') : '—')}</dd></div>
+      <div><dt>Runtime phase</dt><dd class="wv-mono">${esc(run?.runtime_phase ?? '—')}</dd></div>
+      <div><dt>PID / 探测</dt><dd>${esc(pidText)} · ${esc(processNote)}</dd></div>
+      <div><dt>Exit code</dt><dd class="wv-mono">${run && run.exit_code !== null && run.exit_code !== undefined ? String(run.exit_code) : '未记录'}</dd></div>
+      <div><dt>Stop evidence</dt><dd class="wv-mono">${esc(run?.stop_evidence ?? '—')}</dd></div>
+      <div><dt>Managed active</dt><dd class="wv-mono">${recovery ? String(recovery.managedActive) : '—'}</dd></div>
+      <div><dt>交接 / 冲突</dt><dd class="wv-mono">${esc(recovery?.handoffStatus ?? '—')}${recovery?.conflicts.length ? ' · ' + esc(recovery.conflicts.length + ' 文件冲突') : ''}</dd></div>
+      <div><dt>关联 ID</dt><dd class="wv-mono">${esc(task.plan_id ? 'plan:' + task.plan_id : task.conversation_id ? 'conv:' + task.conversation_id : '独立任务')}</dd></div>
+    </dl>
+  </details>`;
+}
+
+function questionTextOf(item: PendingInteraction): string {
+  const qs = Array.isArray(item.request.questions) ? item.request.questions : [];
+  if (qs.length) return qs.map(q => q.question ?? q.id ?? '').filter(Boolean).join('；');
+  const text = item.request.question ?? item.request.text ?? item.request.title;
+  return typeof text === 'string' && text.trim() ? text : item.kind === 'approval' ? 'Agent 请求执行一项需要授权的工具操作' : 'Agent 在等待你的回复';
+}
+
+function interactionsHtml(task: Task, recovery: RecoveryState | null, busy: string): string {
+  const items = recovery?.taskId === task.id ? recovery.pendingInteractions : [];
+  if (!items.length) return '';
+  const rows = items.map(item => {
+    if (item.kind === 'approval') {
+      return `<div class="wv-action-card wv-interaction-card" data-interaction-card="${esc(item.id)}">
+        <div class="wv-action-title">运行中操作审批</div>
+        <p class="wv-note">${esc(questionTextOf(item))}</p>
+        <div class="wv-btn-row">
+          <button type="button" class="primary-button wv-btn-sm" data-wv-action="answer-interaction" data-run-id="${esc(recovery?.latestRun?.id ?? '')}" data-interaction-id="${esc(item.id)}" data-permission-version="${esc(item.permissionVersion)}" data-decision="approve" ${busy ? 'disabled' : ''}>批准本次操作</button>
+          <button type="button" class="outline-button wv-btn-sm" data-wv-action="answer-interaction" data-run-id="${esc(recovery?.latestRun?.id ?? '')}" data-interaction-id="${esc(item.id)}" data-permission-version="${esc(item.permissionVersion)}" data-decision="deny" ${busy ? 'disabled' : ''}>拒绝本次操作</button>
+        </div>
+      </div>`;
+    }
+    const qs = Array.isArray(item.request.questions) && item.request.questions.length ? item.request.questions : [{question: questionTextOf(item)}];
+    const format = item.request.answerFormat === 'claude' || item.request.answerFormat === 'cli' ? 'text' : 'codex';
+    const inputs = qs.map((q, index) => {
+      const key = String(q.id ?? q.question ?? ('q' + index));
+      return `<label class="wv-q-label"><span>${esc(q.question ?? key)}</span><input type="text" maxlength="4000" data-q-key="${esc(key)}" placeholder="输入你的回答" ${busy ? 'disabled' : ''}></label>`;
+    }).join('');
+    return `<form class="wv-action-card wv-interaction-card" data-wv-interaction-form="1" data-run-id="${esc(recovery?.latestRun?.id ?? '')}" data-interaction-id="${esc(item.id)}" data-permission-version="${esc(item.permissionVersion)}" data-format="${format}">
+      <div class="wv-action-title">Agent 正在等待回答</div>
+      ${inputs}
+      <div class="wv-btn-row"><button type="submit" class="primary-button wv-btn-sm" ${busy ? 'disabled' : ''}>${busy === 'interaction' ? '正在提交…' : '提交回答'}</button></div>
+    </form>`;
+  }).join('');
+  return `<div class="wv-action-card wv-interaction-wrap"><div class="wv-action-title">就地回答与运行审批 <span class="wv-count">${items.length}</span></div>${rows}</div>`;
+}
+
+function conflictBlockHtml(task: Task, recovery: RecoveryState | null, busy: string): string {
+  const conflicts = recovery?.taskId === task.id ? recovery.conflicts : [];
+  const isConflict = conflicts.length > 0 || recovery?.handoffStatus === 'conflict' || (task.status === 'blocked' && Boolean(task.result && /冲突|conflict/i.test(task.result)));
+  if (!isConflict) return '';
+  const files = conflicts.length
+    ? `<ul class="wv-conflict-list">${conflicts.slice(0, 6).map(path => `<li><code>${esc(path)}</code><button type="button" class="text-action wv-btn-sm" data-wv-action="locate-conflict" data-task-id="${esc(task.id)}" data-path="${esc(path)}">定位</button></li>`).join('')}</ul>`
+    : '<p class="wv-note">当前交接记录存在代码合并冲突标记，前往代码审查可核对实际冲突文件。</p>';
+  return `<div class="wv-action-card wv-conflict-card">
+    <div class="wv-action-title">代码冲突处理</div>
+    <p class="wv-note">发生冲突的文件需要先核对解决，之后才能验收或按当前工作区恢复重试。</p>
+    ${files}
+    <div class="wv-btn-row"><button type="button" class="outline-button wv-btn-sm" data-wv-action="locate-conflict" data-task-id="${esc(task.id)}" ${busy ? 'disabled' : ''}>冲突定位（打开代码审查）</button></div>
+  </div>`;
+}
+
+function retryPanelHtml(task: Task, busy: string, label = '重试任务'): string {
+  const draft = retryDraftFor(task);
+  const employees = availableRetryEmployees(draft.employeeId || task.employee_id || '');
+  const options = employees.map(employee => `<option value="${esc(employee.id)}" ${employee.id === draft.employeeId ? 'selected' : ''}>${esc(employee.name)}${employee.runtime ? ' · ' + esc(employee.runtime) : ''}</option>`).join('');
+  const alternative = employees.find(employee => employee.id !== task.employee_id);
+  return `<div class="wv-retry-box">
+    <label class="wv-q-label"><span>执行 Agent（改选即可换 Agent）</span><select data-wv-retry-employee data-wv-focus="retry-emp-${esc(task.id)}" ${busy ? 'disabled' : ''}>${options}</select></label>
+    <input type="text" class="wv-retry-input" data-wv-retry-instruction="${esc(task.id)}" maxlength="4000" placeholder="可选：补充重试要求、失败线索或修改意见…" value="${esc(draft.instruction)}" ${busy ? 'disabled' : ''}>
+    <div class="wv-btn-row">
+      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : esc(label)}</button>
+      ${alternative ? `<button type="button" class="outline-button wv-btn-sm" data-wv-action="recovery-switch-retry" data-task-id="${esc(task.id)}" data-alt-employee="${esc(alternative.id)}" ${busy || !canReviewTask(task) ? 'disabled' : ''}>换 Agent（${esc(alternative.name)}）重试</button>` : ''}
+    </div>
+  </div>`;
 }
 
 function boardDockHtml(selected: Task | null): string {
   if (!selected) {
     const tasks = projectTasks();
     return `<section class="wv-dock" aria-label="任务详情"><div class="wv-dock-empty">${tasks.length
-      ? '选择上方任务卡片，查看真实任务状态、运行记录与可执行操作。'
+      ? '选择上方任务卡片，就地查看原因、技术证据并直接执行恢复、审批、验收或回答操作。'
       : '当前项目还没有任务。回到对话发起任务后，任务与运行状态会实时出现在看板上。'}</div></section>`;
   }
   const detailsKey = `${state.projectId}|${selected.id}`;
-  const details = state.detailsFor === detailsKey ? state.details : null;
-  const snapshotRuns = runsForTask(selected.id);
-  const runs = snapshotRuns;
-  const approvals = approvalsForTask(selected.id, details);
+  const detailLoaded = state.detailsFor === detailsKey && !state.detailsLoading && !state.detailsError;
+  const runs = runsForTask(selected.id);
+  const approvals = approvalsForTask(selected.id, state.detailsFor === detailsKey ? state.details : null);
   const pendingApproval = approvals.find(approval => approval.status === 'pending') ?? null;
   const activeRun = runs.find(isActiveRun) ?? null;
-  const detailLoaded = state.detailsFor === detailsKey && !state.detailsLoading && !state.detailsError;
+  const latestRun = latestRunFor(selected.id);
+  const recovery = state.recovery?.taskId === selected.id ? state.recovery : null;
   const deliveryReady = state.deliveryFor === detailsKey ? state.delivery : null;
   const busy = state.busyAction;
   const canWrite = canReviewTask(selected);
+  const disabledBusy = Boolean(busy);
 
   const actionBlocks: string[] = [];
+  const archived = columnForTask(selected) === 'history';
   if (pendingApproval && selected.status === 'awaiting_approval') {
     actionBlocks.push(`<div class="wv-action-card">
-      <div class="wv-action-title">等待批准${pendingApproval.action ? ` · ${esc(pendingApproval.action)}` : ''}</div>
-      <p class="wv-note">批准后任务会按既有权限与执行流程继续。</p>
+      <div class="wv-action-title">等待批准启动${pendingApproval.action ? ` · ${esc(pendingApproval.action)}` : ''}</div>
+      <p class="wv-note">批准后任务会按既有权限与执行流程继续；拒绝后任务标记为已拒绝并退入历史归档。</p>
       <div class="wv-btn-row">
-        <button type="button" class="primary-button wv-btn-sm" data-wv-action="approve-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="approve-${esc(pendingApproval.id)}" ${busy || !canWrite ? 'disabled' : ''}>${busy === 'approve' ? '正在批准…' : '批准'}</button>
-        <button type="button" class="outline-button wv-btn-sm" data-wv-action="reject-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="reject-${esc(pendingApproval.id)}" ${busy ? 'disabled' : ''}>${busy === 'reject' ? '正在拒绝…' : '拒绝'}</button>
+        <button type="button" class="primary-button wv-btn-sm" data-wv-action="approve-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="approve-${esc(pendingApproval.id)}" ${disabledBusy || !canWrite ? 'disabled' : ''}>${busy === 'approve' ? '正在批准…' : '批准并启动'}</button>
+        <button type="button" class="outline-button wv-btn-sm" data-wv-action="reject-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="reject-${esc(pendingApproval.id)}" ${disabledBusy ? 'disabled' : ''}>${busy === 'reject' ? '正在拒绝…' : '拒绝（退入历史）'}</button>
       </div>
     </div>`);
   }
-  if (activeRun && selected.status === 'running') {
+  if (activeRun && (selected.status === 'running' || selected.status === 'stopping')) {
     actionBlocks.push(`<div class="wv-action-card">
       <div class="wv-action-title">正在运行 · ${esc(activeRun.runtime || selected.runtime || '运行时')}</div>
-      <p class="wv-note">Run <span class="wv-mono">${esc(shortId(activeRun.id))}</span> · ${esc(RUN_STATUS_LABELS[activeRun.status] ?? activeRun.status)}${activeRun.runtime_phase ? ` · ${esc(activeRun.runtime_phase)}` : ''}</p>
+      <p class="wv-note">运行状态 ${esc(RUN_STATUS_LABELS[activeRun.status] ?? activeRun.status)}${activeRun.runtime_phase ? ` · ${esc(activeRun.runtime_phase)}` : ''}。停止会中断本服务管理的真实进程句柄，不按 PID 强杀。</p>
       <div class="wv-btn-row">
-        <button type="button" class="danger-button wv-btn-sm" data-wv-action="stop-run" data-run-id="${esc(activeRun.id)}" data-wv-focus="stop-${esc(activeRun.id)}" ${busy ? 'disabled' : ''}>${busy === 'stop' ? '正在请求停止…' : '停止本轮'}</button>
+        <button type="button" class="danger-button wv-btn-sm" data-wv-action="stop-run" data-run-id="${esc(activeRun.id)}" data-wv-focus="stop-${esc(activeRun.id)}" ${disabledBusy || activeRun.status === 'stopping' ? 'disabled' : ''}>${busy === 'stop' ? '正在请求停止…' : '停止本轮运行'}</button>
       </div>
     </div>`);
   }
+  actionBlocks.push(interactionsHtml(selected, recovery, busy));
+  actionBlocks.push(conflictBlockHtml(selected, recovery, busy));
+
   if (selected.status === 'completed') {
     const needsFingerprint = Boolean(selected.plan_id);
     const fingerprint = deliveryReady?.fingerprint ?? null;
@@ -515,31 +705,63 @@ function boardDockHtml(selected: Task | null): string {
         : `<p class="wv-note" role="status">正在读取任务详情与交付检查…</p>`}
       <div class="wv-btn-row">
         <button type="button" class="primary-button wv-btn-sm" data-wv-action="review-accept" data-task-id="${esc(selected.id)}" data-wv-focus="accept-${esc(selected.id)}" ${acceptDisabled ? 'disabled' : ''}>${busy === 'accept' ? '正在验收…' : '通过验收'}</button>
-        <button type="button" class="outline-button wv-btn-sm" data-wv-action="review-reject" data-task-id="${esc(selected.id)}" data-wv-focus="reject-task-${esc(selected.id)}" ${busy || !canWrite || !detailLoaded ? 'disabled' : ''}>${busy === 'reject-review' ? '正在提交…' : '需要修改'}</button>
+        <button type="button" class="outline-button wv-btn-sm" data-wv-action="review-reject" data-task-id="${esc(selected.id)}" data-wv-focus="reject-task-${esc(selected.id)}" ${disabledBusy || !canWrite || !detailLoaded ? 'disabled' : ''}>${busy === 'reject-review' ? '正在提交…' : '需要修改'}</button>
         ${deliveryError && needsFingerprint ? `<button type="button" class="text-action wv-btn-sm" data-wv-action="retry-delivery" data-task-id="${esc(selected.id)}" data-wv-focus="retry-delivery">重试交付检查</button>` : ''}
       </div>
     </div>`);
   }
-  if (['failed', 'needs_revision', 'cancelled', 'rejected', 'unknown', 'blocked'].includes(selected.status)) {
-    actionBlocks.push(`<div class="wv-action-card">
-      <div class="wv-action-title">需要回到对话处理</div>
-      <p class="wv-note">该任务当前为「${esc(statusLabel(selected.status))}」。请回到对话查看上下文并继续处理。</p>
+
+  if (selected.status === 'unknown' || selected.status === 'stopping') {
+    const assessment = recovery?.taskId === selected.id ? recovery.stopAssessment : '正在读取原进程与运行句柄状态…';
+    actionBlocks.push(`<div class="wv-action-card wv-recovery-card" data-wv-recovery-card="1">
+      <div class="wv-action-title">异常恢复 · 核实并安全结束</div>
+      <p class="wv-note" data-wv-stop-assessment>${esc(assessment)}</p>
+      ${recovery?.autoConcludable ? '<p class="wv-note wv-ok-note">系统已探测到进程退出的硬证据，点「核实状态」可自动安全收尾；也可以直接确认停止。</p>' : ''}
       <div class="wv-btn-row">
-        <button type="button" class="outline-button wv-btn-sm" data-wv-action="open-conversation" data-task-id="${esc(selected.id)}" data-wv-focus="open-chat-2" ${busy ? 'disabled' : ''}>${icon('chat')}回到对话</button>
+        <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-verify" data-task-id="${esc(selected.id)}" ${disabledBusy ? 'disabled' : ''}>${busy === 'recovery-verify' ? '正在核实…' : '核实状态'}</button>
+        <button type="button" class="outline-button wv-btn-sm" data-wv-action="recovery-confirm-stopped" data-task-id="${esc(selected.id)}" data-run-id="${esc(recovery?.latestRun?.id ?? latestRun?.id ?? '')}" ${disabledBusy || recovery?.managedActive ? 'disabled' : ''}>确认已停止并解锁</button>
+        ${recovery?.managedActive && latestRun ? `<button type="button" class="danger-button wv-btn-sm" data-wv-action="stop-run" data-run-id="${esc(latestRun.id)}" ${disabledBusy ? 'disabled' : ''}>先停止本轮进程</button>` : ''}
+      </div>
+      <div class="wv-subhead">重试或放弃（确认原进程已停止后执行）</div>
+      ${retryPanelHtml(selected, busy, '重试原任务')}
+      <div class="wv-btn-row">
+        <button type="button" class="danger-button wv-btn-sm" data-wv-action="recovery-abandon" data-task-id="${esc(selected.id)}" ${disabledBusy ? 'disabled' : ''}>${busy === 'recovery-abandon' ? '正在处理…' : '放弃任务（退入历史）'}</button>
       </div>
     </div>`);
-  }
-  if (selected.status === 'accepted') {
-    actionBlocks.push(`<p class="wv-note">任务已验收完成。</p>`);
+  } else if (!selected.automatic_wait && ['failed', 'needs_revision', 'blocked'].includes(selected.status)) {
+    actionBlocks.push(`<div class="wv-action-card wv-recovery-card" data-wv-recovery-card="1">
+      <div class="wv-action-title">就地恢复 · 重试 / 换 Agent / 放弃</div>
+      <p class="wv-note">${selected.status === 'failed' ? '失败原因见左侧「最近结果」，重试前会重新检查工作区与恢复指纹。' : selected.status === 'needs_revision' ? '可填写修改意见后重试原任务，或在「执行 Agent」改选其他角色。' : '解除阻塞原因后可重试；不会自动重放旧的未投递指导消息。'}</p>
+      ${retryPanelHtml(selected, busy, selected.status === 'needs_revision' ? '按修改意见重试' : '重试任务')}
+      <div class="wv-btn-row">
+        <button type="button" class="outline-button wv-btn-sm" data-wv-action="recovery-verify" data-task-id="${esc(selected.id)}" ${disabledBusy ? 'disabled' : ''}>核实当前状态</button>
+        <button type="button" class="danger-button wv-btn-sm" data-wv-action="recovery-abandon" data-task-id="${esc(selected.id)}" ${disabledBusy ? 'disabled' : ''}>${busy === 'recovery-abandon' ? '正在处理…' : '放弃任务（退入历史）'}</button>
+      </div>
+    </div>`);
+  } else if (['planned', 'queued'].includes(selected.status)) {
+    actionBlocks.push(`<div class="wv-action-card">
+      <div class="wv-action-title">待执行队列</div>
+      <p class="wv-note">尚未真正启动外部进程，可直接取消并退入历史归档，不再进入调度队列。</p>
+      <div class="wv-btn-row"><button type="button" class="outline-button wv-btn-sm" data-wv-action="recovery-abandon" data-task-id="${esc(selected.id)}" ${disabledBusy ? 'disabled' : ''}>取消任务（退入历史）</button></div>
+    </div>`);
+  } else if (selected.status === 'accepted') {
+    actionBlocks.push('<p class="wv-note">任务已验收完成，归档在已结束列。需要重做可通过下方重新发起。</p>');
+    actionBlocks.push(`<div class="wv-action-card">${retryPanelHtml(selected, busy, '重新发起')}</div>`);
+  } else if (selected.status === 'cancelled' || selected.status === 'rejected' || Boolean(state.recovery?.supersedingTaskId)) {
+    actionBlocks.push(`<div class="wv-action-card">
+      <div class="wv-action-title">${selected.status === 'rejected' ? '已拒绝归档' : '已结束归档'}</div>
+      <p class="wv-note">该记录已退入历史，不再出现在活动看板提醒中。会话发送已不再受此任务阻塞。</p>
+      ${selected.status === 'cancelled' ? retryPanelHtml(selected, busy, '重新发起该任务') : ''}
+    </div>`);
   }
   if (selected.status === 'awaiting_approval' && !pendingApproval) {
-    actionBlocks.push(`<p class="wv-note">等待批准记录同步；若长时间无变化，可刷新后再试。</p>`);
+    actionBlocks.push('<p class="wv-note">等待批准记录同步；若长时间无变化，可点击右上角刷新。</p>');
   }
 
   const runRows = runs.length
-    ? runs.map(run => `<li class="wv-run-row">
+    ? runs.slice(0, 8).map(run => `<li class="wv-run-row">
         <span class="wv-state-dot" data-status="${esc(run.status)}"></span>
-        <span class="wv-run-main"><strong>${esc(RUN_STATUS_LABELS[run.status] ?? run.status)}</strong><small class="wv-mono">${esc(shortId(run.id))}${run.runtime ? ` · ${esc(run.runtime)}` : ''}</small></span>
+        <span class="wv-run-main"><strong>${esc(RUN_STATUS_LABELS[run.status] ?? run.status)}</strong><small class="wv-mono">${esc(shortId(run.id))}${run.runtime ? ` · ${esc(run.runtime)}` : ''}${run.status_source ? ' · ' + esc(run.status_source) : ''}</small></span>
         <span class="wv-run-side">${esc(formatTime(run.started_at))}${Number(run.pending_interactions) > 0 ? ` · ${run.pending_interactions} 待处理` : ''}</span>
       </li>`).join('')
     : `<li class="wv-empty-line">还没有运行记录。</li>`;
@@ -551,6 +773,7 @@ function boardDockHtml(selected: Task | null): string {
       </li>`).join('')
     : '';
 
+  const reason = boardReasonText(selected, latestRun, supersededSet());
   return `<section class="wv-dock" aria-label="当前任务">
     <div class="wv-dock-col">
       <div class="wv-dock-head">
@@ -562,25 +785,27 @@ function boardDockHtml(selected: Task | null): string {
       </div>
       <div class="wv-dock-body" data-wv-scroll="task-detail">
         ${state.actionError ? `<div class="wv-inline-error" role="alert"><span>${esc(state.actionError)}</span></div>` : ''}
+        <div class="wv-reason-box" data-wv-reason><strong>为什么在这里</strong><p>${esc(reason)}</p></div>
         <p class="wv-task-prompt">${esc(selected.prompt || '（无任务描述）')}</p>
-        ${selected.result?.trim() ? `<div class="wv-result"><div class="wv-subhead">最近结果</div><pre>${esc(selected.result)}</pre></div>` : ''}
+        ${selected.result?.trim() ? `<div class="wv-result"><div class="wv-subhead">最近结果与错误信息</div><pre>${esc(selected.result)}</pre></div>` : ''}
         <dl class="wv-meta-grid">
-          <div><dt>任务 ID</dt><dd class="wv-mono">${esc(selected.id)}</dd></div>
-          <div><dt>负责角色</dt><dd>${esc(selected.employee_name || (selected.employee_id ? shortId(selected.employee_id) : '未分配'))}</dd></div>
+          <div><dt>负责角色</dt><dd>${esc(selected.employee_name || '未分配')}</dd></div>
           <div><dt>运行时</dt><dd class="wv-mono">${esc(selected.runtime || '—')}</dd></div>
           <div><dt>创建时间</dt><dd>${esc(formatTime(selected.created_at))}</dd></div>
           <div><dt>更新时间</dt><dd>${esc(formatTime(selected.updated_at))}</dd></div>
-          <div><dt>关联</dt><dd>${selected.plan_id ? `协作计划 ${esc(shortId(selected.plan_id))}` : selected.conversation_id ? `对话 ${esc(shortId(selected.conversation_id))}` : '独立任务'}</dd></div>
+          <div><dt>类型</dt><dd>${selected.plan_id ? '协作计划任务' : selected.conversation_id ? '外部直聊任务' : '独立任务'}</dd></div>
         </dl>
+        ${techDetailsHtml(selected, latestRun, recovery)}
         ${state.detailsLoading ? `<p class="wv-note" role="status">正在读取任务详情…</p>` : ''}
         ${state.detailsError ? `<div class="wv-inline-error" role="alert"><span>任务详情读取失败：${esc(state.detailsError)}</span><button type="button" class="outline-button wv-btn-sm" data-wv-action="retry-details" data-wv-focus="retry-details">重试</button></div>` : ''}
       </div>
     </div>
     <div class="wv-dock-col">
-      <div class="wv-dock-head">${icon('shield')}<strong>任务操作</strong><span class="wv-grow"></span><span class="wv-dock-sub">运行与审批</span></div>
+      <div class="wv-dock-head">${icon('shield')}<strong>就地处理与操作</strong><span class="wv-grow"></span><span class="wv-dock-sub">审批 · 恢复 · 验收</span></div>
       <div class="wv-dock-body" data-wv-scroll="task-actions">
-        ${!canWrite ? `<p class="wv-note wv-note-danger">当前项目处于只读状态，任务操作可能被服务端拒绝。</p>` : ''}
-        ${actionBlocks.join('') || `<p class="wv-note">当前状态没有需要在这里执行的操作。</p>`}
+        ${!canWrite ? `<p class="wv-note wv-note-danger">当前项目处于只读状态，写操作会被服务端拒绝。</p>` : ''}
+        ${state.recoveryNotice ? `<div class="wv-inline-note" role="status" data-wv-recovery-notice>${esc(state.recoveryNotice)}</div>` : ''}
+        ${archived ? '已归档，仅供查阅。' : actionBlocks.filter(Boolean).join('') || `<p class="wv-note">当前状态没有需要在这里执行的操作。</p>`}
         <div class="wv-subhead">运行记录 <span class="wv-count">${runs.length}</span></div>
         <ul class="wv-run-list">${runRows}</ul>
         ${approvalRows ? `<div class="wv-subhead">审批记录 <span class="wv-count">${approvals.length}</span></div><ul class="wv-run-list">${approvalRows}</ul>` : ''}
@@ -593,7 +818,8 @@ function renderBoard(): void {
   if (!boardEl) return;
   const project = projectInfo();
   const tasks = projectTasks();
-  const selected = tasks.find(task => task.id === state.selectedTaskId) ?? null;
+  const needsMineCount = tasks.filter(task => taskNeedsMine(task)).length;
+  const selected = visibleTasks().find(task => task.id === state.selectedTaskId) ?? null;
   const filtered = visibleTasks();
   let body: string;
   if (!state.projectId) {
@@ -602,18 +828,28 @@ function renderBoard(): void {
     body = `<div class="wv-board-empty">${errorState('任务读取失败', state.actionError, '<button type="button" class="outline-button" data-wv-action="retry-snapshot" data-wv-focus="retry-snapshot">重试</button>')}</div>`;
   } else if (!state.snapshot) {
     body = `<div class="wv-board-empty" role="status">正在读取任务与运行记录…</div>`;
+  } else if (state.filter === 'done-archive') {
+    const accepted = filtered.filter(task => task.status === 'accepted');
+    const historyItems = filtered.filter(task => task.status !== 'accepted');
+    const groupHtml = (title: string, list: Task[], emptyText: string) => `<section class="wv-archive-group"><div class="wv-subhead">${esc(title)} <span class="wv-count">${list.length}</span></div><div class="wv-archive-grid">${list.length ? list.map(task => boardCardHtml(task, state.selectedTaskId)).join('') : `<p class="wv-note">${esc(emptyText)}</p>`}</div></section>`;
+    body = `<div class="wv-board-scroll" data-wv-scroll="board"><div class="wv-archive-panel" data-wv-archive="1">
+      <p class="wv-note">已结束归档包含已验收任务，以及退到历史的「已取消 / 已拒绝 / 已被重试接续」任务。它们不再出现在活动看板六列和待办提醒里。</p>
+      ${groupHtml('已取消与已拒绝历史', historyItems, '暂无取消、拒绝或被接续的历史记录。')}
+      ${groupHtml('已验收完成', accepted, '暂无已验收归档的任务。')}
+    </div></div>${boardDockHtml(selected)}`;
   } else {
+    const superseded = supersededSet();
     const columns = BOARD_COLUMNS.map(column => {
-      const items = filtered.filter(task => column.statuses.includes(task.status));
+      const items = filtered.filter(task => classifyBoardColumn(task, latestRunFor(task.id), superseded) === column.id);
       const cards = items.length
         ? items.map(task => boardCardHtml(task, state.selectedTaskId)).join('')
         : '<p class="wv-col-empty">暂无任务</p>';
-      return `<section class="wv-col" style="--wv-mark:var(${column.mark})" aria-label="${esc(column.name)}">
+      return `<section class="wv-col" style="--wv-mark:var(${column.mark})" data-board-column="${column.id}" aria-label="${esc(column.name)}" title="${esc(column.hint)}">
         <header class="wv-col-head"><span class="wv-col-name">${esc(column.name)}</span><span class="wv-count">${items.length}</span></header>
         <div class="wv-col-cards">${cards}</div>
       </section>`;
     }).join('');
-    body = `<div class="wv-board-scroll" data-wv-scroll="board"><div class="wv-board-grid">${columns}</div></div>${boardDockHtml(selected)}`;
+    body = `<div class="wv-board-scroll" data-wv-scroll="board"><div class="wv-board-grid wv-board-grid-six">${columns}</div></div>${boardDockHtml(selected)}`;
   }
 
   const filterButton = (id: BoardFilter, label: string) =>
@@ -622,9 +858,10 @@ function renderBoard(): void {
   renderPreserving(boardEl, `<div class="wv-board-view">
     <header class="wv-board-head">
       <div class="wv-board-heading"><h2>任务看板</h2><span class="wv-head-sub">${esc(project ? project.name : '未选择项目')}${state.projectId ? ` · ${tasks.length} 个任务` : ''}</span></div>
+      <button type="button" class="wv-needs-pill${needsMineCount ? ' has-items' : ''}" data-wv-action="filter" data-filter="mine" data-wv-needs-count="${needsMineCount}" title="查看需要本人处理的任务">需我处理 <strong>${needsMineCount}</strong></button>
       <span class="wv-grow"></span>
       <div class="wv-seg" role="group" aria-label="看板筛选">
-        ${filterButton('all', '全部')}${filterButton('open', '未完成')}${filterButton('done', '已完成')}
+        ${filterButton('mine', '本人需处理')}${filterButton('all', '全部看板')}${filterButton('done-archive', '已结束归档')}
       </div>
       <button type="button" class="outline-button wv-btn-sm" data-wv-action="refresh-board" data-wv-focus="refresh-board" ${state.snapshotLoading ? 'disabled' : ''}>${state.snapshotLoading ? '刷新中…' : '刷新'}</button>
       <button type="button" class="primary-button wv-btn-sm" data-wv-action="back-workbench" data-wv-focus="back-a">${icon('chat')}回到对话</button>
@@ -634,8 +871,6 @@ function renderBoard(): void {
   state.boardSig = boardSignature();
 }
 
-/* -------- B：详情 / 交付 / 会话定位 -------- */
-
 async function loadDetails(taskId: string): Promise<void> {
   const project = state.projectId;
   if (!project) return;
@@ -644,6 +879,12 @@ async function loadDetails(taskId: string): Promise<void> {
   detailsAbort?.abort();
   const controller = new AbortController();
   detailsAbort = controller;
+  if (state.recoveryFor !== taskId) {
+    state.recovery = null;
+    state.recoveryFor = taskId;
+    state.recoveryNotice = '';
+    state.recoveryLoading = true;
+  }
   state.detailsFor = key;
   state.details = null;
   state.detailsLoading = true;
@@ -661,6 +902,7 @@ async function loadDetails(taskId: string): Promise<void> {
     state.details = (data ?? {}) as TaskDetails;
     state.detailsLoading = false;
     const task = projectTasks().find(item => item.id === taskId);
+    void loadRecoveryState(taskId);
     renderBoard();
     if (task?.status === 'completed') void loadDelivery(taskId);
   } catch (error) {
@@ -695,6 +937,107 @@ async function loadDelivery(taskId: string): Promise<void> {
     state.deliveryLoading = false;
     renderBoard();
   }
+}
+
+async function loadRecoveryState(taskId: string): Promise<void> {
+  const project = state.projectId;
+  const gen = state.generation;
+  state.recoveryFor = taskId;
+  state.recoveryLoading = true;
+  try {
+    const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/recovery-state`, {signal: AbortSignal.timeout(10000)});
+    const data = await readJson(response);
+    if (gen !== state.generation || state.projectId !== project || state.recoveryFor !== taskId) return;
+    state.recovery = response.ok && data ? data as RecoveryState : null;
+  } catch {
+    if (gen === state.generation && state.recoveryFor === taskId) state.recovery = null;
+  } finally {
+    if (gen === state.generation && state.recoveryFor === taskId) {
+      state.recoveryLoading = false;
+      renderBoard();
+    }
+  }
+}
+
+function notifyRecoveryChanged(): void {
+  document.dispatchEvent(new CustomEvent('apix:decision-gates-changed'));
+}
+
+async function runRecoveryOp(key: string, taskId: string, action: string, payload: Record<string, unknown> = {}): Promise<Record<string, unknown> | null> {
+  if (state.busyAction) return null;
+  const gen = state.generation;
+  state.busyAction = key;
+  state.actionError = '';
+  renderBoard();
+  try {
+    const result = await postJson<Record<string, unknown>>(`/api/tasks/${encodeURIComponent(taskId)}/recovery-action`, {action, ...payload});
+    if (gen !== state.generation) return result;
+    state.recoveryNotice = typeof result.message === 'string' ? result.message : '操作已完成';
+    if (result.state) state.recovery = result.state as RecoveryState;
+    toast(typeof result.message === 'string' && result.message ? result.message.slice(0, 90) : '操作已完成');
+    state.busyAction = '';
+    notifyRecoveryChanged();
+    await fetchSnapshot(gen, true);
+    if (gen === state.generation && state.projectId && state.selectedTaskId === taskId) await loadDetails(taskId);
+    else renderBoard();
+    return result;
+  } catch (error) {
+    if (gen !== state.generation) return null;
+    state.busyAction = '';
+    state.actionError = errorText(error);
+    toast(state.actionError);
+    renderBoard();
+    return null;
+  }
+}
+
+async function answerRuntimeInteraction(runId: string, interactionId: string, permissionVersion: string, answer: Record<string, unknown>, taskId: string): Promise<void> {
+  if (state.busyAction || !runId || !interactionId || !taskId) return;
+  const gen = state.generation;
+  state.busyAction = 'interaction';
+  state.actionError = '';
+  renderBoard();
+  try {
+    await postJson(`/api/runs/${encodeURIComponent(runId)}/interactions/${encodeURIComponent(interactionId)}/answer`, {
+      requestId: crypto.randomUUID(),
+      answer,
+      expectedPermissionVersion: permissionVersion,
+    });
+    if (gen !== state.generation) return;
+    state.busyAction = '';
+    state.recoveryNotice = '回答已提交，运行将继续处理。';
+    toast('已提交回答');
+    notifyRecoveryChanged();
+    await fetchSnapshot(gen, true);
+    if (gen === state.generation && state.selectedTaskId === taskId) await loadDetails(taskId);
+  } catch (error) {
+    if (gen !== state.generation) return;
+    state.busyAction = '';
+    state.actionError = errorText(error);
+    toast(state.actionError);
+    renderBoard();
+  }
+}
+
+function submitInteractionAnswer(form: HTMLFormElement): void {
+  const runId = form.dataset.runId ?? '';
+  const interactionId = form.dataset.interactionId ?? '';
+  const permissionVersion = form.dataset.permissionVersion ?? '';
+  const answers: Record<string, unknown> = {};
+  let missing = false;
+  for (const input of form.querySelectorAll<HTMLInputElement>('input[data-q-key]')) {
+    const value = input.value.trim();
+    if (!value) missing = true;
+    answers[input.dataset.qKey ?? ''] = form.dataset.format === 'text' ? value : {answers: [value]};
+  }
+  if (missing) { toast('请填写每一项问题的回答后再提交'); return; }
+  void answerRuntimeInteraction(runId, interactionId, permissionVersion, {answers}, state.selectedTaskId ?? '');
+}
+
+function locateConflictFiles(path?: string): void {
+  state.conflictFocusPath = path ?? null;
+  navigate('C');
+  if (!state.gitLoading) void loadGitStatus(state.generation);
 }
 
 function openConversation(task: Task): void {
@@ -882,6 +1225,26 @@ function queueHtml(status: GitStatusPayload | null, entries: ReviewEntry[]): str
   }).join('');
 }
 
+function useReviewReader(entry: ReviewEntry | null): boolean {
+  if (!entry) return false;
+  if (isReaderPreviewPath(entry.path)) return true;
+  const diff = state.diff;
+  return Boolean(diff && diff.path === entry.path && diff.scope === entry.scope && diff.binary);
+}
+
+function reviewDiffBodyHtml(entry: ReviewEntry, diff: GitDiffWithHunks | null): string {
+  if (!diff) return `<div class="wv-c-empty" role="status">${state.diffError ? errorState('差异读取失败', state.diffError, '<button type="button" class="outline-button" data-wv-action="retry-diff" data-wv-focus="retry-diff">重试</button>') : '正在读取差异…'}</div>`;
+  if (diff.binary) return `<div class="wv-c-empty">二进制文件没有文本差异，请切换到「预览」查看内容。<br><span class="wv-mono">${esc(entry.path)}</span></div>`;
+  const rows = parseDiffRows(diff.diff);
+  const busy = state.gitLoading || Boolean(state.gitBusy);
+  const canWrite = Boolean(state.gitStatus?.canWrite) && !state.gitStatus?.truncated;
+  const renderedRows = renderHunkDiffRows(rows, {scope: entry.scope, hunkInfo: diff.hunkInfo, canWrite, busy});
+  return `${renderHunkNotice(diff)}
+    <div class="wv-diff-scroll">
+      ${rows.length ? `<div class="wv-diff-code${state.wrap ? ' wv-wrap' : ''}">${renderedRows}</div>` : '<p class="wv-note wv-diff-none">没有可显示的文本差异。</p>'}
+    </div>`;
+}
+
 function reviewDiffHtml(entry: ReviewEntry | null): string {
   if (!entry) {
     if (!state.gitStatus) {
@@ -891,17 +1254,27 @@ function reviewDiffHtml(entry: ReviewEntry | null): string {
     }
     return `<div class="wv-c-empty">${emptyState('没有待审查的变更', '修改文件或暂存变更后，真实 diff 会带着行号出现在这里。')}</div>`;
   }
+  if (useReviewReader(entry)) {
+    const diff = state.diff && state.diff.path === entry.path && state.diff.scope === entry.scope ? state.diff : null;
+    const stats = diff ? diffStats(parseDiffRows(diff.diff)) : {add: 0, del: 0};
+    const statusChar = entry.status === '?' || entry.status === '??' ? '?' : entry.status.charAt(0).toUpperCase();
+    return `<div class="wv-diff-head">
+        <span class="wv-status-badge" data-status="${esc(statusChar)}">${esc(statusChar)}</span>
+        <span class="wv-diff-path wv-mono">${esc(entry.path)}</span>
+        <span class="wv-tag">${esc(GIT_SCOPE_LABELS[entry.scope])}</span>
+        ${entry.origPath && entry.origPath !== entry.path ? `<span class="wv-tag wv-mono">← ${esc(entry.origPath)}</span>` : ''}
+        <span class="wv-grow"></span>
+        ${diff ? `<span class="wv-diff-stat"><i class="is-add">+${stats.add}</i><i class="is-del">−${stats.del}</i></span>` : ''}
+      </div>
+      <div class="wv-reader-slot" data-wv-reader-slot></div>`;
+  }
   if (state.diffLoading) return `<div class="wv-c-empty" role="status">正在读取差异…</div>`;
   if (state.diffError) return `<div class="wv-c-empty">${errorState('差异读取失败', state.diffError, '<button type="button" class="outline-button" data-wv-action="retry-diff" data-wv-focus="retry-diff">重试</button>')}</div>`;
   const diff = state.diff;
   if (!diff || diff.path !== entry.path || diff.scope !== entry.scope) return `<div class="wv-c-empty" role="status">正在读取差异…</div>`;
-  if (diff.binary) return `<div class="wv-c-empty"><div>二进制文件，无法显示文本差异。<br><span class="wv-mono">${esc(entry.path)}</span></div></div>`;
   const rows = parseDiffRows(diff.diff);
   const stats = diffStats(rows);
   const statusChar = entry.status === '?' || entry.status === '??' ? '?' : entry.status.charAt(0).toUpperCase();
-  const busy = state.gitLoading || Boolean(state.gitBusy);
-  const canWrite = Boolean(state.gitStatus?.canWrite) && !state.gitStatus?.truncated;
-  const renderedRows = renderHunkDiffRows(rows, {scope: entry.scope, hunkInfo: diff.hunkInfo, canWrite, busy});
   return `<div class="wv-diff-head">
       <span class="wv-status-badge" data-status="${esc(statusChar)}">${esc(statusChar)}</span>
       <span class="wv-diff-path wv-mono">${esc(entry.path)}</span>
@@ -911,10 +1284,7 @@ function reviewDiffHtml(entry: ReviewEntry | null): string {
       <span class="wv-diff-stat"><i class="is-add">+${stats.add}</i><i class="is-del">−${stats.del}</i></span>
       ${diff.truncated ? '<span class="wv-tag wv-tag-warn">差异过长，已截断</span>' : ''}
     </div>
-    ${renderHunkNotice(diff)}
-    <div class="wv-diff-scroll" data-wv-scroll="diff">
-      ${rows.length ? `<div class="wv-diff-code${state.wrap ? ' wv-wrap' : ''}">${renderedRows}</div>` : '<p class="wv-note wv-diff-none">没有可显示的文本差异。</p>'}
-    </div>`;
+    ${reviewDiffBodyHtml(entry, diff)}`;
 }
 
 function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): string {
@@ -996,7 +1366,7 @@ function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): str
         <span class="wv-grow"></span>
         <button type="button" class="outline-button wv-btn-sm" data-wv-action="toggle-wrap" data-wv-focus="toggle-wrap" aria-pressed="${state.wrap}" title="切换 diff 折行">${icon('file')}${state.wrap ? '折行' : '不折行'}</button>
       </div>
-      <div class="wv-c-diff">${reviewDiffHtml(entry)}</div>
+      <div class="wv-c-diff${useReviewReader(entry) ? ' has-file-reader' : ''}">${reviewDiffHtml(entry)}</div>
       ${strip}
       ${actions}
       ${commitPanel}
@@ -1004,15 +1374,50 @@ function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): str
   </div>`;
 }
 
+function clearReviewReader(): void {
+  reviewReader?.setTarget(null);
+  reviewReaderWrap?.remove();
+  reviewEl?.querySelectorAll('.wv-c-diff.has-file-reader').forEach(el => el.classList.remove('has-file-reader'));
+}
+
+function syncReviewReader(entry: ReviewEntry | null): void {
+  if (!entry || !reviewReader || !reviewReaderWrap) {
+    clearReviewReader();
+    return;
+  }
+  const slot = reviewEl?.querySelector<HTMLElement>('[data-wv-reader-slot]');
+  if (!slot) {
+    clearReviewReader();
+    return;
+  }
+  if (reviewReaderWrap.parentElement !== slot) slot.append(reviewReaderWrap);
+  const projectId = state.projectId ?? '';
+  const diff = state.diff && state.diff.path === entry.path && state.diff.scope === entry.scope ? state.diff : null;
+  const diffCacheKey = `${entry.key}|${state.diffLoading}|${diff?.diff.length ?? -1}|${diff?.binary ? 1 : 0}|${diff?.truncated ? 1 : 0}|${state.diffError}`;
+  reviewReader.setTarget({
+    source: {type: 'git', projectId, path: entry.path, scope: entry.scope},
+    showDiff: true,
+    defaultMode: 'preview',
+    cacheKey: `${state.gitStatus?.stateToken ?? ''}|${diffCacheKey}`,
+    renderDiff(container) {
+      if (container.dataset.diffCacheKey === diffCacheKey && container.childElementCount > 0) return;
+      container.innerHTML = reviewDiffBodyHtml(entry, diff);
+      container.dataset.diffCacheKey = diffCacheKey;
+    },
+  });
+}
+
 function renderReview(): void {
   if (!reviewEl) return;
   if (!state.projectId) {
+    clearReviewReader();
     renderPreserving(reviewEl, `<div class="wv-review-empty"><button type="button" class="outline-button" data-wv-action="back-workbench">返回工作台</button>${emptyState('还没有选择项目', '在左侧选择或添加项目后，这里会显示该项目的 Git 差异、暂存与提交。')}</div>`);
     return;
   }
   const status = state.gitStatus;
   const entries = reviewEntries(status);
   if (status && !status.isRepo) {
+    clearReviewReader();
     const reason = status.reason === 'parent_repo'
       ? emptyState('项目位于上级 Git 仓库内', `当前目录没有独立的 .git${status.error ? `（${status.error}）` : ''}。请直接选择仓库根目录，或在终端中初始化后再试。`, '<button type="button" class="outline-button" data-wv-action="back-workbench" data-wv-focus="back-a">返回工作台</button>')
       : errorState('当前项目不是 Git 仓库', status.error || '初始化 Git 仓库后，变更、差异与提交会显示在这里。', '<button type="button" class="outline-button" data-wv-action="refresh-git" data-wv-focus="retry-git">重试</button>');
@@ -1021,6 +1426,7 @@ function renderReview(): void {
   }
   const entry = entries.find(item => item.key === state.activeKey) ?? null;
   renderPreserving(reviewEl, reviewShellHtml(entry, entries));
+  syncReviewReader(entry);
 }
 
 async function loadGitStatus(gen = state.generation, silent = false): Promise<void> {
@@ -1060,6 +1466,13 @@ function applyGitStatus(status: GitStatusPayload): void {
   state.gitError = '';
   state.gitFor = state.projectId ?? '';
   const entries = reviewEntries(status);
+  if (state.conflictFocusPath !== null) {
+    const exact = entries.find(entry => entry.scope === 'conflict' && entry.path === state.conflictFocusPath);
+    const first = entries.find(entry => entry.scope === 'conflict');
+    const target = exact ?? first;
+    if (target) { state.activeKey = target.key; state.diff = null; state.diffKey = ''; state.diffError = ''; state.diffLoading = false; }
+    state.conflictFocusPath = null;
+  }
   if (!entries.some(entry => entry.key === state.activeKey)) {
     state.activeKey = entries[0]?.key ?? '';
     state.diff = null;
@@ -1166,7 +1579,7 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
     }
     case 'filter': {
       const filter = target.dataset.filter as BoardFilter | undefined;
-      if (filter !== 'all' && filter !== 'open' && filter !== 'done') return;
+      if (filter !== 'all' && filter !== 'mine' && filter !== 'done-archive') return;
       state.filter = filter;
       syncBoardSelection();
       renderBoard();
@@ -1239,6 +1652,74 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
       void runTaskAction(accepted ? 'accept' : 'reject-review', async () => {
         await postJson(`/api/tasks/${encodeURIComponent(taskId)}/review`, accepted ? {accepted: true, fingerprint} : {accepted: false});
       }, accepted ? '已通过验收' : '已标记为需要修改');
+      return;
+    }
+    case 'recovery-verify': {
+      const taskId = target.dataset.taskId ?? state.selectedTaskId;
+      if (taskId) await runRecoveryOp('recovery-verify', taskId, 'verify');
+      return;
+    }
+    case 'recovery-confirm-stopped': {
+      const taskId = target.dataset.taskId ?? state.selectedTaskId;
+      if (!taskId) return;
+      const gen = state.generation;
+      const confirmed = await confirmAction({
+        title: '确认原进程已停止并结束任务',
+        message: '请先确认你已经核实原进程不再运行（不会仅凭失联假定停止，也不会向 PID 发送强杀信号）。\\n\\n确认后系统会把该异常任务安全标记为已结束（退入历史归档）、关闭相关决策提醒并解锁旧直聊；未投递的旧指导消息不会重放。后续可重试或通过普通对话继续。',
+        confirmLabel: '确认已停止并结束',
+      });
+      if (!confirmed || gen !== state.generation) return;
+      await runRecoveryOp('recovery-confirm-stopped', taskId, 'confirm-stopped', {confirmedStopped: true, runId: target.dataset.runId || undefined});
+      return;
+    }
+    case 'recovery-abandon': {
+      const taskId = target.dataset.taskId ?? state.selectedTaskId;
+      const task = projectTasks().find(item => item.id === taskId);
+      if (!task) return;
+      const gen = state.generation;
+      const confirmed = await confirmAction({
+        title: task.status === 'planned' || task.status === 'queued' ? '取消未启动任务' : '放弃该任务',
+        message: task.status === 'unknown'
+          ? '确认已核实原进程停止并放弃该任务？任务将标记为已取消并退入历史，相关待办与提醒同步消退，对话恢复可发送状态。'
+          : '放弃后该任务标记为已取消并退入历史归档，相关决策门与提醒同步收起。已有文件改动和历史记录保留，不会删除。',
+        confirmLabel: task.status === 'planned' || task.status === 'queued' ? '确认取消' : '确认放弃',
+      });
+      if (!confirmed || gen !== state.generation) return;
+      await runRecoveryOp('recovery-abandon', task.id, 'abandon', task.status === 'unknown' ? {confirmedStopped: true} : {});
+      return;
+    }
+    case 'recovery-retry':
+    case 'recovery-switch-retry': {
+      const taskId = target.dataset.taskId ?? state.selectedTaskId;
+      const task = projectTasks().find(item => item.id === taskId);
+      if (!task) return;
+      const draft = retryDraftFor(task);
+      const isSwitch = action === 'recovery-switch-retry';
+      const altId = isSwitch ? (target.dataset.altEmployee || (availableRetryEmployees(task.employee_id ?? '').find(e => e.id !== task.employee_id)?.id ?? '')) : '';
+      const employeeId = altId || draft.employeeId || task.employee_id || '';
+      const altEmployee = projectTasks().length ? (state.snapshot?.employees ?? []).find(e => e.id === employeeId) : undefined;
+      const unknownConfirm = task.status === 'unknown' || task.status === 'stopping';
+      const gen = state.generation;
+      const confirmed = await confirmAction({
+        title: employeeId !== task.employee_id ? '换 Agent 重试任务' : '重试任务',
+        message: '执行 Agent：' + (altEmployee?.name ?? employeeId) + '\\n' + (employeeId !== task.employee_id && task.conversation_id ? '直聊会话与原 Agent 绑定，换 Agent 将新建会话发起重试，原会话历史保留。\\n' : '') + (unknownConfirm ? '\\n该任务当前状态未知。点确认即表示你已核实/确认原进程已停止，同意结束后重试。' : '\\n重试前会重新核对工作区恢复指纹，并按当前权限与审批规则执行。'),
+        confirmLabel: '确认重试',
+      });
+      if (!confirmed || gen !== state.generation) return;
+      const result = await runRecoveryOp('recovery-retry', task.id, 'retry', {employeeId, instruction: draft.instruction, ...(unknownConfirm ? {confirmedStopped: true} : {})});
+      if (result && result.conversationId) {
+        // 换 Agent 新开会话或直聊新任务创建后，草稿清理
+        state.retryDrafts.delete(task.id);
+      }
+      return;
+    }
+    case 'locate-conflict': {
+      locateConflictFiles(target.dataset.path || undefined);
+      return;
+    }
+    case 'answer-interaction': {
+      const decision = target.dataset.decision === 'approve' ? 'approve' : 'deny';
+      void answerRuntimeInteraction(target.dataset.runId ?? '', target.dataset.interactionId ?? '', target.dataset.permissionVersion ?? '', {decision}, state.selectedTaskId ?? '');
       return;
     }
     case 'open-conversation': {
@@ -1435,6 +1916,12 @@ function handleClick(event: MouseEvent): void {
 function handleInput(event: Event): void {
   const target = event.target as HTMLElement | null;
   if (!target) return;
+  if (target instanceof HTMLInputElement && target.dataset.wvRetryInstruction !== undefined) {
+    const taskId = target.dataset.wvRetryInstruction;
+    const prev = state.retryDrafts.get(taskId) ?? {employeeId: '', instruction: ''};
+    state.retryDrafts.set(taskId, {...prev, instruction: target.value});
+    return;
+  }
   if (target.id === 'wv-commit-message' && state.projectId) {
     const value = (target as HTMLTextAreaElement).value;
     state.commitMessages.set(state.projectId, value);
@@ -1444,8 +1931,21 @@ function handleInput(event: Event): void {
   }
 }
 
+function handleChange(event: Event): void {
+  const target = event.target as HTMLElement | null;
+  if (target instanceof HTMLSelectElement && target.hasAttribute('data-wv-retry-employee')) {
+    const task = projectTasks().find(item => item.id === state.selectedTaskId);
+    if (task) state.retryDrafts.set(task.id, {...retryDraftFor(task), employeeId: target.value});
+  }
+}
+
 function handleSubmit(event: SubmitEvent): void {
   const form = event.target as HTMLElement | null;
+  if (form instanceof HTMLFormElement && form.hasAttribute('data-wv-interaction-form')) {
+    event.preventDefault();
+    submitInteractionAnswer(form);
+    return;
+  }
   if (form?.id === 'wv-commit-form') {
     event.preventDefault();
     void submitCommit();
@@ -1455,9 +1955,15 @@ function handleSubmit(event: SubmitEvent): void {
 /* ============================== 挂载 ============================== */
 
 let navigate: (view: WorkspaceView) => void = () => {};
+let reviewReader: FileReaderController | null = null;
+let reviewReaderWrap: HTMLElement | null = null;
 
 export function mountWorkspaceViews(options: WorkspaceViewsOptions): WorkspaceViewsController {
   navigate = options.navigate;
+  reviewReader?.dispose();
+  reviewReaderWrap = document.createElement('div');
+  reviewReaderWrap.className = 'wv-reader-slot';
+  reviewReader = mountFileReader(reviewReaderWrap);
   document.getElementById('workspace-views')?.remove();
   const shell = document.querySelector<HTMLElement>('.main-shell') ?? document.body;
   const root = document.createElement('div');
@@ -1475,6 +1981,7 @@ export function mountWorkspaceViews(options: WorkspaceViewsOptions): WorkspaceVi
   reviewEl = root.querySelector<HTMLElement>(`.wv-review`);
   root.addEventListener('click', handleClick);
   root.addEventListener('input', handleInput);
+  root.addEventListener('change', handleChange);
   root.addEventListener('submit', handleSubmit);
 
   document.addEventListener('apix:snapshot', ((event: CustomEvent<{projectId?: string; data?: Snapshot}>) => {
@@ -1482,6 +1989,32 @@ export function mountWorkspaceViews(options: WorkspaceViewsOptions): WorkspaceVi
     if (event.detail?.projectId !== state.projectId || !data || typeof data !== 'object') return;
     snapshotAbort?.abort();
     applySnapshot(data);
+  }) as EventListener);
+
+  document.addEventListener('apix:board-select-task', ((event: CustomEvent<{taskId?: string; projectId?: string}>) => {
+    const taskId = event.detail?.taskId;
+    if (!taskId) return;
+    const applySelect = () => {
+      const target = projectTasks().find(item => item.id === taskId);
+      state.filter = target && columnForTask(target) === 'history' ? 'done-archive' : 'all';
+      state.selectedTaskId = taskId;
+      void loadDetails(taskId);
+      renderBoard();
+    };
+    if (event.detail?.projectId && state.projectId !== event.detail.projectId) {
+      // 跨项目先切项目，再在当前项目快照中定位任务
+      state.filter = 'all';
+      document.dispatchEvent(new CustomEvent('apix:select-project', {detail: event.detail.projectId}));
+      const tryLater = (attempt: number) => {
+        if (state.projectId === event.detail?.projectId && projectTasks().some(t => t.id === taskId)) applySelect();
+        else if (attempt < 20) window.setTimeout(() => tryLater(attempt + 1), 150);
+      };
+      navigate('B');
+      window.setTimeout(() => tryLater(0), 100);
+      return;
+    }
+    navigate('B');
+    applySelect();
   }) as EventListener);
 
   return {

@@ -24,12 +24,12 @@ export function sendAssistantStream(res,source,version){
       if(!state||state.version!==version||state.status!=='running'){
         write('done',{version});end();return;
       }
-      const {step,phase,tool,cursor,text}=state;
-      const base={version,step,phase,tool,cursor};
+      const {step,phase,tool,cursor,text,note='',summary=''}=state;
+      const base={version,step,phase,tool,cursor,note,summary};
       if(!previous)write('snapshot',{...base,text});
       else if(step!==previous.step||!text.startsWith(previous.text))write('reset',{...base,text});
       else if(text!==previous.text)write('delta',{...base,offset:previous.text.length,text:text.slice(previous.text.length)});
-      else if(phase!==previous.phase||cursor!==previous.cursor||tool!==previous.tool)write('progress',base);
+      else if(phase!==previous.phase||cursor!==previous.cursor||tool!==previous.tool||note!==previous.note||summary!==previous.summary)write('progress',base);
       previous=state;
     }catch{end();}
   }

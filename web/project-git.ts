@@ -1,4 +1,5 @@
 import {html} from './html.js';
+import {isReaderPreviewPath, mountFileReader} from './file-reader.js';
 import {draftStore} from './workspace-continuity.js';
 import {renderCommitGraphHtml, type GitCommitEntry} from './project-git-graph.js';
 import {
@@ -168,6 +169,9 @@ export function mountProjectGit(
   const bodyEl = host.querySelector<HTMLElement>('[data-git-body]')!;
   const githubEl = host.querySelector<HTMLElement>('[data-git-github-body]')!;
   const diffEl = host.querySelector<HTMLElement>('[data-git-diff-preview]')!;
+  const gitReaderWrap = document.createElement('div');
+  gitReaderWrap.className = 'git-reader-slot';
+  const gitReader = mountFileReader(gitReaderWrap);
   const subtabButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-git-tab]')];
 
   if (options.previewHost) options.previewHost.after(diffEl);
@@ -423,25 +427,33 @@ export function mountProjectGit(
     bodyEl.innerHTML = renderCommitGraphHtml(commits);
   }
 
+  function detachGitReader() {
+    gitReader.setTarget(null);
+    gitReaderWrap.remove();
+    diffEl.classList.remove('has-file-reader');
+  }
+
+  function diffMarkupFor(d: GitDiffPayload): string {
+    if (d.binary) return '<div class="file-preview-empty">该文件为二进制文件，没有文本差异；请切换到「预览」查看内容。</div>';
+    if (!d.diff) return '<div class="file-preview-empty">暂无差异内容</div>';
+    return `<div class="file-preview-code-wrap git-diff-code-wrap"><pre class="git-diff-code">${renderDiffLines(d.diff)}</pre></div>`;
+  }
+
   function renderDiff() {
     if (currentConflict) {
+      detachGitReader();
       const conflictMarkup = renderConflictResolver(currentConflict, conflictDraft, Boolean(status?.canWrite), busy);
       diffEl.innerHTML = conflictMarkup;
       return;
     }
     if (!currentDiff) {
+      detachGitReader();
       diffEl.innerHTML = '<div class="file-preview-empty">选择变更文件查看差异</div>';
       return;
     }
     const d = currentDiff;
     const meta = `${scopeLabels[d.scope]}${d.binary ? ' · 二进制文件' : ''}${d.truncated ? ' · 差异过长已截断' : ''}`;
-    const content = d.binary
-      ? '<div class="file-preview-empty">二进制文件暂不支持文本差异预览</div>'
-      : !d.diff
-        ? '<div class="file-preview-empty">暂无差异内容</div>'
-        : `<div class="file-preview-code-wrap git-diff-code-wrap"><pre class="git-diff-code">${renderDiffLines(d.diff)}</pre></div>`;
-
-    diffEl.innerHTML = html`<header class="file-preview-head">
+    const headerMarkup = html`<header class="file-preview-head">
       <div class="file-preview-meta">
         <strong class="file-preview-path" title="${d.path}">${d.path}</strong>
         <small>${meta}</small>
@@ -451,7 +463,30 @@ export function mountProjectGit(
           <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
         </button>
       </div>
-    </header>` + content;
+    </header>`;
+
+    // 预览型文件与二进制文件默认进入内置阅读器，并显式区分「预览 / 差异」；普通文本保持原纯 diff。
+    if (d.binary || isReaderPreviewPath(d.path)) {
+      diffEl.classList.add('has-file-reader');
+      diffEl.innerHTML = headerMarkup;
+      diffEl.append(gitReaderWrap);
+      const diffKey = `${d.scope}|${d.binary}|${d.diff.length}|${d.truncated}|${status?.stateToken ?? ''}`;
+      gitReader.setTarget({
+        source: { type: 'git', projectId, path: d.path, scope: d.scope },
+        showDiff: true,
+        defaultMode: 'preview',
+        cacheKey: status?.stateToken ?? '',
+        renderDiff(container) {
+          if (container.dataset.diffKey === diffKey && container.childElementCount > 0) return;
+          container.innerHTML = diffMarkupFor(d);
+          container.dataset.diffKey = diffKey;
+        },
+      });
+      return;
+    }
+
+    detachGitReader();
+    diffEl.innerHTML = headerMarkup + diffMarkupFor(d);
   }
 
   async function requestJson<T>(url: string, body?: unknown): Promise<T> {

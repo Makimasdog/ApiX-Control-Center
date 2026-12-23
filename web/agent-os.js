@@ -6,12 +6,13 @@ import {mountExternalAgents} from './dist/web/external-agents.js';
 import {mountActivity} from './dist/web/activity-insights.js';
 import {mountAgentCenter} from './dist/web/agent-center.js';
 import {mountAgentNavigator} from './dist/web/agent-navigator.js';
-import {html} from './dist/web/html.js';
+import {html, escapeHtml} from './dist/web/html.js';
 import './dist/web/agent-run-view.js';
 import {showTaskEvents} from './dist/web/task-events.js';
 import {mountWorkspaceShell} from './dist/web/workspace-shell.js';
 import {draftStore, workspaceStateStore} from './dist/web/workspace-continuity.js';
 import {mountTaskFeedback} from './dist/web/task-feedback.js';
+import {mountDirectChat} from './dist/web/direct-chat.js';
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const icon = (name) => html`<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
@@ -24,6 +25,7 @@ let selectedProjectId = localStorage.getItem("apix.selectedProject") ?? null;
 let selectedConversationId = selectedProjectId ? (workspaceStateStore.get(selectedProjectId).externalConversationId || localStorage.getItem("apix.selectedConversation") || null) : (localStorage.getItem("apix.selectedConversation") ?? null);
 let selectedTaskId = null;
 let selectedDetails = null;
+let directChat = null;
 let externalScrollRestoredFor = null;
 let lastRenderedConversationId = null;
 let profileLoadedProjectId = null;
@@ -297,7 +299,111 @@ $("#run-filter").addEventListener("change", renderTasks);
 function canStartSession(agent) {
   return agent.id.startsWith("runtime:") && agent.available && agent.backend !== "acp";
 }
+const chatRecoveryAssess = new Map();
+let chatRecoveryLoading = false;
+function ensureChatRecoveryBar() {
+  let bar = document.getElementById("chat-recovery-banner");
+  if (!bar && $("#chat-form")) {
+    bar = document.createElement("section");
+    bar.id = "chat-recovery-banner";
+    bar.className = "chat-recovery-banner";
+    bar.setAttribute("role", "region");
+    bar.setAttribute("aria-label", "上次运行异常恢复");
+    bar.hidden = true;
+    $("#chat-form").before(bar);
+  }
+  return bar;
+}
+async function refreshChatAssessment(taskId) {
+  if (chatRecoveryLoading) return;
+  chatRecoveryLoading = true;
+  try {
+    const response = await fetch("/api/tasks/" + encodeURIComponent(taskId) + "/recovery-state");
+    const data = await response.json().catch(() => null);
+    if (response.ok && data) chatRecoveryAssess.set(taskId, data);
+  } catch {} finally { chatRecoveryLoading = false; }
+  renderConversations();
+}
+function renderChatRecoveryBanner(latestTask) {
+  const bar = ensureChatRecoveryBar();
+  if (!bar) return;
+  if (!latestTask || (latestTask.status !== "unknown" && latestTask.status !== "stopping")) {
+    bar.hidden = true;
+    bar.dataset.taskId = "";
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  const cached = chatRecoveryAssess.get(latestTask.id);
+  const assessment = cached && cached.status === latestTask.status
+    ? cached.stopAssessment
+    : "上一次运行在服务重启或异常后未拿到退出确认，已暂时锁定本对话的新发送，避免两个进程同时改文件。系统不会仅凭失联假定进程停止。";
+  const escText = escapeHtml;
+  bar.innerHTML = '<div class="chat-recovery-banner-head"><strong>上次运行状态待确认 · 对话暂时不能发新消息</strong><span class="chat-recovery-tag">' + (latestTask.status === "unknown" ? "状态未知" : "正在停止") + '</span></div>'
+    + '<p class="chat-recovery-note">' + escText(assessment) + '</p>'
+    + '<p class="chat-recovery-sub">处理完成后无需刷新页面即可继续发送；未投递的旧消息不会重放。</p>'
+    + '<div class="chat-recovery-actions">'
+    + '<button type="button" class="primary-button" data-chat-rec="verify" data-task-id="' + escText(latestTask.id) + '">核实状态</button>'
+    + '<button type="button" class="outline-button" data-chat-rec="stop" data-task-id="' + escText(latestTask.id) + '">确认已停止并解锁对话</button>'
+    + '<button type="button" class="outline-button" data-chat-rec="retry" data-task-id="' + escText(latestTask.id) + '">重试本轮</button>'
+    + '<button type="button" class="outline-button" data-chat-rec="abandon" data-task-id="' + escText(latestTask.id) + '">放弃本轮</button>'
+    + '<button type="button" class="text-action" data-chat-rec="board" data-task-id="' + escText(latestTask.id) + '">去任务看板处理</button>'
+    + '</div>';
+  if (bar.dataset.taskId !== latestTask.id) {
+    bar.dataset.taskId = latestTask.id;
+    void refreshChatAssessment(latestTask.id);
+  }
+}
+async function runChatRecovery(kind, taskId) {
+  const latest = data.tasks.find(item => item.id === taskId);
+  if (!latest) return toast("找不到对应任务");
+  if (kind === "board") {
+    document.dispatchEvent(new CustomEvent("apix:board-select-task", {detail: {taskId, projectId: latest.project_id}}));
+    return;
+  }
+  if (kind !== "verify") {
+    const msg = kind === "stop"
+      ? "请先人工确认原进程已不再运行（系统不会仅凭失联假定停止，也不会按 PID 强杀）。确认后任务安全结束并退入历史，对话立即解锁。"
+      : kind === "retry"
+        ? "重试将按当前权限与工作区检查创建接续任务。若原进程状态未知，确认即表示你已确认原进程已停止。"
+        : "放弃后本轮标记为已取消并移入历史归档，关联提醒同步消退。若原进程状态未知，确认即表示已核实原进程已停止。";
+    const ok = await confirmAction(kind === "stop" ? "确认已停止并解锁" : kind === "retry" ? "确认重试本轮" : "确认放弃本轮", msg);
+    if (!ok) return;
+  }
+  const action = kind === "stop" ? "confirm-stopped" : kind;
+  try {
+    const result = await api("/api/tasks/" + encodeURIComponent(taskId) + "/recovery-action", {
+      action,
+      ...(kind !== "verify" ? {confirmedStopped: true} : {}),
+    });
+    chatRecoveryAssess.delete(taskId);
+    document.dispatchEvent(new CustomEvent("apix:decision-gates-changed"));
+    toast(result.message || "已处理");
+    await refresh();
+    if (kind === "stop" || result.conversationId) {
+      if (result.conversationId && result.conversationId !== selectedConversationId) selectConversation(result.conversationId);
+      $("#chat-input")?.focus();
+    }
+  } catch (error) {
+    toast(error.message || String(error));
+    renderConversations();
+  }
+}
+document.addEventListener("click", event => {
+  const btn = event.target?.closest?.("[data-chat-rec]");
+  if (btn?.dataset.chatRec) { void runChatRecovery(btn.dataset.chatRec, btn.dataset.taskId); return; }
+  const dialogBtn = event.target?.closest?.("[data-task-dialog-board]");
+  if (dialogBtn?.dataset.taskDialogBoard) {
+    $("#task-details-dialog")?.close();
+    document.dispatchEvent(new CustomEvent("apix:board-select-task", {detail: {taskId: dialogBtn.dataset.taskDialogBoard, projectId: dialogBtn.dataset.projectId}}));
+  }
+});
+
 function renderConversations() {
+  if (directChat) return directChat.renderSidebar();
+  return renderLegacyConversations();
+}
+function renderLegacyConversations() {
   const conversations = data.conversations.filter(item=>item.project_id === selectedProjectId);
   const latest = new Map();
   for (const item of data.tasks) if (item.conversation_id && !latest.has(item.conversation_id)) latest.set(item.conversation_id,item);
@@ -323,14 +429,17 @@ function renderConversations() {
   const access = sessionAccess(data,selectedProjectId,select.value);
   const unavailable = recent && (!bound?.available || (bound.backend === "acp" && !imported));
   const status = $("#session-agent-status");
-  status.textContent = !selectedProjectId ? "请先选择项目" : unavailable ? "此连接当前无法直接提交新一轮" : access.label;
+  const latestTurnTask = selectedConversationId ? data.tasks.find(item => item.project_id === selectedProjectId && item.conversation_id === selectedConversationId) : null;
+  const lockedByPrevious = latestTurnTask && (latestTurnTask.status === "unknown" || latestTurnTask.status === "stopping");
+  status.textContent = !selectedProjectId ? "请先选择项目" : lockedByPrevious ? (latestTurnTask.status === "unknown" ? "上次运行状态未知 · 请先在下方恢复卡确认已停止（暂不能发送新消息）" : "上一轮正在停止确认中 · 请稍候或处理恢复卡") : unavailable ? "此连接当前无法直接提交新一轮" : access.label;
+  renderChatRecoveryBanner(latestTurnTask);
   if (imported) {
     const badge = document.createElement('span');
     badge.textContent = '已导入 ACP 会话';
     status.prepend(badge, ' · ');
   }
   const submit = $("#chat-form .send-button");
-  submit.disabled = !selectedProjectId || !!unavailable || !access.enabled || $("#chat-form").getAttribute('aria-busy')==='true';
+  submit.disabled = !selectedProjectId || !!unavailable || !access.enabled || !!lockedByPrevious || $("#chat-form").getAttribute('aria-busy')==='true';
 }
 function renderMemory() {
   const current = project();
@@ -351,6 +460,10 @@ function renderMemory() {
   $("#memory-list").innerHTML = records.map((item) => html`<article class="memory-card"><div class="memory-card-top"><span class="type-label">${item.scope === "task" ? "任务" : "项目"} · ${item.category}</span><span>${time(item.updated_at)}</span></div><h3>${item.title}</h3><small>${item.source} · ${item.status} · v${item.version}</small><p>${item.content}</p>` + (item.source === "director" ? html`<small>来源：ApiX 主对话 · ${data.directorMessages.find((message) => message.id === item.source_message_id)?.content.slice(0, 120) ?? "用户原话"}</small>` : "") + (item.task_id ? html`<small>来源任务：${tasks.find((task) => task.id === item.task_id)?.prompt.slice(0, 100) ?? item.task_id}</small>` : "") + html`<div class="memory-actions"><button class="text-action" data-memory-state="${item.id}" data-disabled="${item.status==='active'}">${item.status==='candidate'?'确认记忆':item.status==='active'?'停用':'启用'}</button><button class="text-action" data-edit-memory="${item.id}">编辑</button><button class="text-action danger" data-delete-memory="${item.id}">删除</button></div></article>`).join("") || html`<div class="empty-card">${memoryResults === null ? "当前项目还没有记忆。" : "没有匹配的记忆。"}</div>`;
 }
 function renderWorkspace() {
+  if (directChat) return directChat.renderMain();
+  return renderLegacyWorkspace();
+}
+function renderLegacyWorkspace() {
   const selected = task();
   const events = selected && selectedDetails?.task.id === selected.id ? [...selectedDetails.events].reverse() : [];
   const tasks = selectedConversationId ? data.tasks.filter(item=>item.project_id === selectedProjectId && item.conversation_id === selectedConversationId).reverse() : [];
@@ -495,6 +608,7 @@ document.addEventListener("click", async (event) => {
   else if (d.resourceTab) selectResourceTab(d.resourceTab);
 });
 onBusySubmit("#chat-form", async () => {
+  if (directChat?.mode === "direct") return directChat.submit();
   const projectId = selectedProjectId, conversationId = selectedConversationId;
   if (!projectId) { toast("请先选择项目"); return; }
   const input = $("#chat-input"), draft = input.value, prompt = draft.trim();
@@ -515,7 +629,7 @@ onBusySubmit("#chat-form", async () => {
       await refresh();
     }
     toast('本轮'+turnMessage(created));
-  } catch (error) { toast(error.message); }
+  } catch (error) { if (error.code === "TASK_PREVIOUS_UNKNOWN" || error.code === "TASK_PREVIOUS_STOPPING") renderConversations(); toast(error.message); }
 });
 $("#director-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -527,6 +641,7 @@ $("#director-form").addEventListener("submit", (event) => {
   });
 });
 $("#chat-input").addEventListener("input", (event) => {
+  if (directChat?.mode === "direct") return;
   if (!selectedProjectId) return;
   const result = draftStore.set("external", selectedProjectId, selectedConversationId ?? "", event.currentTarget.value);
   if (result.reason === "secret") toast("检测到疑似密钥，草稿仅在当前页保留，不写入本地存储");
@@ -626,6 +741,7 @@ $("#top-model-button").addEventListener("click", () => { go("settings"); documen
 $("#session-agent").addEventListener("change", renderConversations);
 $("#workspace-project").addEventListener("change", event=>void selectProject(event.currentTarget.value));
 $("#new-conversation").addEventListener("click", () => {
+  if (directChat) { go("workspace"); directChat.newDraft(); return; }
   if ($("#chat-form").getAttribute("aria-busy") === "true") return;
   selectConversation(null);
   $("#session-agent").value = "";
@@ -741,11 +857,19 @@ document.addEventListener("click", async (event) => {
 });
 // The real model configuration lives in the provider center on the settings page.
 $('#page-resources .page-intro p').textContent='Skills 按需加载项目和用户技能；MCP 按项目保存到本地服务，明确启用后可发现工具，并由 ApiX 在对话中调用。';
+directChat = mountDirectChat({
+  api, labels, sessionAccess, canStartSession, draftStore, toast, openTask, refresh,
+  goWorkspace: () => go("workspace"),
+  selectLegacy: (id, projectId) => selectConversation(id, projectId),
+  state: () => ({data, projectId: selectedProjectId, selectedConversationId, currentPage}),
+  legacy: {renderConversations: renderLegacyConversations, renderWorkspace: renderLegacyWorkspace},
+});
 go("assistant");
 refresh();
 setInterval(refresh, 1500);
 
 function selectConversation(id, projectId = selectedProjectId) {
+  if (directChat) directChat.beforeLegacySelect(id);
   const input = $("#chat-input");
   if (selectedConversationId === id && selectedProjectId === projectId) {
     if (projectId && !input.value) input.value = draftStore.get("external", projectId, id ?? "");
@@ -875,7 +999,14 @@ async function openTask(id, showDetails = false) {
   try {
     const details = await api(`/api/tasks/${id}/details`);
     showTaskEvents($("#task-details-content"),selected,details.events,labels[selected.status]??selected.status,details.runs);
-    $("#task-details-dialog").showModal();
+    const dlg = $("#task-details-dialog");
+    let bar = dlg.querySelector("#task-details-recovery-bar");
+    if (!bar) { bar = document.createElement("div"); bar.id = "task-details-recovery-bar"; bar.className = "task-details-recovery-bar"; dlg.querySelector(".dialog-top").after(bar); }
+    if (["unknown","stopping","failed","blocked","needs_revision"].includes(selected.status)) {
+      bar.hidden = false;
+      bar.innerHTML = '<span>当前状态为「' + escapeHtml(labels[selected.status] ?? selected.status) + '」· 可前往看板核实、解锁或重试，无需反复重发。</span><button type="button" class="primary-button" data-task-dialog-board="' + escapeHtml(selected.id) + '" data-project-id="' + escapeHtml(selected.project_id) + '">去任务看板处理此任务</button>';
+    } else { bar.hidden = true; bar.innerHTML = ""; }
+    dlg.showModal();
   } catch (error) { toast(error.message); }
 }
 document.addEventListener("apix:open-external-conversation", async (event) => {
@@ -884,6 +1015,14 @@ document.addEventListener("apix:open-external-conversation", async (event) => {
   selectConversation(conversationId);
   go('workspace');
   await refresh();
+});
+document.addEventListener("apix:open-direct-chat-thread", async (event) => {
+  const { projectId, threadId } = event.detail ?? {};
+  if (!projectId || !threadId) return;
+  if (projectId !== selectedProjectId && !await selectProject(projectId)) return;
+  if (selectedConversationId) selectConversation(null, projectId);
+  go('workspace');
+  if (directChat) await directChat.selectThread(threadId);
 });
 document.addEventListener("apix:select-project", (event) => void selectProject(event.detail));
 document.addEventListener("apix:bind-agent-project", (event) => {

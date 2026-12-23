@@ -19,7 +19,7 @@ const h=await startDeliveryFixture({name:'阅读空间',startupMs:45000,
 });
 let browser;
 try {
-  browser=await chromium.launch({headless:true});
+  browser=await chromium.launch({headless:true,channel:process.env.APIX_BROWSER_CHANNEL});
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   const errors=[],sent=[];
   page.on('request',req=>{
@@ -50,7 +50,7 @@ try {
   await page.reload();
   await click('[data-tree-dir="src"]');
   await click('[data-tree-file="README.md"]');
-  await page.locator('.file-preview-code').getByText('阅读空间',{exact:false}).first().waitFor();
+  await page.locator('[data-editor-primary] .view-lines').getByText('阅读空间',{exact:false}).first().waitFor();
   assert(await input.isHidden());
   await click('#workspace-back');
   for(const [prompt,reply] of [['帮我梳理一下文章列表的搜索体验。','本周已发布'],['从详情页返回时，可以保留之前的搜索吗？','阅读位置']]) {

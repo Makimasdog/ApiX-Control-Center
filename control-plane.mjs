@@ -68,10 +68,13 @@ import { createProjectGitHub } from './src/projects/project-github.mjs';
 import { createSessionHandoffService } from './dist/src/agents/session-handoff.js';
 import { createSshWorkspaceService } from './dist/src/projects/ssh-workspace.js';
 import { createProjectService } from './src/projects/project-service.mjs';
-import { createTaskService } from './src/execution/task-service.mjs';
+import {createTaskService} from './src/execution/task-service.mjs';
+import {createTaskRecoveryActions} from './src/coordination/task-recovery-actions.mjs';
 import { createDirectorService } from './src/coordination/director-service.mjs';
 import { createAgentMessaging } from './src/messaging/agent-service.mjs';
 import { createAcpSessions } from './src/agents/acp-sessions.mjs';
+import { createDirectChatService } from './src/agents/direct-chat.mjs';
+import { openCliRuntime } from './dist/src/agents/cli-runtime.js';
 import { createMailboxService } from "./src/messaging/mailbox.mjs";
 import {createTaskScheduler} from './src/coordination/task-scheduler.mjs';
 import {createRunFinalizer,TERMINAL_RUN_STATUSES} from './src/coordination/run-finalizer.mjs';
@@ -333,13 +336,18 @@ function onDecisionGateAnswered(gate){
   // 失败门：人拍板的处理方式落到任务状态上，否则卡片会消失而任务还停在原地
   if(gate.kind==='failure'){
     const choice=String(gate.answer??'').trim().toLowerCase();
+    // unknown 未经停止确认不能直接改 queued / cancelled 重放或抹掉：交回恢复检查入口处理
+    if(task.status==='unknown' && (['abandon','cancel','放弃'].includes(choice)||['retry','manually-retry','重试'].includes(choice))){
+      audit('decision.gate.needs_manual_apply',{gateId:gate.id,status:task.status,reason:'unknown_requires_stop_verification',choice});
+      return;
+    }
     if(['abandon','cancel','放弃'].includes(choice)){
-      const changed=db.prepare("UPDATE tasks SET status='cancelled',updated_at=? WHERE id=? AND status IN ('failed','needs_revision','blocked','unknown')").run(now(),task.id);
-      if(changed.changes){audit('decision.gate.task_cancelled',{gateId:gate.id,choice});return;}
+      const changed=db.prepare("UPDATE tasks SET status='cancelled',updated_at=? WHERE id=? AND status IN ('failed','needs_revision','blocked')").run(now(),task.id);
+      if(changed.changes){audit('decision.gate.task_cancelled',{gateId:gate.id,choice});try{decisionGates.reconcileTasks();}catch{}return;}
     }
     if(['retry','manually-retry','重试'].includes(choice)){
-      const changed=db.prepare("UPDATE tasks SET status='queued',queue_reason=NULL,updated_at=? WHERE id=? AND status IN ('failed','blocked','unknown')").run(now(),task.id);
-      if(changed.changes){audit('decision.gate.task_requeued',{gateId:gate.id,choice});pumpTasks();return;}
+      const changed=db.prepare("UPDATE tasks SET status='queued',queue_reason=NULL,updated_at=? WHERE id=? AND status IN ('failed','blocked')").run(now(),task.id);
+      if(changed.changes){audit('decision.gate.task_requeued',{gateId:gate.id,choice});try{decisionGates.reconcileTasks();}catch{}pumpTasks();return;}
     }
     audit('decision.gate.needs_manual_apply',{gateId:gate.id,status:task.status,choice});
     return;
@@ -475,7 +483,10 @@ function admission(task) {
 const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task)||(typeof flowBuilder!=='undefined'&&flowBuilder.hasPendingAutoRetry(task)),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
 
 function textFromMessage(message) {
-  return (message?.content ?? []).filter((block) => block.type === "text").map((block) => block.text).join("\n");
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.filter((block) => block && typeof block === "object" && block.type === "text" && typeof block.text === "string").map((block) => block.text).join("\n");
 }
 function recordOutput(runId, output, status) {
   if (!output.trim()) return;
@@ -726,7 +737,7 @@ async function consumeRuntime(runId,task,handle){
     const active=running.get(runId);if(!active)return;
     if(item.kind==='batch'){db.exec('SAVEPOINT runtime_chunk');try{for(const child of item.items)consume(child);}finally{db.exec('RELEASE runtime_chunk');}return;}
     if(['native','output','stderr'].includes(item.kind))agentHealth.observe(runId);
-    if(item.kind==='native')handleNative(runId,task.runtime,item.item);
+    if(item.kind==='native'){try{handleNative(runId,task.runtime,item.item);}catch(nativeError){try{event(runId,task.runtime,'native_event_error',{message:String(nativeError?.message??nativeError).slice(0,500)});}catch{/* 账本异常不中断进程退出收尾 */}}}
     else if(item.kind==='output')active.output+=runtimeController.details(runId).backend==='cli'?item.text:runtimeController.sanitize(runId,item.text);
     else if(item.kind==='stderr'){const text=runtimeController.details(runId).backend==='cli'?item.text:runtimeController.sanitize(runId,item.text);active.stderr=(active.stderr+text).slice(-4000);event(runId,task.runtime,'stderr',{text:text.slice(0,4000)});}
     else if(item.kind==='error'||item.kind==='stdin_error')event(runId,'process',item.kind,{message:item.message});
@@ -825,6 +836,7 @@ function finishRuntime(runId,task,code,signal,evidence,outcome){
  * - gemini/opencode/kimi: 通过 normalizeWorkerEvent 标准化
  */
 function handleNative(runId, runtime, item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return;
   const active = running.get(runId);
   if (!active) return;
   employeeInsights.observe(runId,runtime,item);
@@ -883,6 +895,7 @@ const snapshotEpoch=randomUUID();
 export function snapshot(ifNoneMatch) {
   const etag='"'+snapshotEpoch+':'+row('SELECT total_changes() AS n').n+':'+row('PRAGMA data_version').data_version+':'+Math.floor(Date.now()/10000)+'"';
   if(ifNoneMatch===etag)return {etag,notModified:true};
+  const waitingTasks = autonomy.waitingTaskIds();
   // 快照每个域都设上限：此前 artifacts / sharedArtifacts / directorMessages 无 LIMIT，
   // 大字段随历史无限增长，而前端每 1.5 秒拉一次全量。完整内容仍可通过
   // taskDetails / 交付详情按 id 读取，这里只保留最近窗口。
@@ -902,7 +915,7 @@ export function snapshot(ifNoneMatch) {
     directorThreads: rows("SELECT * FROM director_threads ORDER BY updated_at DESC"),
     directorMessages: rows("SELECT * FROM (SELECT * FROM director_messages ORDER BY created_at DESC,id DESC LIMIT 500) ORDER BY created_at,id"),
     directorProposals: rows("SELECT * FROM director_proposals ORDER BY created_at DESC").map((item) => ({ ...item, steps: JSON.parse(item.steps_json) })),
-    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC"),
+    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC").map(task => waitingTasks.has(task.id) ? {...task, automatic_wait: true} : task),
     // 导入会话只带出短标识供列表展示；完整会话 ID 仍由 taskDetails 按 id 读取。
     taskImports: rows("SELECT task_id,substr(native_session_id,1,8) AS session_hint,source_task_id FROM agent_acp_session_imports"),
     approvals: rows("SELECT * FROM approvals ORDER BY created_at DESC"),
@@ -1014,10 +1027,10 @@ export function deleteEmployee(id) {
   db.prepare("UPDATE employees SET enabled=0,deleted_at=?,updated_at=? WHERE id=?").run(now(), now(), id);
 }
 
-const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+const { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent, projectFileReaderContent,
   projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory,
   safeProfile, projectAtDirectory } = createProjectService(store, ensureMailbox);
-export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent,
+export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent, projectFileReaderContent,
   projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory };
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
 const { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
@@ -1082,7 +1095,14 @@ export function createAgentSessionTurn({projectId, conversationId, agentId, prom
   if (conversationId != null && (typeof conversationId !== 'string' || !row('SELECT id FROM conversations WHERE id=? AND project_id=?', conversationId, projectId))) throw new Error('会话不属于当前项目');
   const previous = conversationId && row(`SELECT t.id,t.employee_id,t.status,i.native_session_id,i.source_task_id FROM tasks t
     LEFT JOIN agent_acp_session_imports i ON i.task_id=t.id WHERE t.conversation_id=? ORDER BY t.rowid DESC LIMIT 1`, conversationId);
-  if (previous?.status === 'unknown') throw new Error('上次运行状态未知，请先核实并处理该运行');
+  if (previous?.status === 'unknown' || previous?.status === 'stopping') {
+    const prevRun = row('SELECT id FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1', previous.id);
+    const error = new Error('上次运行状态未知，暂不能在本对话发送新消息：请在输入框上方恢复卡或任务看板点「核实状态」，确认原进程已停止后对话即自动解锁');
+    error.statusCode = 409;
+    error.code = previous.status === 'unknown' ? 'TASK_PREVIOUS_UNKNOWN' : 'TASK_PREVIOUS_STOPPING';
+    error.details = {taskId: previous.id, runId: prevRun?.id ?? null};
+    throw error;
+  }
   if (previous?.employee_id && agentId && agentId !== previous.employee_id) throw new Error('此会话已绑定 Agent，请新建会话以切换');
   const id = previous?.employee_id ?? agentId;
   const agent = typeof id === 'string' && row('SELECT id,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL', id);
@@ -1186,6 +1206,7 @@ async function inferManager(prompt,onDelta,context,usageScope=context) {
   const watch=context?setInterval(()=>{if(permissions.get(context.projectId).version!==version){revoked=true;controller.abort();}},200):null;
   try{return await inferModel(settings,prompt,onDelta,{signal:controller.signal,
     promptDescriptor:context?.promptDescriptor,
+    ...(context?.onSummary?{onSummary:context.onSummary}:{}),
     ...(diagnosticsEnabled?{diagnostics:{get scope(){try{return diagnosticScope??=tokenUsage.diagnosticScope(context.projectId,context.sessionId,purpose,settings,row("SELECT version FROM conversation_models WHERE kind='assistant' AND session_id=?",context.sessionId)?.version,context.promptDescriptor?.layout??'opaque-v1');}catch{throw new InferenceAccountingError('最终请求诊断范围未确认；没有启动本次网络请求');}},usageId:()=>usageId},onRequestPrepared:(attempt,value)=>{try{tokenUsage.attachDiagnostic(usageId,attempt,value);}catch{throw new InferenceAccountingError('最终请求诊断保存失败；没有启动本次网络请求');}}}:{}),
     onAttemptStart:attempt=>{if(attempt>1&&context?.sessionId&&context.purpose==='assistant_loop')assistant.streamPhase(context.sessionId,'generating');try{if(usageScope)usageId=tokenUsage.start({invocationId,attempt,projectId:usageScope.projectId,sessionId:usageScope.sessionId,taskId:frozenTaskId,purpose,provider:settings.provider,model:settings.model,apiType:settings.apiType,estimatedPromptTokens:estimateTokens(prompt)});}catch{throw new InferenceAccountingError('Token 用量账本请求登记失败；没有启动本次请求');}},
     onAttempt:value=>{try{if(usageId)tokenUsage.finish(usageId,value);}catch{throw new InferenceAccountingError('Token 用量账本最终记录失败，请核对后恢复');}},
@@ -1469,6 +1490,12 @@ export const sessionHandoffs = createSessionHandoffService(store, {
   createAgentSessionTurn,
 });
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
+export const directChat = createDirectChatService({
+  db, row, rows, now, dataDir, permissions, scheduling, executionControl, agentProviders,
+  commandFor, piShellEnvironment, runtimeAdapters, runBackendAvailable, runtimeSettings,
+  gitRoot, managerApiKeys, openRuntime: openCliRuntime, projectFor: assistantProject,
+  redactText: value => redact(String(value ?? ''), false),
+});
 async function reviewNativeWorkerQuestion(runId,request,signal){
   const taskForRun=()=>row("SELECT t.* FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=? AND r.status='running' AND r.stop_requested_at IS NULL",runId);
   const task=taskForRun();
@@ -1929,7 +1956,8 @@ export const changeChatHistory=(kind,id,input)=>history.change(kind,id,input);
 // 只处理没有任何活动运行的任务；版本号保证重复启动不再执行。
 // 位置说明：这里要写账本、关决策门、迁移后复核队列，所以不放在文件顶部的结构迁移序列里，
 // 而是放到所有服务与调度器都建好之后、开始接请求之前。
-if(!row('SELECT version FROM schema_migrations WHERE version=17')) {
+function releaseLegacyTasks() {
+  if (row('SELECT version FROM schema_migrations WHERE version=17')) return;
   const legacyTasks=rows(`SELECT t.id,t.project_id FROM tasks t
     WHERE t.status='awaiting_approval'
       AND EXISTS (SELECT 1 FROM approvals a WHERE a.task_id=t.id AND a.status='pending')
@@ -1974,6 +2002,7 @@ export const autonomySettings=autonomy.settings;
 export const saveAutonomySettings=autonomy.save;
 // ── 决策门（待人工拍板的统一入口）──
 export const decisionGateList=(projectId,options)=>decisionGates.list(projectId,options);
+export const markDecisionGatesRead=(projectId,input)=>{const result=decisionGates.markRead(projectId,input);if(result.changed)changeBus.emit({projectId,kind:'decision-gate'});return result;};
 export const answerDecisionGate=(id,input)=>decisionGates.answer(id,input);
 export const resolveDecisionGate=(id,input)=>decisionGates.resolve(id,input);
 export const decisionGateDetails=id=>decisionGates.details(id);
@@ -2018,6 +2047,8 @@ const flowBuilder = createFlowBuilder(store, {
   scheduleDependents,
   pumpTasks,
 });
+// 放行时可能同步进入 launch，必须先准备好执行上下文。
+releaseLegacyTasks();
 export const flowBuilderCapabilities = () => flowBuilder.capabilities();
 export const validateFlowBuilderDefinition = (definition) => flowBuilder.validate(definition);
 export const listFlowTemplates = (projectId) => flowBuilder.listTemplates(projectId);
@@ -2178,6 +2209,21 @@ export async function recoverTask(id,input,source='user',repairPrompt) {
   pumpTasks();
   return {session:coordinator.sessionDetails(approved.sessionId),failure};
 }
+// 异常恢复与看板就地处理：集中复用现有进程句柄、交付检查与重试授权，不绕过权限与审批状态机
+const taskRecoveryActions=createTaskRecoveryActions({
+  db,row,rows,now,permissions,runtimeController,scheduling,decisionGates,changeBus,
+  isManagedActive:id=>!!id&&(running.has(id)||preparingRuns.has(id)||runtimeController.isActive(id)),
+  createTask:(input)=>createTask(input),
+  recoverTask:(id,input,source,repairPrompt)=>recoverTask(id,input,source,repairPrompt),
+  inspectTaskDelivery:(id)=>inspectTaskDelivery(id),
+  recordTask:(...args)=>coordinator.recordTask(...args),
+  appendMessageEvent:(...args)=>appendMessageEvent(...args),
+  scheduleDependents:(id)=>scheduleDependents(id),
+  pumpTasks:()=>pumpTasks(),
+});
+export const taskRecoveryState=id=>taskRecoveryActions.getState(id);
+export const taskRecoveryAction=(id,input)=>taskRecoveryActions.perform(id,input);
+
 export async function freezeHistoricalDelivery(id,input) {
   const task=row("SELECT * FROM tasks WHERE id=? AND status='accepted'",id);
   if(!task || task.delivery_commit || typeof input.fingerprint!=='string')throw new Error('只能重新审查尚未冻结的历史验收交付');
@@ -2300,4 +2346,4 @@ export const sendRunMessage=(id,input)=>runtimeController.send(id,input);
 export const runInteractions=id=>{runtimeController.details(id);return runtimeController.interactions.list(id);};
 export const answerRunInteraction=(id,interactionId,input)=>runtimeController.interactions.answer(id,interactionId,input);
 
-export const closeAgentRuntimes=()=>runtimeController.shutdown();
+export const closeAgentRuntimes=async()=>{await Promise.allSettled([runtimeController.shutdown(),directChat.close()]);};

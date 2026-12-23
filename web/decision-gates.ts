@@ -1,5 +1,6 @@
 import {decisionGatesView, type DecisionGateList, type GateFilter} from './decision-gate-view.js';
 import {publishGateCount, readGateCount, subscribeGateCount} from './decision-gate-store.js';
+import {confirmAction, toast} from './ui.js';
 
 /**
  * 决策门面板 - 协作进度页的「待你拍板」区块
@@ -29,10 +30,12 @@ let lastPublishedProject = '';
 let busy = false;
 let lastSignature = '';
 let searchTimer: number | null = null;
+let lastRefreshAt = 0;
 let state = {
   expanded: false,
   focusedKey: null as string | null,
-  filter: {kind: 'all', query: ''} as GateFilter,
+  filter: {kind: 'all', query: '', scope: 'mine'} as GateFilter,
+  gateMessages: {} as Record<string, string>,
   responding: null as string | null,
   answerError: null as {id: string; message: string} | null,
   drafts: {} as Record<string, string>,
@@ -92,6 +95,7 @@ function render() {
     answerError: state.answerError,
     drafts: state.drafts,
     notice: state.notice,
+    gateMessages: state.gateMessages,
     filter: state.filter,
   });
   if (focusSearch) {
@@ -136,12 +140,13 @@ async function refresh(force = false) {
     if (next !== projectId) {
       // 切项目就清掉上一个项目的临时状态，并让旧项目的计数退场，避免徽标显示别人的数
       if (projectId) publishGateCount(projectId, publisher, null);
-      state = {...state, expanded: false, focusedKey: null, responding: null, answerError: null, drafts: {}, notice: null, filter: {kind: 'all', query: ''}, stale: null, error: null, loading: true, lastGood: null};
+      state = {...state, expanded: false, focusedKey: null, responding: null, answerError: null, drafts: {}, gateMessages: {}, notice: null, filter: {kind: 'all', query: '', scope: 'mine'}, stale: null, error: null, loading: true, lastGood: null};
     }
     projectId = next;
     localStorage.setItem('apix.decision-gate.project', projectId);
-    const view = await request(`/api/projects/${encodeURIComponent(projectId)}/decision-gates`) as DecisionGateList;
-    const signature = JSON.stringify([view.attentionCount, view.folds, view.visible.map(gate => [gate.id, gate.state, gate.version])]);
+    lastRefreshAt = Date.now();
+    const view = await request(`/api/projects/${encodeURIComponent(projectId)}/decision-gates?includeClosed=1`) as DecisionGateList;
+    const signature = JSON.stringify([view.attentionCount, view.folds, view.visible.map(gate => [gate.id, gate.state, gate.version, gate.readAt]), (view.closed ?? []).map(gate => gate.id)]);
     state.lastGood = view;
     state.stale = null;
     state.error = null;
@@ -229,8 +234,89 @@ async function resolveGate(id: string) {
   }
 }
 
+async function markAllRead(): Promise<void> {
+  if (busy) return;
+  busy = true;
+  state.notice = null;
+  render();
+  try {
+    if (!projectId) projectId = await resolveProject();
+    const result = await request(`/api/projects/${encodeURIComponent(projectId)}/decision-gates/read`, {all: true}) as {changed?: number};
+    state.notice = result.changed
+      ? `已将 ${result.changed} 条未读提醒标为已读（仅停止重复提醒，决策仍待你处理）。`
+      : '当前没有未读提醒需要标记。';
+    lastSignature = '';
+    await refresh(true);
+  } catch (error) {
+    state.notice = error instanceof Error ? error.message : String(error);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+type GateTaskOp = 'verify' | 'stop' | 'retry' | 'abandon';
+
+async function runTaskGateOp(op: GateTaskOp, taskId: string, gateId: string): Promise<void> {
+  if (busy || !taskId) return;
+  if (op !== 'verify') {
+    const copy = op === 'stop'
+      ? {title: '确认原进程已停止并结束', message: '系统不会仅凭失联假定停止，也不会按 PID 强杀。\n\n确认后该任务安全结束并退入历史归档、关闭关联决策门并解锁旧直聊。请确认你已人工核实进程已停止。', confirmLabel: '确认已停止并结束'}
+      : op === 'retry'
+        ? {title: '就地重试任务', message: '将按当前工作区恢复指纹、权限与审批规则重新发起任务；不会重放旧指导消息。\n\n若原进程状态未知，确认即表示你已确认原进程已停止。', confirmLabel: '确认重试'}
+        : {title: '放弃任务', message: '放弃后任务标记为已取消并退入历史归档，相关决策提醒同步消退。若原进程状态未知，确认即表示已核实原进程已停止。', confirmLabel: '确认放弃'};
+    if (!await confirmAction(copy)) return;
+  }
+  if (busy) return;
+  busy = true;
+  state.responding = gateId || taskId;
+  state.answerError = null;
+  state.notice = null;
+  render();
+  const action = op === 'stop' ? 'confirm-stopped' : op;
+  try {
+    const result = await request(`/api/tasks/${encodeURIComponent(taskId)}/recovery-action`, {
+      action,
+      ...(op !== 'verify' ? {confirmedStopped: true} : {}),
+    }) as {message?: string; changed?: boolean};
+    const message = result.message || '操作已完成';
+    state.gateMessages = {...state.gateMessages, [gateId]: message};
+    state.notice = message;
+    toast(message.slice(0, 90));
+    lastSignature = '';
+    document.dispatchEvent(new CustomEvent('apix:decision-gates-changed'));
+    await refresh(true);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (gateId) state.answerError = {id: gateId, message};
+    else state.notice = message;
+    toast(message);
+  } finally {
+    state.responding = null;
+    busy = false;
+    panel.classList.remove('is-busy');
+    render();
+  }
+}
+
 panel.addEventListener('click', event => {
   const target = event.target as Element;
+  const readAll = target.closest('[data-gate-read-all]');
+  if (readAll) { void markAllRead(); return; }
+  const verifyBtn = target.closest<HTMLElement>('[data-gate-task-verify]');
+  if (verifyBtn?.dataset.gateTaskVerify) { void runTaskGateOp('verify', verifyBtn.dataset.gateTaskVerify, verifyBtn.dataset.gateRow ?? ''); return; }
+  const stopBtn = target.closest<HTMLElement>('[data-gate-task-stop]');
+  if (stopBtn?.dataset.gateTaskStop) { void runTaskGateOp('stop', stopBtn.dataset.gateTaskStop, stopBtn.closest<HTMLElement>('[data-gate]')?.dataset.gate ?? ''); return; }
+  const retryTaskBtn = target.closest<HTMLElement>('[data-gate-task-retry]');
+  if (retryTaskBtn?.dataset.gateTaskRetry) { void runTaskGateOp('retry', retryTaskBtn.dataset.gateTaskRetry, retryTaskBtn.closest<HTMLElement>('[data-gate]')?.dataset.gate ?? ''); return; }
+  const abandonBtn = target.closest<HTMLElement>('[data-gate-task-abandon]');
+  if (abandonBtn?.dataset.gateTaskAbandon) { void runTaskGateOp('abandon', abandonBtn.dataset.gateTaskAbandon, abandonBtn.closest<HTMLElement>('[data-gate]')?.dataset.gate ?? ''); return; }
+  const boardBtn = target.closest<HTMLElement>('[data-gate-task-board]');
+  if (boardBtn?.dataset.gateTaskBoard) {
+    event.stopPropagation();
+    document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: boardBtn.dataset.gateTaskBoard, projectId}}));
+    return;
+  }
   const answerButton = target.closest<HTMLElement>('[data-gate-answer]');
   if (answerButton?.dataset.gateAnswer && answerButton.dataset.gateValue) {
     void answer(answerButton.dataset.gateAnswer, answerButton.dataset.gateValue);
@@ -241,12 +327,12 @@ panel.addEventListener('click', event => {
   const jump = target.closest<HTMLElement>('[data-open-task]');
   if (jump?.dataset.openTask) {
     event.stopPropagation();
-    document.dispatchEvent(new CustomEvent('apix:open-task', {detail: jump.dataset.openTask}));
+    document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: jump.dataset.openTask, projectId}}));
     return;
   }
   if (target.closest('[data-gate-retry]')) { lastSignature = ''; void refresh(true); return; }
   if (target.closest('[data-gate-clear]')) {
-    state.filter = {kind: 'all', query: ''};
+    state.filter = {kind: 'all', query: '', scope: state.filter.scope === 'archive' ? 'mine' : 'all'};
     state.expanded = false;
     render();
   }
@@ -265,6 +351,12 @@ panel.addEventListener('focusin', event => {
 });
 panel.addEventListener('change', event => {
   const select = event.target as HTMLSelectElement;
+  if (select.matches('[data-gate-scope]')) {
+    state.filter = {...state.filter, scope: select.value as GateFilter['scope']};
+    state.expanded = false;
+    render();
+    return;
+  }
   if (!select.matches('[data-gate-kind]')) return;
   state.filter = {...state.filter, kind: select.value};
   state.expanded = false;
@@ -311,6 +403,11 @@ function mount() {
     void refresh(true);
   });
   document.addEventListener('apix:history-changed', () => { lastSignature = ''; void refresh(true); });
+  document.addEventListener('apix:decision-gates-changed', () => { lastSignature = ''; void refresh(true); });
+  document.addEventListener('apix:snapshot', () => {
+    if (!pageActive()) return;
+    if (Date.now() - lastRefreshAt > 3000) void refresh();
+  });
   document.querySelector('#coord-project')?.addEventListener('change', () => { lastSignature = ''; void refresh(true); });
   document.addEventListener('click', event => {
     if ((event.target as Element).closest('[data-page-target="coordinator"]')) { lastSignature = ''; void refresh(true); }

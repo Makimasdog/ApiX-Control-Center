@@ -28,6 +28,7 @@ export type ProjectFilesController = {
   openFile(path: string, restore?: boolean, jump?: { line?: number; column?: number; endColumn?: number }): Promise<void>;
   setProject(projectId: string): void;
   setOpen(open: boolean, persist?: boolean): void;
+  setIde(enabled: boolean): void;
   isOpen(): boolean;
   toggle(): void;
   refresh(): void;
@@ -79,6 +80,7 @@ export function mountProjectFiles(
     getPreviewScroll?: (path: string) => number;
     onDirtyChange?: (path: string, dirty: boolean) => void;
     onInsertDraft?: (snippet: string, actionLabel: string) => void;
+    onSaved?: () => void;
     onStatus?: (message: string) => void;
     onFileRenamed?: (oldPath: string, newPath: string) => void;
   } = {},
@@ -204,6 +206,7 @@ export function mountProjectFiles(
     },
     onSaved: () => {
       refresh();
+      options.onSaved?.();
     },
     onInsertDraft: (snippet, label) => {
       options.onInsertDraft?.(snippet, label);
@@ -222,11 +225,12 @@ export function mountProjectFiles(
     return window.confirm(`「${path}」有未保存的更改，确定放弃这些更改吗？`);
   }
 
+  let ide = false;
   function syncVisibility() {
-    host.hidden = !open || !projectId;
+    host.hidden = !ide && (!open || !projectId);
     previewToggleBtn.disabled = !selectedPath;
     if (!options.previewHost) host.classList.toggle('preview-hidden', !selectedPath);
-    options.onToggleChange?.(!host.hidden);
+    options.onToggleChange?.(open && !!projectId);
   }
 
   function renderTree() {
@@ -321,7 +325,7 @@ export function mountProjectFiles(
     if (!projectId) return;
     selectedPath = relPath;
     if (!restore) options.onFile?.(relPath);
-    if (!restore && window.innerWidth < WIDE_BREAKPOINT) open = false;
+    if (!ide && !restore && window.innerWidth < WIDE_BREAKPOINT) open = false;
     syncVisibility();
     renderTree();
     const id = projectId;
@@ -644,7 +648,7 @@ export function mountProjectFiles(
       selectedPath = '';
       renderTree();
       syncVisibility();
-      if (open && projectId) refresh();
+      if ((ide || open) && projectId) refresh();
     },
     setOpen(nextOpen: boolean, persist = false) {
       open = nextOpen;
@@ -657,6 +661,11 @@ export function mountProjectFiles(
       }
       syncVisibility();
       if (open && projectId && !dirCache.has('')) refresh();
+    },
+    setIde(enabled) {
+      ide = enabled;
+      syncVisibility();
+      if (ide && projectId && !dirCache.has('')) refresh();
     },
     isOpen() {
       return open;

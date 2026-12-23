@@ -227,17 +227,35 @@ try {
   await input.fill(secondPrompt);
   await input.press('Enter');
   await loc('#page-workspace.active-page').waitFor();
+  // 主输入框选外部 Agent 的默认新消息与外部直聊页共用独立消息链：不派单、不进看板，审批仍生效。
+  await loc('[data-dc-approve]').waitFor();
+  const directWrites = writes.filter(url=>/^\/api\/projects\/[^/]+\/direct-chat\/messages$/.test(url));
+  assert.equal(directWrites.length,1,'主输入框外部 Agent 发送应走独立直聊消息链');
+  assert.equal(writes.filter(url=>url==='/api/agent-sessions/turns').length,0,'主输入框外部 Agent 默认新消息不走旧派单');
+  const afterDirect = (await request('/api/snapshot')).tasks.filter(t=>t.prompt===secondPrompt);
+  assert.equal(afterDirect.length,0,'普通外部直聊不创建看板任务');
+  const threads = (await request(`/api/projects/${projectId}/direct-chat/threads`)).threads;
+  assert(threads.some(t=>t.title.includes('仅创建待审')),'应创建外部直聊线程');
+  // 显式任务入口仍保留旧任务/审批管线。
+  await loc('#new-dev-task').click();
+  const devDialog = loc('.dc-dev-task-dialog[open]');
+  await devDialog.locator('select[name="agent"]').selectOption('runtime:codex');
+  const explicitPrompt = '显式任务入口保持审批';
+  await devDialog.locator('textarea[name="prompt"]').fill(explicitPrompt);
+  await devDialog.getByRole('button',{name:'创建开发任务'}).click();
+  await devDialog.waitFor({state:'hidden'});
+  await loc('#page-workspace.active-page').waitFor();
   await view('B');
-  await loc('.wv-card').filter({hasText:secondPrompt}).waitFor();
-  const created = (await request('/api/snapshot')).tasks.filter(t=>t.prompt===secondPrompt);
+  await loc('.wv-card').filter({hasText:explicitPrompt}).waitFor();
+  const created = (await request('/api/snapshot')).tasks.filter(t=>t.prompt===explicitPrompt);
   assert.equal(created.length,1);
   assert.equal(created[0].status,'awaiting_approval');
   assert.equal(created[0].project_id,projectId);
-  assert.equal(writes.filter(url=>url==='/api/agent-sessions/turns').length,1);
+  assert.equal(writes.filter(url=>url==='/api/agent-sessions/turns').length,1,'仅显式任务入口走旧任务派单');
   assert.equal(writes.filter(url=>url.startsWith('/api/approvals/')).length,0);
   assert.equal((await request('/api/snapshot')).tasks.find(t=>t.id===task.taskId).status,'awaiting_approval');
   assert.deepEqual(errors,[]);
-  console.log({output,initial,resized,passed:'78 组截图、5 套预设主题、偏好、草稿、任务、审批取消、项目隔离、真实索引、终端、旧入口'});
+  console.log({output,initial,resized,passed:'78 组截图、5 套预设主题、偏好、草稿、直聊/显式任务、审批取消、项目隔离、真实索引、终端、旧入口'});
 } finally {
   await browser?.close();
   await fixture.close();

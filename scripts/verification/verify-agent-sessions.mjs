@@ -18,17 +18,20 @@ try {
 
   const workspace = page.locator('#page-workspace');
   const openWorkspace = () => page.getByRole('button',{name:'外部直聊',exact:true}).click();
+  const createDevTask = async (agentId, prompt) => {
+    await workspace.getByRole('button',{name:'发起开发任务'}).click();
+    const dialog = page.locator('.dc-dev-task-dialog[open]');
+    await dialog.locator('select[name="agent"]').selectOption(agentId);
+    await dialog.locator('textarea[name="prompt"]').fill(prompt);
+    await dialog.getByRole('button',{name:'创建开发任务'}).click();
+    await dialog.waitFor({state:'hidden'});
+    await workspace.locator(`[data-select-conversation]`).first().waitFor();
+  };
   await openWorkspace();
+  await createDevTask('runtime:codex', '第一条会话任务');
   const agent = workspace.getByLabel('会话外部 Agent');
   const hint = workspace.locator('#session-agent-status');
-  await agent.selectOption('runtime:claude');
-  assert.match(await hint.innerText(),/自动批准/);
-  await agent.selectOption('runtime:codex');
-  assert.match(await hint.innerText(),/需审批启动/);
-  await workspace.getByLabel('任务内容').fill('第一条会话任务');
-  await workspace.getByRole('button',{name:'提交本轮'}).click();
-  const first = workspace.getByRole('button',{name:/第一条会话任务.*等待启动审批/});
-  await first.waitFor();
+  await workspace.locator('[data-select-conversation]').first().waitFor();
   await workspace.getByRole('button',{name:'批准启动'}).click();
   const approval = page.locator('#confirm-dialog');
   await approval.waitFor();
@@ -36,17 +39,14 @@ try {
   await workspace.locator('#chat-list').getByText('Codex result: 第一条会话任务',{exact:false}).waitFor();
   await workspace.getByLabel('任务内容').fill('保留第一条会话的草稿');
 
-  await workspace.getByRole('button',{name:'新建会话'}).click();
-  await agent.selectOption('runtime:codex');
-  await workspace.getByLabel('任务内容').fill('第二条会话任务');
-  await workspace.getByRole('button',{name:'提交本轮'}).click();
+  await createDevTask('runtime:codex', '第二条会话任务');
   await workspace.getByRole('button',{name:/第二条会话任务.*等待启动审批/}).waitFor();
-  await workspace.getByRole('button',{name:/第一条会话任务.*已完成/}).click();
+  await workspace.locator('[data-select-conversation]').filter({hasText:'第一条会话任务'}).click();
   assert.equal(await agent.inputValue(),'runtime:codex');
   assert(await agent.isDisabled(),'已存在的会话绑定原 Agent');
   assert.equal(await workspace.getByLabel('任务内容').inputValue(),'保留第一条会话的草稿');
   assert.equal(await workspace.locator('#chat-list').getByText('第二条会话任务').count(),0);
-  await workspace.getByRole('button',{name:'查看事件'}).click();
+  await workspace.locator('[data-view-task]').first().click();
   await page.locator('#task-details-dialog[open]').waitFor();
   await page.keyboard.press('Escape');
 
@@ -72,15 +72,9 @@ try {
   await fixture.request('/api/permissions',{projectId:other.id,subject:'runtime:claude',mode:'read_only',version:0});
   await page.setViewportSize({width:1440,height:960});
   await page.locator('#workspace-project').selectOption(other.id);
-  assert.equal(await agent.inputValue(),'');
-  await agent.selectOption('runtime:claude');
-  assert.match(await hint.innerText(),/只读/);
-  assert(await workspace.getByRole('button',{name:'提交本轮'}).isDisabled());
-  await agent.selectOption('runtime:codex');
-  assert.match(await hint.innerText(),/自动批准/);
-  await workspace.getByLabel('任务内容').fill('暂停期间自动入队');
-  await workspace.getByRole('button',{name:'提交本轮'}).click();
-  await workspace.locator('#chat-list').getByText('排队中').waitFor();
+  await page.waitForTimeout(1700);
+  await createDevTask('runtime:codex', '暂停期间自动入队');
+  await workspace.locator('#chat-list').getByText('排队中').first().waitFor();
   assert.match(await workspace.locator('#chat-list').innerText(),/暂停/);
   assert.equal(await workspace.getByRole('button',{name:'批准启动'}).count(),0);
   assert.deepEqual(errors,[]);

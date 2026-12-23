@@ -28,7 +28,7 @@ try {
       observer.disconnect();
       const meta=document.createElement('meta');
       meta.httpEquiv='Content-Security-Policy';
-      meta.content=`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://${location.host}; object-src 'none'; base-uri 'none'; frame-src 'none'`;
+      meta.content=`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://${location.host}; object-src 'none'; base-uri 'none'; frame-src 'none'`;
       document.head.prepend(meta);
     });
     observer.observe(document,{childList:true,subtree:true});

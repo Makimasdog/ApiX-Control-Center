@@ -1,4 +1,5 @@
 import { html } from './html.js';
+import { mountFileReader, readerKindFromPath } from './file-reader.js';
 import {
   languageFromPath,
   loadMonaco,
@@ -46,6 +47,7 @@ type EditorBuffer = {
   sensitive: boolean;
   binary: boolean;
   size: number;
+  mtimeMs?: number;
   model: MonacoModel | null;
   pendingContent: string;
   viewState: unknown;
@@ -133,6 +135,7 @@ export function mountProjectEditor(
         <small data-editor-meta></small>
       </div>
       <div class="file-preview-actions editor-actions">
+        <button type="button" class="file-tree-tool editor-action-btn" data-editor-md-toggle hidden title="切换 Markdown / SVG 预览与源码">预览</button>
         <button type="button" class="file-tree-tool editor-action-btn" data-editor-save disabled title="保存 (Ctrl+S)">保存</button>
         <button type="button" class="file-tree-tool editor-action-btn" data-editor-reload disabled title="从磁盘重新加载">重载</button>
         <button type="button" class="file-tree-tool editor-action-btn" data-editor-split aria-pressed="false" title="切换分栏编辑器">分栏</button>
@@ -160,6 +163,7 @@ export function mountProjectEditor(
     <div class="editor-panes" data-editor-panes>
       <div class="editor-pane is-primary" data-editor-primary>
         <div class="editor-monaco-host" data-monaco-primary></div>
+        <div class="editor-reader-mount" data-editor-reader-mount hidden></div>
         <div class="editor-overlay" data-editor-overlay hidden></div>
       </div>
       <div class="editor-pane is-secondary" data-editor-secondary hidden>
@@ -178,6 +182,8 @@ export function mountProjectEditor(
   const dirtyEl = host.querySelector<HTMLElement>('[data-editor-dirty]')!;
   const readonlyEl = host.querySelector<HTMLElement>('[data-editor-readonly]')!;
   const metaEl = host.querySelector<HTMLElement>('[data-editor-meta]')!;
+  const mdToggleBtn = host.querySelector<HTMLButtonElement>('[data-editor-md-toggle]')!;
+  const readerMount = host.querySelector<HTMLElement>('[data-editor-reader-mount]')!;
   const saveBtn = host.querySelector<HTMLButtonElement>('[data-editor-save]')!;
   const reloadBtn = host.querySelector<HTMLButtonElement>('[data-editor-reload]')!;
   const splitBtn = host.querySelector<HTMLButtonElement>('[data-editor-split]')!;
@@ -199,6 +205,15 @@ export function mountProjectEditor(
   let secondaryEditor: MonacoEditorInstance | null = null;
   let primaryDecorations: MonacoDecorationsCollection | null = null;
   let wordWrap = false;
+  const reader = mountFileReader(readerMount, {
+    onStatus: message => options.onStatus?.(message),
+  });
+  let previewOverride: 'preview' | 'source' | '' = '';
+  function isTextPreviewActive(kind: ReturnType<typeof readerKindFromPath>): boolean {
+    if (kind === 'markdown') return previewOverride === 'preview';
+    if (kind === 'svg') return previewOverride !== 'source';
+    return false;
+  }
   let splitOpen = false;
   let activeKey = '';
   let secondaryKey = '';
@@ -238,6 +253,7 @@ export function mountProjectEditor(
       saveBtn.disabled = true;
       reloadBtn.disabled = true;
       copyBtn.disabled = true;
+      mdToggleBtn.hidden = true;
       bannerEl.hidden = true;
       selBarEl.hidden = true;
       historyPanelEl.hidden = true;
@@ -255,6 +271,10 @@ export function mountProjectEditor(
     saveBtn.disabled = buf.readOnly || !buf.dirty;
     reloadBtn.disabled = false;
     copyBtn.disabled = buf.binary || buf.sensitive;
+    const kind = readerKindFromPath(buf.path);
+    mdToggleBtn.hidden = Boolean(buf.sensitive || (kind !== 'markdown' && kind !== 'svg'));
+    mdToggleBtn.textContent = isTextPreviewActive(kind) ? '源码' : '预览';
+    mdToggleBtn.setAttribute('aria-pressed', String(isTextPreviewActive(kind)));
     renderBanner(buf);
   }
 
@@ -514,6 +534,7 @@ export function mountProjectEditor(
         existing.pendingContent = payload.content;
         existing.version = payload.version ?? '';
         existing.size = payload.size;
+        existing.mtimeMs = payload.mtimeMs;
         existing.readOnly = readOnly;
         existing.readonlyReason = payload.readonlyReason ?? '';
         existing.sensitive = Boolean(payload.sensitive);
@@ -537,6 +558,7 @@ export function mountProjectEditor(
       sensitive: Boolean(payload.sensitive),
       binary: payload.binary,
       size: payload.size,
+      mtimeMs: payload.mtimeMs,
       model: null,
       pendingContent: payload.content,
       viewState: null,
@@ -544,6 +566,11 @@ export function mountProjectEditor(
     };
     buffers.set(key, buf);
     return buf;
+  }
+
+  function hideReader() {
+    reader.setTarget(null);
+    readerMount.hidden = true;
   }
 
   async function openFile(
@@ -556,13 +583,52 @@ export function mountProjectEditor(
       if (prev) prev.viewState = primaryEditor.saveViewState();
     }
     const buf = upsertBuffer(projectId, payload);
-    activeKey = bufferKey(projectId, payload.path);
+    const nextKey = bufferKey(projectId, payload.path);
+    if (nextKey !== activeKey) previewOverride = '';
+    activeKey = nextKey;
+    await renderPrimaryPane(jump);
+  }
+
+  async function renderPrimaryPane(jump?: { line?: number; column?: number; endColumn?: number }): Promise<void> {
+    const buf = getActiveBuffer();
+    if (!buf) return;
     updateHeader();
 
-    if (buf.sensitive || buf.binary) {
+    if (buf.sensitive) {
+      hideReader();
+      selBarEl.hidden = true;
       primaryMount.hidden = true;
       overlayEl.hidden = false;
-      overlayEl.textContent = buf.readonlyReason || (buf.sensitive ? '敏感文件受保护，禁止查看或编辑' : '二进制文件暂不支持文本编辑');
+      overlayEl.textContent = buf.readonlyReason || '敏感文件受保护，禁止查看或编辑';
+      return;
+    }
+
+    const kind = readerKindFromPath(buf.path);
+    const useReader = kind === 'pdf' || kind === 'image' || isTextPreviewActive(kind);
+    if (useReader) {
+      primaryMount.hidden = true;
+      overlayEl.hidden = true;
+      overlayEl.textContent = '';
+      readerMount.hidden = false;
+      const liveText = buf.model?.getValue() ?? buf.pendingContent;
+      reader.setTarget({
+        source: { type: 'workspace', projectId: buf.projectId, path: buf.path, version: buf.version },
+        cacheKey: `${buf.version}:${buf.size}:${buf.mtimeMs ?? 0}`,
+        showDiff: false,
+        defaultMode: 'preview',
+        inlineText: kind === 'markdown' ? liveText : undefined,
+        inlineSvg: kind === 'svg' ? liveText : undefined,
+      });
+      selBarEl.hidden = true;
+      return;
+    }
+
+    hideReader();
+    if (buf.binary) {
+      selBarEl.hidden = true;
+      primaryMount.hidden = true;
+      overlayEl.hidden = false;
+      overlayEl.textContent = '二进制文件不支持文本编辑，该格式暂不支持内置预览（支持 PDF、常见图片、SVG、Markdown）';
       return;
     }
 
@@ -571,7 +637,7 @@ export function mountProjectEditor(
     overlayEl.textContent = '';
 
     const { api, editor } = await ensureMonaco();
-    if (bufferKey(projectId, payload.path) !== activeKey) return;
+    if (bufferKey(buf.projectId, buf.path) !== activeKey) return;
     const model = buf.model ?? createBufferModel(api, buf);
     editor.setModel(model);
     editor.updateOptions({ readOnly: buf.readOnly });
@@ -735,7 +801,11 @@ export function mountProjectEditor(
       buf.conflict = null;
       if (buf.model) buf.model.setValue(data.content);
       options.onDirtyChange?.(buf.path, false);
-      updateHeader();
+      if (!buf.sensitive && (buf.binary || isTextPreviewActive(readerKindFromPath(buf.path)))) {
+        await openFile(buf.projectId, data);
+      } else {
+        updateHeader();
+      }
       void refreshGitMarkers();
       options.onStatus?.(`已重新加载：${buf.path}`);
     } catch (err) {
@@ -779,6 +849,8 @@ export function mountProjectEditor(
     options.onDirtyChange?.(path, false);
     if (activeKey === key) {
       activeKey = '';
+      previewOverride = '';
+      hideReader();
       updateHeader();
     }
     if (secondaryKey === key) closeSplit();
@@ -826,6 +898,14 @@ export function mountProjectEditor(
     }
     if (target.closest('[data-editor-save]')) {
       void saveActive();
+      return;
+    }
+    if (target.closest('[data-editor-md-toggle]')) {
+      const buf = getActiveBuffer();
+      if (!buf || buf.sensitive) return;
+      const nextPreview = !isTextPreviewActive(readerKindFromPath(buf.path));
+      previewOverride = nextPreview ? 'preview' : 'source';
+      void renderPrimaryPane();
       return;
     }
     if (target.closest('[data-editor-reload]') || target.closest('[data-conflict-reload]')) {
@@ -890,6 +970,7 @@ export function mountProjectEditor(
     refreshGitMarkers,
     dispose() {
       disposed = true;
+      reader.dispose();
       window.removeEventListener('beforeunload', beforeUnload);
       resizeObserver.disconnect();
       for (const sub of modelListeners.values()) sub.dispose();

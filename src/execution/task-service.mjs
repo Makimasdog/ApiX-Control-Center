@@ -192,6 +192,12 @@ export function createTaskService({ db, row, rows, now }, {
   function resumeTask(id, input) {
     const previous = row("SELECT * FROM tasks WHERE id=? AND plan_id IS NULL AND conversation_id IS NOT NULL", id);
     if (!previous || !["failed", "cancelled", "unknown", "needs_revision"].includes(previous.status)) throw new Error("只有中断或失败的普通对话任务可继续");
+    if (previous.status === "unknown") {
+      const activeRun = row("SELECT id FROM runs WHERE task_id=? AND status IN ('starting','running','stopping') LIMIT 1", previous.id)
+        || row("SELECT r.id FROM runs r WHERE r.task_id=? ORDER BY r.rowid DESC LIMIT 1", previous.id);
+      if (input.confirmedStopped !== true) throw new Error("原进程状态未知，须确认原进程已停止（confirmedStopped）后才能续接，避免并发副作用");
+      if (activeRun && (running.has(activeRun.id) || preparingRuns.has(activeRun.id) || runtimeController.isActive(activeRun.id))) throw new Error("原运行仍由本服务管理，请先停止并等待退出后再续接");
+    }
     const instruction = String(input.instruction ?? "").trim().slice(0, 4000);
     const prompt = `继续上次未完成的目标：${previous.prompt}\n补充要求：${instruction || "核对已有结果和项目当前状态后继续；不要假设上次操作未执行。"}`;
     return createTask({ projectId: previous.project_id, conversationId: previous.conversation_id, employeeId: input.employeeId ?? previous.employee_id, prompt, resumesTaskId: previous.id });

@@ -15,6 +15,7 @@ import {
   FEEDBACK_STORAGE_KEY,
   applyFeedbackSnapshot,
   clearReadFeedback,
+  itemNeedsMe,
   markAllFeedbackRead,
   markFeedbackRead,
   notificationPermissionLabel,
@@ -33,7 +34,7 @@ export interface TaskFeedbackOptions {
   openTask: (taskId: string, showDetails?: boolean) => Promise<void> | void;
 }
 
-type InboxFilter = 'all' | 'unread' | 'current' | 'background';
+type InboxFilter = 'all' | 'unread' | 'mine' | 'archive' | 'current' | 'background';
 
 const MAX_ACTIVE_TOASTS = 3;
 const TOAST_TTL_MS = 6500;
@@ -111,9 +112,11 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
     <div class="task-feedback-toolbar">
       <div class="task-feedback-filters" role="group" aria-label="筛选提醒">
         <button type="button" class="is-current" data-feedback-filter="all" aria-pressed="true">全部</button>
+        <button type="button" data-feedback-filter="mine" aria-pressed="false">本人需处理</button>
         <button type="button" data-feedback-filter="unread" aria-pressed="false">未读</button>
         <button type="button" data-feedback-filter="current" aria-pressed="false">当前项目</button>
         <button type="button" data-feedback-filter="background" aria-pressed="false">后台项目</button>
+        <button type="button" data-feedback-filter="archive" aria-pressed="false">已结束归档</button>
       </div>
       <div class="task-feedback-bulk">
         <button type="button" class="text-action" data-feedback-read-all>全部已读</button>
@@ -171,6 +174,9 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
   function visibleItems(): FeedbackItem[] {
     const currentProjectId = options.getCurrentProjectId();
     return state.items.filter(item => {
+      if (filter === 'archive') return Boolean(item.resolved);
+      if (item.resolved) return false;
+      if (filter === 'mine') return itemNeedsMe(item);
       if (filter === 'unread') return !item.read;
       if (filter === 'current') return item.projectId === currentProjectId;
       if (filter === 'background') return item.projectId !== currentProjectId;
@@ -195,9 +201,11 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
     listEl.innerHTML = items.map(item => {
       const isBackground = Boolean(currentProjectId && item.projectId !== currentProjectId);
       const scopeLabel = isBackground ? `后台 · ${item.projectName}` : item.projectName;
-      const markButton = item.read
-        ? ''
-        : html`<button type="button" class="text-action task-feedback-mark" data-feedback-mark-read="${item.id}" aria-label="标为已读">已读</button>`;
+      const markButton = item.resolved
+        ? '<span class="task-feedback-resolved-tag">已消退</span>'
+        : item.read
+          ? ''
+          : html`<button type="button" class="text-action task-feedback-mark" data-feedback-mark-read="${item.id}" aria-label="标为已读">已读</button>`;
       return html`<article class="task-feedback-item ${item.read ? 'is-read' : 'is-unread'}" data-feedback-kind="${item.kind}" data-feedback-id="${item.id}">
         <button type="button" class="task-feedback-item-main" data-feedback-open="${item.id}">
           <span class="task-feedback-item-meta">
@@ -227,6 +235,12 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
       return;
     }
     if (item.taskId) {
+      if (item.kind === 'failed' || item.kind === 'attention' || item.kind === 'approval' || item.kind === 'interaction') {
+        if (document.getElementById('workspace-views')) {
+          document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: item.taskId, projectId: item.projectId}}));
+          return;
+        }
+      }
       await options.openTask(item.taskId, item.kind === 'approval' || item.kind === 'failed');
       return;
     }

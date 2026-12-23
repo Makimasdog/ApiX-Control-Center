@@ -1,49 +1,39 @@
-import {html} from './html.js';
+import {escapeHtml as esc} from './html.js';
+import {gateOptionLabel, gateReasonText} from './task-recovery-model.js';
 
 /**
  * 决策门渲染 - 纯函数，输入待办投影，输出 HTML 字符串
- *
- * 从 DOM 与网络里拆出来单独放，是为了能直接断言排序、折叠、焦点保活、
- * 错误态与搜索，不用起浏览器（协作页的其它视图也是这个模式）。
- *
- * 注意：html`` 会把每个插值转义，嵌套片段必须用字符串拼接，不能当作插值塞进去。
+ * 展示约定：自然语言原因 + 可折叠技术详情 + 就地可执行动作 + 筛选本人需处理 / 已结束归档。
  */
 export interface DecisionGate {
   id: string; kind: string; source: string; title: string; body: Record<string, unknown>;
-  options: string[]; recommend: string | null; taskId: string | null; state: string;
-  attempts: number; answer: string | null; answeredBy: string | null; givenUp: boolean;
-  version: number; createdAt: string; decidedAt: string | null;
+  options: string[]; recommend: string | null; taskId: string | null; runId?: string | null; state: string;
+  attempts: number; answer: string | null; answeredBy: string | null; answerNote?: string | null; givenUp: boolean;
+  version: number; createdAt: string; decidedAt: string | null; updatedAt?: string; readAt?: string | null;
 }
 
 export interface DecisionGateList {
   attentionCount: number; total: number; visible: DecisionGate[]; hidden: DecisionGate[]; folds: number;
   muted?: boolean; confirmCount?: number; policy: {tell: string; foldCap: number};
+  closed?: DecisionGate[]; unreadCount?: number; archivedCount?: number;
 }
 
-export interface GateFilter { kind: string; query: string }
+export type GateScope = 'mine' | 'all' | 'unread' | 'archive';
+export interface GateFilter { kind: string; query: string; scope?: GateScope }
 
 export interface ViewOptions {
   now?: number;
-  /** 折叠上限，默认取投影里的 policy.foldCap */
   cap?: number;
-  /** 当前聚焦的行；折叠时必须保活，不能被挤出可见区 */
   focusedKey?: string | null;
-  /** 用户是否展开了折叠区 */
   expanded?: boolean;
-  /** 有旧数据但这次刷新失败：列表保留，顶部提示 */
   stale?: { at: string; message: string } | null;
-  /** 从未成功读到数据 */
   error?: string | null;
-  /** 首次加载中（没有任何旧数据时才显示骨架态） */
   loading?: boolean;
-  /** 正在回答的 gate id：该行按钮禁用并显示处理中 */
   responding?: string | null;
-  /** 行内失败回显，只影响这一行 */
   answerError?: { id: string; message: string } | null;
-  /** 尚未提交的行内输入，重绘时按行回填，避免一提交就被清空 */
   drafts?: Record<string, string>;
-  /** 面板级提示（例如跳转失败），不针对某一行 */
   notice?: string | null;
+  gateMessages?: Record<string, string>;
   filter?: GateFilter;
 }
 
@@ -53,7 +43,6 @@ export const KIND_LABEL: Record<string, string> = {
 const KIND_ORDER = ['approval', 'question', 'blocked', 'stalled', 'failure'];
 const DEFAULT_CAP = 5;
 
-/** 审批类恒在最前，同类按创建时间升序（老问题先处理） */
 export function sortDecisionGates(gates: DecisionGate[]): DecisionGate[] {
   return [...gates].sort((left, right) => {
     const rank = KIND_ORDER.indexOf(left.kind) - KIND_ORDER.indexOf(right.kind);
@@ -64,16 +53,12 @@ export function sortDecisionGates(gates: DecisionGate[]): DecisionGate[] {
 export function timeAgo(value: string, now = Date.now()): string {
   const minutes = Math.max(0, Math.round((now - Date.parse(value)) / 60_000));
   if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 60) return minutes + ' 分钟前';
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  return `${Math.round(hours / 24)} 天前`;
+  if (hours < 24) return hours + ' 小时前';
+  return Math.round(hours / 24) + ' 天前';
 }
 
-/**
- * 折叠：审批行永不折叠且容量随审批数上浮，聚焦行强制保活，从不只隐藏一行
- * 对应 orca 的 needs-you-fold + list-overflow(keep) 两条规则
- */
 export function foldGates(gates: DecisionGate[], options: { cap?: number; focusedKey?: string | null; expanded?: boolean } = {}) {
   const ordered = sortDecisionGates(gates);
   const approvals = ordered.filter(gate => gate.kind === 'approval').length;
@@ -84,7 +69,6 @@ export function foldGates(gates: DecisionGate[], options: { cap?: number; focuse
   const focused = options.focusedKey ? ordered.find(gate => gate.id === options.focusedKey) : null;
   if (focused && !visible.includes(focused)) visible = [...visible, focused];
   let hidden = ordered.filter(gate => !visible.includes(gate));
-  // 只剩一行就别折叠了：多一次点击只为了看一行，不值
   if (hidden.length === 1) {
     visible = ordered;
     hidden = [];
@@ -92,11 +76,6 @@ export function foldGates(gates: DecisionGate[], options: { cap?: number; focuse
   return {ordered, visible, hidden, folds: hidden.length};
 }
 
-/**
- * 后端已经给了 visible/hidden 划分时直接用，只在补两条保护：
- * 焦点行若落在折叠区就提上来；只剩一行可折叠就并入可见区。
- * 前端不再按自己的规则重折一次，避免和后端 budget 规则打架。
- */
 export function guardHidden(visible: DecisionGate[], hidden: DecisionGate[], focusedKey?: string | null) {
   let nextVisible = [...visible];
   let nextHidden = [...hidden];
@@ -114,7 +93,6 @@ export function guardHidden(visible: DecisionGate[], hidden: DecisionGate[], foc
   return {visible: sortDecisionGates(nextVisible), hidden: sortDecisionGates(nextHidden), folds: nextHidden.length};
 }
 
-/** 搜索词按空白切分；每个词都要命中（AND），而不是任一命中 */
 export function searchTerms(query: string): string[] {
   return String(query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
@@ -127,86 +105,152 @@ export function matchGate(gate: DecisionGate, query: string): boolean {
 }
 
 export function filterGates(gates: DecisionGate[], filter: GateFilter = {kind: 'all', query: ''}): DecisionGate[] {
-  return gates.filter(gate => (filter.kind === 'all' || gate.kind === filter.kind) && matchGate(gate, filter.query));
+  const scope = filter.scope ?? 'all';
+  return gates.filter(gate => {
+    if (filter.kind !== 'all' && gate.kind !== filter.kind) return false;
+    if (scope === 'mine' && gate.state !== 'open') return false;
+    if (scope === 'unread' && (gate.state !== 'open' || Boolean(gate.readAt))) return false;
+    return matchGate(gate, filter.query);
+  });
+}
+
+function safeBodySummary(body: Record<string, unknown>): string {
+  try {
+    const text = JSON.stringify(body);
+    return text.length > 600 ? text.slice(0, 600) + '…' : text;
+  } catch { return ''; }
+}
+
+function techDetails(gate: DecisionGate): string {
+  return '<details class="decision-gate-tech"><summary>技术详情</summary><dl>'
+    + '<div><dt>Gate / 类型</dt><dd><code>' + esc(gate.id) + '</code> · ' + esc(gate.kind) + '</dd></div>'
+    + '<div><dt>来源 / 状态</dt><dd>' + esc(gate.source) + ' · ' + esc(gate.state) + '</dd></div>'
+    + (gate.taskId ? '<div><dt>Task ID</dt><dd><code>' + esc(gate.taskId) + '</code></dd></div>' : '')
+    + (gate.runId ? '<div><dt>Run ID</dt><dd><code>' + esc(gate.runId) + '</code></dd></div>' : '')
+    + '<div><dt>投影参数</dt><dd><code>' + esc(safeBodySummary(gate.body)) + '</code></dd></div>'
+    + '</dl></details>';
 }
 
 function gateRow(gate: DecisionGate, now: number, options: ViewOptions): string {
   const answered = gate.state === 'answered';
   const responding = options.responding === gate.id;
   const failure = options.answerError?.id === gate.id ? options.answerError.message : null;
-  const disabled = responding ? 'disabled' : '';
-  const options2 = gate.options.map(option => html`<button type="button" class="outline-button" data-gate-answer="${gate.id}" data-gate-value="${option}" ${disabled}>${option}${option === gate.recommend ? ' · 推荐' : ''}</button>`).join('');
-  const status = answered ? `已回答：${gate.answer ?? ''} · 等你确认` : `已提醒 ${gate.attempts} 次${gate.givenUp ? ' · 已停止提醒' : ''}`;
-  // 已回答的门只留「已处理」，避免重复回答
+  const optionButtons = gate.options.map(option =>
+    '<button type="button" class="outline-button" data-gate-answer="' + esc(gate.id) + '" data-gate-value="' + esc(option) + '"' + (responding ? ' disabled' : '') + '>'
+    + (gateOptionLabel(option) === option ? esc(option) : esc(gateOptionLabel(option)) + '（' + esc(option) + '）') + (option === gate.recommend ? ' · 推荐' : '') + '</button>').join('');
+  const status = answered
+    ? '已回答：' + (gate.answer ?? '') + ' · 等你确认收起'
+    : (gate.readAt ? '已读提醒 · ' : '已提醒 ' + gate.attempts + ' 次 · ') + (gate.givenUp ? '已停止提醒' : '提醒进行中');
   const actions = answered
-    ? html`<button type="button" class="text-action" data-gate-resolve="${gate.id}" ${disabled}>确认并收起</button>`
-    : options2 + html`<form class="decision-gate-free" data-gate-free="${gate.id}">
-        <input name="answer" aria-label="自由回答" placeholder="或输入你的决定" maxlength="500" required value="${options.drafts?.[gate.id] ?? ''}" ${disabled}>
-        <button type="submit" class="primary-button" ${disabled}>${responding ? '处理中…' : '回答'}</button>
-      </form>
-      <button type="button" class="text-action" data-gate-resolve="${gate.id}" ${disabled}>已处理</button>`;
-  // 有任务才给入口；没有就去掉可点性，并说明去哪看
+    ? '<button type="button" class="text-action" data-gate-resolve="' + esc(gate.id) + '"' + (responding ? ' disabled' : '') + '>确认并收起</button>'
+    : optionButtons
+      + '<form class="decision-gate-free" data-gate-free="' + esc(gate.id) + '">'
+      + '<input name="answer" aria-label="自由回答" placeholder="或输入你的决定（同意 / 拒绝 / 具体答复）" maxlength="500" required value="' + esc(options.drafts?.[gate.id] ?? '') + '"' + (responding ? ' disabled' : '') + '>'
+      + '<button type="submit" class="primary-button"' + (responding ? ' disabled' : '') + '>' + (responding ? '处理中…' : '回答') + '</button>'
+      + '</form>'
+      + '<button type="button" class="text-action" data-gate-resolve="' + esc(gate.id) + '"' + (responding ? ' disabled' : '') + '>已处理</button>';
+  const recoveryKinds = ['failure', 'stalled', 'blocked'].includes(gate.kind);
+  const taskActions = !answered && gate.taskId
+    ? '<div class="decision-gate-task-actions" role="group" aria-label="就地处理任务">'
+      + '<button type="button" class="outline-button" data-gate-task-verify="' + esc(gate.taskId) + '" data-gate-row="' + esc(gate.id) + '"' + (responding ? ' disabled' : '') + '>核实状态</button>'
+      + (recoveryKinds ? '<button type="button" class="outline-button" data-gate-task-stop="' + esc(gate.taskId) + '"' + (responding ? ' disabled' : '') + '>确认已停止并结束</button>'
+        + '<button type="button" class="primary-button" data-gate-task-retry="' + esc(gate.taskId) + '"' + (responding ? ' disabled' : '') + '>就地重试</button>'
+        + '<button type="button" class="outline-button" data-gate-task-abandon="' + esc(gate.taskId) + '"' + (responding ? ' disabled' : '') + '>放弃</button>' : '')
+      + '<button type="button" class="text-action" data-gate-task-board="' + esc(gate.taskId) + '">' + (gate.kind === 'blocked' ? '冲突定位 / 看板处理' : '打开看板换 Agent / 更多操作') + '</button>'
+      + '</div>'
+    : '';
   const jump = gate.taskId
-    ? html`<button type="button" class="text-action" data-open-task="${gate.taskId}">查看任务</button>`
-    : html`<span class="decision-gate-hint">在任务页查看</span>`;
-  const error = failure ? html`<p class="decision-gate-error" role="alert">${failure}</p>` : '';
-  return html`<article class="decision-gate${responding ? ' is-responding' : ''}" data-gate="${gate.id}" data-gate-focus="${gate.id}" tabindex="0" aria-busy="${responding ? 'true' : 'false'}">
-    <div class="decision-gate-main">
-      <span class="decision-gate-kind kind-${gate.kind}">${KIND_LABEL[gate.kind] ?? gate.kind}</span>
-      <strong>${gate.title}</strong>
-      <small>${gate.source} · ${timeAgo(gate.createdAt, now)} · ${status}</small>
-    </div>` + error + html`<div class="decision-gate-actions">` + actions + jump + html`</div>
-  </article>`;
+    ? '<button type="button" class="text-action" data-open-task="' + esc(gate.taskId) + '">查看任务</button>'
+    : '<span class="decision-gate-hint">在任务页查看</span>';
+  const error = failure ? '<p class="decision-gate-error" role="alert">' + esc(failure) + '</p>' : '';
+  const rowMessage = options.gateMessages?.[gate.id] ? '<p class="decision-gate-row-note" role="status">' + esc(options.gateMessages[gate.id]) + '</p>' : '';
+  return '<article class="decision-gate' + (responding ? ' is-responding' : '') + '" data-gate="' + esc(gate.id) + '" data-gate-focus="' + esc(gate.id) + '" tabindex="0" aria-busy="' + (responding ? 'true' : 'false') + '">'
+    + '<div class="decision-gate-main">'
+      + '<span class="decision-gate-kind kind-' + esc(gate.kind) + '">' + esc(KIND_LABEL[gate.kind] ?? gate.kind) + '</span>'
+      + '<strong>' + esc(gate.title) + '</strong>'
+      + '<small>' + esc(gate.source) + ' · ' + esc(timeAgo(gate.createdAt, now)) + ' · ' + esc(status) + '</small>'
+    + '</div>'
+    + '<p class="decision-gate-reason">' + esc(gateReasonText(gate)) + '</p>'
+    + techDetails(gate)
+    + error + rowMessage
+    + '<div class="decision-gate-actions">' + actions + jump + '</div>'
+    + taskActions
+    + '</article>';
 }
 
-function toolbar(filter: GateFilter): string {
-  const options = [['all', '全部'], ...KIND_ORDER.map(kind => [kind, KIND_LABEL[kind] ?? kind])]
-    .map(([value, label]) => html`<option value="${value}" ${filter.kind === value ? 'selected' : ''}>${label}</option>`).join('');
-  return html`<div class="decision-gates-toolbar">
-    <label>类型<select data-gate-kind>${'__OPTIONS__'}</select></label>
-    <label>搜索<input type="search" data-gate-search value="${filter.query}" placeholder="标题、来源或任务 ID" maxlength="120"></label>
-  </div>`.replace('__OPTIONS__', options);
+function archiveGateRow(gate: DecisionGate, now: number): string {
+  const stateLabel = gate.state === 'expired' ? '已过期' : '已关闭';
+  return '<article class="decision-gate is-archived" data-gate="' + esc(gate.id) + '">'
+    + '<div class="decision-gate-main">'
+      + '<span class="decision-gate-kind">' + stateLabel + '</span>'
+      + '<strong>' + esc(gate.title) + '</strong>'
+      + '<small>' + esc(KIND_LABEL[gate.kind] ?? gate.kind) + ' · ' + esc(timeAgo(gate.decidedAt ?? gate.updatedAt ?? gate.createdAt, now)) + '结束</small>'
+    + '</div>'
+    + (gate.answerNote ? '<p class="decision-gate-reason">处理备注：' + esc(gate.answerNote) + '</p>' : '<p class="decision-gate-reason">' + esc(gateReasonText(gate)) + '</p>')
+    + techDetails(gate)
+    + '</article>';
 }
 
-/**
- * 面板 HTML
- * 优先级：错误态（无旧数据）> 静默 > 列表（含 stale 提示）> 空态
- */
+function toolbar(filter: GateFilter, openUnread: number): string {
+  const scope = filter.scope ?? 'all';
+  const scopes: [GateScope, string][] = [['mine', '本人需处理'], ['all', '全部待处理'], ['unread', '未读提醒'], ['archive', '已结束归档']];
+  const scopeOptions = scopes.map(([value, label]) => '<option value="' + value + '"' + (scope === value ? ' selected' : '') + '>' + label + '</option>').join('');
+  const options = [['all', '全部类型'], ...KIND_ORDER.map(kind => [kind, KIND_LABEL[kind] ?? kind])]
+    .map(([value, label]) => '<option value="' + value + '"' + (filter.kind === value ? ' selected' : '') + '>' + label + '</option>').join('');
+  return '<div class="decision-gates-toolbar">'
+    + '<label>范围<select data-gate-scope>' + scopeOptions + '</select></label>'
+    + '<label>类型<select data-gate-kind>' + options + '</select></label>'
+    + '<label>搜索<input type="search" data-gate-search value="' + esc(filter.query) + '" placeholder="标题、来源或任务 ID" maxlength="120"></label>'
+    + (scope !== 'archive' ? '<button type="button" class="outline-button" data-gate-read-all' + (openUnread === 0 ? ' data-empty-read="1"' : '') + '>批量标已读</button>' : '')
+    + '</div>'
+    + '<p class="decision-gates-read-hint">「标已读」只停止重复提醒并收起未读提示，不会替你关闭决策或改变任务状态；处理完的任务会自动从此队列消退并进入已结束归档。</p>';
+}
+
 export function decisionGatesView(view: DecisionGateList, optionsOrNow: ViewOptions | number = {}): string {
   const options: ViewOptions = typeof optionsOrNow === 'number' ? {now: optionsOrNow} : optionsOrNow;
   const now = options.now ?? Date.now();
   const filter: GateFilter = options.filter ?? {kind: 'all', query: ''};
-  const filtering = filter.kind !== 'all' || searchTerms(filter.query).length > 0;
-  const fold = filtering
-    ? foldGates(filterGates([...view.visible, ...view.hidden], filter), {cap: options.cap ?? view.policy?.foldCap, focusedKey: options.focusedKey})
-    : guardHidden(view.visible, view.hidden, options.focusedKey);
+  const scope = filter.scope ?? 'all';
+  const searching = filter.kind !== 'all' || searchTerms(filter.query).length > 0;
 
   const badge = view.attentionCount
-    ? html`<span class="decision-gates-count" aria-label="${view.attentionCount} 条待处理">${view.attentionCount}</span>`
+    ? '<span class="decision-gates-count" aria-label="' + view.attentionCount + ' 条待处理">' + view.attentionCount + '</span>'
     : '';
-  const head = html`<div class="decision-gates-head"><h2>待你拍板</h2>` + badge + html`<p>角色卡在权限、方案或失败重试时，会集中出现在这里；回答后对应任务会重新评估。</p></div>`
-    + (options.notice ? html`<p class="decision-gates-notice" role="status">${options.notice}</p>` : '');
+  const head = '<div class="decision-gates-head"><h2>待你拍板</h2>' + badge + '<p>角色卡在权限、方案或失败重试时集中在这里；已处理事项会自动消退，支持就地恢复、筛选本人需处理与已结束归档。</p></div>'
+    + (options.notice ? '<p class="decision-gates-notice" role="status">' + esc(options.notice) + '</p>' : '');
 
   if (options.error && !view.visible.length) {
-    return head + html`<div class="decision-gates-error-block" role="alert"><p>读取失败：${options.error}</p><button type="button" class="outline-button" data-gate-retry>重试</button></div>`;
+    return head + '<div class="decision-gates-error-block" role="alert"><p>读取失败：' + esc(options.error) + '</p><button type="button" class="outline-button" data-gate-retry>重试</button></div>';
   }
   if (options.loading && !view.visible.length) {
-    return head + html`<p class="decision-gates-loading" role="status">正在读取待办…</p>`;
+    return head + '<p class="decision-gates-loading" role="status">正在读取待办…</p>';
   }
   const stale = options.stale
-    ? html`<div class="decision-gates-stale" role="alert"><span>刷新失败（${timeAgo(options.stale.at, now)}）：${options.stale.message}。显示的是上次结果。</span><button type="button" class="outline-button" data-gate-retry>重试</button></div>`
+    ? '<div class="decision-gates-stale" role="alert"><span>刷新失败（' + esc(timeAgo(options.stale.at, now)) + '）：' + esc(options.stale.message) + '。显示的是上次结果。</span><button type="button" class="outline-button" data-gate-retry>重试</button></div>'
     : '';
   const muted = view.muted
-    ? html`<p class="decision-gates-muted">这个项目设置了「不打扰」，决策仍记录在案，可在项目设置里改回。</p>`
+    ? '<p class="decision-gates-muted">这个项目设置了「不打扰」，决策仍记录在案，可在项目设置里改回。</p>'
     : '';
-  const searched = filter.kind !== 'all' || searchTerms(filter.query).length > 0;
+
+  if (scope === 'archive') {
+    const archived = filterGates(view.closed ?? [], {kind: filter.kind, query: filter.query, scope: 'all'});
+    const body = archived.length
+      ? archived.map(gate => archiveGateRow(gate, now)).join('')
+      : '<p class="decision-gates-empty">' + (searching ? '没有匹配当前筛选的归档决策。<button type="button" class="text-action" data-gate-clear>清除筛选</button>' : '归档区暂无已结束的决策。') + '</p>';
+    return head + stale + toolbar(filter, view.unreadCount ?? 0) + body;
+  }
+
+  const filtering = searching || scope !== 'all';
+  const fold = filtering
+    ? foldGates(filterGates([...view.visible, ...view.hidden], filter), {cap: options.cap ?? view.policy?.foldCap, focusedKey: options.focusedKey, expanded: options.expanded})
+    : guardHidden(view.visible, view.hidden, options.focusedKey);
   const body = fold.visible.length
     ? fold.visible.map(gate => gateRow(gate, now, options)).join('')
-    : (searched
-      ? html`<p class="decision-gates-empty">没有匹配当前筛选的决策。<button type="button" class="text-action" data-gate-clear>清除筛选</button></p>`
-      : html`<p class="decision-gates-empty">没有需要你处理的决策。</p>`);
-  const folded = fold.folds
-    ? html`<details class="decision-gates-folded" ${options.expanded ? 'open' : ''}><summary>还有 ${fold.folds} 条已折叠</summary>` + sortDecisionGates(fold.hidden).map(gate => gateRow(gate, now, options)).join('') + '</details>'
+    : (filtering
+      ? '<p class="decision-gates-empty">没有匹配当前筛选的决策。<button type="button" class="text-action" data-gate-clear>清除筛选</button></p>'
+      : '<p class="decision-gates-empty">没有需要你处理的决策。</p>');
+  const folded = !filtering && fold.folds
+    ? '<details class="decision-gates-folded"' + (options.expanded ? ' open' : '') + '><summary>还有 ' + fold.folds + ' 条已折叠</summary>' + sortDecisionGates(fold.hidden).map(gate => gateRow(gate, now, options)).join('') + '</details>'
     : '';
-  return head + stale + muted + toolbar(filter) + body + folded;
+  return head + stale + muted + toolbar(filter, view.unreadCount ?? 0) + body + folded;
 }

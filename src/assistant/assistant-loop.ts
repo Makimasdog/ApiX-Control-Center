@@ -31,7 +31,7 @@ import type {createRuntimeInteractions} from '../agents/runtime-interactions.js'
 import {createToolRegistry,builtinTools,type ToolDefinition} from './tool-registry.js';
 import {createContextOutputs,compactPrefix,estimateTokens,contextWindow,contextTarget,promptBudget,trimHistory} from './assistant-context.js';
 import {createProjectMemory,sensitiveMemory,type ProjectMemory} from './project-memory.js';
-import {createLiveAnswer,type AnswerDelta} from './live-answer.js';
+import {createLiveAnswer,createPublicNote,type AnswerDelta} from './live-answer.js';
 import {historyColumns} from './chat-history.js';
 import {verificationContract,contractCurrent,verificationFingerprint,isVerificationInputError,type VerificationContract} from './assistant-verification.js';
 import {CommandSafetyError} from './assistant-commands.js';
@@ -74,7 +74,7 @@ interface Dependencies extends Store,ToolDispatchHost {
   reuseAgentSetup?(projectId:string,args:Record<string,unknown>):unknown;
   autoDeliveryVersion?(projectId:string,contract:VerificationContract|null):string|null;
   describe(session:AssistantSession):unknown;
-  infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor,onDelta?:AnswerDelta):Promise<string>;
+  infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor,onDelta?:AnswerDelta,onSummary?:AnswerDelta):Promise<string>;
   fingerprint(projectId:string):string|Promise<string>;
   child(id:string):{status:string;complete:boolean;cancelled?:boolean;details:unknown};
   attentionSession?(projectId:string,excludeId:string|null):{childSessionId:string;reason:string;taskId:string|null;fingerprint?:string|null;title?:string;unlinked?:boolean;canResume?:boolean}|null;
@@ -136,7 +136,14 @@ function ordinaryChat(value:string){
   if(engineering.test(intent))return false;
   const greeting=/^(?:你好|您好|嗨|哈[喽啰]|早上好|上午好|中午好|下午好|晚上好|早安|午安|晚安|在吗|在么|在不在|谢谢|多谢|hello\b|hi\b|hey\b|yo\b|thanks?\b)/i;
   const conversation=/^(?:聊聊|请问|咨询|再详细|继续讲|举个例子|请?(?:只|仅)?(?:回复|回答|说|解释|介绍|讲讲|翻译|推荐|用.{0,20}(?:话|解释|说明|介绍|回答)|简述|概括)|帮我(?:解释|介绍|翻译|推荐)|(?:please )?(?:just |only )?(?:reply|respond|answer|explain)\b|what\b|how\b|why\b)|什么|怎么|如何|为什么|区别|多少|等于几|是谁|[?吗呢]$/i;
-  return greeting.test(text)||conversation.test(text)||/^(?:请)?(?:重新回答|重答|再讲一遍|再解释一下)/u.test(text);
+  // 明确的连通性测试与闲聊词不是工程任务，不触发基线冻结、交付验收或契约话术。
+  const testOrPlayful=/^(?:test(?:\s*\d+)?|testing|ping|pong|测试|测试一下|测试下|测一下|测试消息|test一下|闲聊|随便聊聊|聊会儿|讲个笑话|说个笑话|讲个故事|笑死|哈哈+|你是谁|自我介绍)[!！。.~～\s]*$/iu;
+  if(greeting.test(text)||conversation.test(text)||testOrPlayful.test(text)||/^(?:请)?(?:重新回答|重答|再讲一遍|再解释一下)/u.test(text))return true;
+  // 不只靠白名单：未指向项目/工作区、也不是明确工程操作指令的普通问答与创作请求同样按聊天处理。
+  // 聊天阶段若模型意外调用写入/命令/委派工具，仍会在副作用前强制补建基线并走完整验收。
+  if(/^(?:下一任务|新任务)[：:]/u.test(text))return false;
+  const action=/^(?:请|帮我|替我|给我|麻烦你|你)?\s*(?:运行|执行|修改|修复|实现|重构|提交|部署|构建|检查|扫描|写入|删掉|删除|新建|创建|安装|卸载|配置|启动|停止|重启|测试|验证|审查|验收|核对|委派|派发|排查|调试|编译|打包|推送|拉取|合并|优化|添加|更新|生成文件|保存文件)/u;
+  return !action.test(intent);
 }
 
 /**
@@ -157,6 +164,9 @@ export function createAssistantLoop(deps:Dependencies){
   const controllers=new Map<string,AbortController>();
   const activeTurns=new Map<string,{turnId:string;summary:string}>();
   const previews=new Map<string,{version:number;policy:number;read:()=>string|undefined}>();
+  const progressNotes=new Map<string,{version:number;policy:number;read:()=>string|undefined}>();
+  const summaries=new Map<string,{version:number;policy:number;read:()=>string|undefined}>();
+  const turnSummaries=new Map<string,{version:number;text:string}>();
   const unsavedSafety=new Map<string,string>();
   const phases=new Map<string,'preparing'|'generating'|'retrying'|'checking'>();
   function streamPhase(id:string,phase:'preparing'|'generating'|'retrying'|'checking'){
@@ -167,12 +177,13 @@ export function createAssistantLoop(deps:Dependencies){
   function changedStream(id:string){
     for(const schedule of subscribers.get(id)??[])schedule();
   }
-  function visibleAnswer(s:AssistantSession){
-    const preview=previews.get(s.id);
+  function visibleEntry(map:Map<string,{version:number;policy:number;read:()=>string|undefined}>,s:AssistantSession){
+    const preview=map.get(s.id);
     if(!preview||preview.version!==s.version||s.status!=='running'||unsavedSafety.has(s.id)||
        controllers.get(s.id)?.signal.aborted||preview.policy!==deps.policy(s.project_id).version)return;
     return preview.read();
   }
+  function visibleAnswer(s:AssistantSession){return visibleEntry(previews,s);}
   // 不在每帧执行 details() 的交付检查或投影整页历史。订阅期间仍复核会话和权限。
   function turnStream(id:string,projectId:string){
     const session=get(id);
@@ -184,7 +195,7 @@ export function createAssistantLoop(deps:Dependencies){
         "SELECT id,kind,CASE WHEN kind='tool_started' THEN json_extract(body,'$.tool') END AS tool FROM assistant_events WHERE session_id=? ORDER BY id DESC LIMIT 1",id);
       const tool=last?.tool&&/^[a-zA-Z0-9_.-]{1,80}$/.test(last.tool)?last.tool:undefined;
       const phase=last?.kind==='tool_started'?'tool':phases.get(id)??'preparing';
-      return {version:s.version,status:s.status,step:s.steps,phase,tool,cursor:last?.id??0,text:visibleAnswer(s)??''};
+      return {version:s.version,status:s.status,step:s.steps,phase,tool,cursor:last?.id??0,text:visibleAnswer(s)??'',note:visibleEntry(progressNotes,s)??'',summary:visibleEntry(summaries,s)??''};
     };
     function subscribe(schedule:()=>void){
       const group=subscribers.get(id)??new Set<()=>void>();
@@ -763,14 +774,33 @@ export function createAssistantLoop(deps:Dependencies){
         // 第 2 阶段：拼接系统指令 + 工具目录 + 上下文，发送给 LLM
         const {prompt,descriptor}=preparedContext.rendered??legacyAssistantPrompt(workInstruction(s.work_mode),catalog(s).tools,currentContext);
         let decision:Record<string,unknown>;let malformed='';
-        // 只读工具后的普通问答也可继续预览。写入、委派、知识库证据与交付结论等待正式事件。
-        const preview=!s.needs_verification&&!s.child_session_id&&!knowledge?.hasReference(id)&&deferredChat(id)?createLiveAnswer():null;
-        if(preview)previews.set(id,{version:revision,policy:deps.policy(s.project_id).version,read:preview.read});
-        const delta:AnswerDelta|undefined=preview?(part,env)=>{preview.onDelta(part,env);changedStream(id);}:undefined;
+        // 只读工具后的普通问答与明确非交付闲聊均可预览 finish 正文；写入、委派、知识库证据待正式事件。
+        // 工程会话基线建立后用户改发「你好/test」等普通聊天，也应能实时看到正文预览；验收门禁仍在 finish 处执行。
+        const latestUser=row<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",id);
+        let chatPreview=false;
+        try{chatPreview=!!latestUser&&ordinaryChat(String(JSON.parse(latestUser.body).content??''));}catch{chatPreview=false;}
+        const preview=!s.needs_verification&&!s.child_session_id&&!knowledge?.hasReference(id)&&(deferredChat(id)||chatPreview)?createLiveAnswer():null;
+        const previewPolicy=deps.policy(s.project_id).version,notePreview=createPublicNote();
+        const previewEntry={version:revision,policy:previewPolicy,read:preview?preview.read:()=>undefined};
+        const noteEntry={version:revision,policy:previewPolicy,read:notePreview.read};
+        let summaryText='';
+        turnSummaries.set(id,{version:revision,text:''});
+        const summaryEntry={version:revision,policy:previewPolicy,read:()=>summaryText.trim()?summaryText:undefined};
+        if(preview)previews.set(id,previewEntry);else previews.delete(id);
+        progressNotes.set(id,noteEntry);summaries.set(id,summaryEntry);
+        const delta:AnswerDelta=(part,env)=>{preview?.onDelta(part,env);notePreview.onDelta(part,env);changedStream(id);};
+        const onSummary:AnswerDelta=part=>{
+          const clean=String(redact(part.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,''),false));
+          // 只展示供应商公开摘要，拒绝混入思维链标签或协议字段的异常文本。
+          if(/<\s*\/?\s*(?:think|analysis|reasoning)|reasoning_content|DSML/i.test(summaryText+clean))return;
+          summaryText=(summaryText+clean).slice(0,4000);
+          turnSummaries.set(id,{version:revision,text:summaryText});
+          changedStream(id);
+        };
         streamPhase(id,'generating');
         try{
-          try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor,delta);}
-          finally{previews.delete(id);changedStream(id);}
+          try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor,delta,onSummary);}
+          finally{changedStream(id);}
           decision=parseAction(malformed);
         }catch(error){if(!(error instanceof SyntaxError))throw error;
           // 格式修复：LLM 首次返回非 JSON 时，发送一次纠正提示要求严格 JSON 格式
@@ -858,7 +888,9 @@ export function createAssistantLoop(deps:Dependencies){
           db.exec('SAVEPOINT assistant_finish');try{
             const accepted=eligibleDelivery?deliveries.acceptVerified(s,eligibleDelivery,finalVerification):false;
             event(id,'system','delivery_summary',{taskId:s.task_id,deliveryId:delivery?.id,deliveryVersion:delivery?.version,verification:finalVerification,acceptanceStatus:accepted?'accepted':'not_accepted',files:delivery?.netChanges??[],scope:delivery?'task_net_changes':'legacy_scope_unknown',unverified:!!s.needs_verification&&finalVerification.verificationStatus!=='verified',diffTool:'get_diff'});
-            event(id,'assistant','answer',{content});update(id,decision.outcome==='completed'?'completed':'attention');
+            const ts=turnSummaries.get(id);
+            const publicSummary=ts&&ts.version===s.version&&ts.text.trim()&&!sensitiveMemory(ts.text)?{publicSummary:ts.text.trim().slice(0,4000)}:{};
+            event(id,'assistant','answer',{content,...publicSummary});update(id,decision.outcome==='completed'?'completed':'attention');
             db.exec('RELEASE assistant_finish');
           }catch(error){db.exec('ROLLBACK TO assistant_finish;RELEASE assistant_finish');throw error;}
           break;
@@ -882,7 +914,7 @@ export function createAssistantLoop(deps:Dependencies){
           activeTurns.delete(id);
         }
       }catch{/* ignore checkpoint finalization errors */}
-      controllers.delete(id);busy.delete(id);phases.delete(id);changedStream(id);
+      controllers.delete(id);busy.delete(id);phases.delete(id);turnSummaries.delete(id);previews.delete(id);progressNotes.delete(id);summaries.delete(id);changedStream(id);
     }
   }
   /**

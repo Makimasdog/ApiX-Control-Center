@@ -904,3 +904,53 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ===== 决策门异常恢复与归档筛选增强 ===== */
+.decision-gate-reason {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  overflow-wrap: anywhere;
+}
+.decision-gate-tech {
+  border: 1px dashed var(--border);
+  border-radius: var(--r-control);
+  padding: 6px 10px;
+  font-size: var(--fs-micro);
+}
+.decision-gate-tech summary { cursor: pointer; color: var(--text-secondary); }
+.decision-gate-tech dl { display: grid; gap: 4px; margin: 6px 0 0; }
+.decision-gate-tech dl div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; }
+.decision-gate-tech dt { color: var(--text-secondary); }
+.decision-gate-tech dd { margin: 0; min-width: 0; overflow-wrap: anywhere; word-break: break-all; }
+.decision-gate-tech code { font-family: var(--font-mono); font-size: var(--fs-micro); }
+.decision-gate-task-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--border);
+}
+.decision-gate-row-note {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--r-control);
+  background: var(--surface-hover);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.decision-gates-read-hint {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-micro);
+}
+.decision-gates-toolbar { flex-wrap: wrap; }
+.decision-gate.is-archived { background: var(--surface-hover); }
+@media (max-width: 640px) {
+  .decision-gates-toolbar label, .decision-gates-toolbar select, .decision-gates-toolbar input { min-width: 0; max-width: 100%; }
+  .decision-gate-task-actions > button { min-height: 40px; }
+  .decision-gate-tech dl div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

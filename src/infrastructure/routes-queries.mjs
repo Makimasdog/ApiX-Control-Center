@@ -7,7 +7,7 @@ import { get, requiredProject } from './route-definition.mjs';
 export const settingsQueryRoutes = [
   // 应用版本信息与用户主动检查更新（不自动请求、不静默下载执行）
   get(/^\/api\/app-version$/,()=>readAppVersionInfo()),
-  get(/^\/api\/app-updates$/,({query})=>checkForAppUpdates({channel:query.get('channel')==='beta'?'beta':'stable'})),
+  get(/^\/api\/app-updates$/,({query})=>checkForAppUpdates({channel:query.get('channel')==='beta'?'beta':'stable',authMode:query.get('auth')==='gh'?'gh':'anonymous'})),
   // 管理者设置与 Agent 供应商
   get(/^\/api\/manager\/settings$/,()=>managerSettings()),
   get(/^\/api\/agent-providers$/,()=>listAgentProviders()),
@@ -18,7 +18,7 @@ export const settingsQueryRoutes = [
 ];
 
 export const projectQueryRoutes = [
-  get(/^\/api\/activity-insights$/,({query})=>projectActivity(requiredProject(query),query)),
+  get(/^\/api\/activity-insights$/,({query})=>projectActivity(query.get('projectId')?.trim()||requiredProject(query),query)),
   // 项目目录浏览
   get(/^\/api\/project-folders$/,({query})=>browseFolders(query.get('path'))),
   // 项目内只读文件树与文件内容预览

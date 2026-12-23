@@ -5357,6 +5357,357 @@
       ],
       "migrations": []
     },
+    "external_chat_messages": {
+      "columns": [
+        {
+          "name": "content",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "role",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": "'done'",
+          "pk": 0
+        },
+        {
+          "name": "thinking",
+          "type": "text",
+          "notnull": true,
+          "default": "''",
+          "pk": 0
+        },
+        {
+          "name": "thread_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "tools_json",
+          "type": "text",
+          "notnull": true,
+          "default": "'[]'",
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "notnull": true,
+          "default": "1",
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "external_chat_threads": {
+      "columns": [
+        {
+          "name": "agent_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "native_session_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "session_dir",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "external_chat_turns": {
+      "columns": [
+        {
+          "name": "agent_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "approved_by",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "assistant_message_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "employee_version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "ended_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "input_tokens",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "manager_version",
+          "type": "integer",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "output_tokens",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "permission_mode",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "pid",
+          "type": "integer",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "project_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "prompt",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "prompt_hash",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "queue_reason",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "reservation_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_of",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "runtime",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "stop_evidence",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "thread_id",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "user_message_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "notnull": true,
+          "default": "1",
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "flow_node_policies": {
       "columns": [
         {
@@ -8198,6 +8549,30 @@
     "events_run": {
       "table": "events",
       "sql": "CREATE INDEX events_run ON events(run_id,id)"
+    },
+    "external_chat_messages_thread": {
+      "table": "external_chat_messages",
+      "sql": "CREATE INDEX external_chat_messages_thread ON external_chat_messages(thread_id)"
+    },
+    "external_chat_threads_project": {
+      "table": "external_chat_threads",
+      "sql": "CREATE INDEX external_chat_threads_project ON external_chat_threads(project_id,updated_at)"
+    },
+    "external_chat_turns_project_status": {
+      "table": "external_chat_turns",
+      "sql": "CREATE INDEX external_chat_turns_project_status ON external_chat_turns(project_id,status)"
+    },
+    "external_chat_turns_request": {
+      "table": "external_chat_turns",
+      "sql": "CREATE UNIQUE INDEX external_chat_turns_request ON external_chat_turns(project_id,request_id)WHERE request_id IS NOT NULL"
+    },
+    "external_chat_turns_running_thread": {
+      "table": "external_chat_turns",
+      "sql": "CREATE UNIQUE INDEX external_chat_turns_running_thread ON external_chat_turns(thread_id)WHERE status IN('running','stopping')"
+    },
+    "external_chat_turns_thread": {
+      "table": "external_chat_turns",
+      "sql": "CREATE INDEX external_chat_turns_thread ON external_chat_turns(thread_id)"
     },
     "flow_node_policies_run": {
       "table": "flow_node_policies",
