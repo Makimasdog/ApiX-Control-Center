@@ -5357,6 +5357,25 @@
       ],
       "migrations": []
     },
+    "external_chat_acp_bindings": {
+      "columns": [
+        {
+          "name": "fingerprint",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "thread_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        }
+      ],
+      "migrations": []
+    },
     "external_chat_messages": {
       "columns": [
         {

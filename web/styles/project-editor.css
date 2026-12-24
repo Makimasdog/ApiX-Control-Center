@@ -281,30 +281,47 @@
 .file-tree-row > .file-tree-item {
   flex: 1;
 }
-.file-tree-row-actions {
-  display: none;
-  align-items: center;
-  gap: 1px;
+.file-tree-more {
   flex: none;
-}
-.file-tree-row:hover .file-tree-row-actions,
-.file-tree-row:focus-within .file-tree-row-actions {
-  display: flex;
-}
-.file-tree-mini-btn {
-  width: 20px;
-  height: 20px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
   padding: 0;
+}
+.file-tree-more .icon {
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+.file-tree-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-sm);
+  background: var(--ws-panel);
+  box-shadow: var(--shadow-3);
+}
+.file-tree-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 16px;
+  text-align: left;
+}
+.file-tree-more, .file-tree-menu button {
   border: 0;
-  border-radius: var(--r-xs, 4px);
+  border-radius: var(--ws-r-sm);
   background: transparent;
-  color: var(--text-muted);
-  font-size: 11px;
+  color: var(--ws-text);
   cursor: pointer;
 }
-.file-tree-mini-btn:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
+.file-tree-more:is(:hover, [aria-expanded=true]), .file-tree-menu button:is(:hover, :focus-visible) {
+  background: var(--ws-panel-3);
+  color: var(--ws-accent-ink);
 }
 
 .project-search-panel {
@@ -396,8 +413,9 @@
     border-left: 0;
     border-top: 1px solid var(--border);
   }
-  .file-tree-row-actions {
-    display: flex;
+  .file-tree-more, .file-tree-menu button {
+    min-height: 40px;
+    min-width: 40px;
   }
 }
 

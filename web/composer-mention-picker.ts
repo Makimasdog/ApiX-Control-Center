@@ -41,6 +41,7 @@ export interface ComposerMentionHost {
 }
 
 export interface ComposerMentionHandle {
+  appendReference: (kind: 'file' | 'directory', target: string, sessionId: string | null) => Promise<void>;
   close: () => void;
   reset: () => void;
   destroy: () => void;
@@ -326,8 +327,13 @@ export function mountComposerMentionPicker(
       return;
     }
 
+    return insertReference(item, range, reqProjectId, reqSessionId);
+  }
+
+  async function insertReference(item: Pick<ContextCandidate, 'kind' | 'target'>, range: typeof tokenRange,
+    reqProjectId: string | null, reqSessionId: string | null, separator = '') {
     const prefix = item.kind === 'git_commit' ? 'git' : item.kind === 'directory' ? 'dir' : 'file';
-    const token = `@${prefix}:${item.target} `;
+    const token = `${separator}@${prefix}:${item.target} `;
     if (range) {
       const after = textarea.value.slice(range.end);
       textarea.value = textarea.value.slice(0, range.start) + token + after;
@@ -458,6 +464,12 @@ export function mountComposerMentionPicker(
   window.addEventListener('scroll', onViewportChange, true);
 
   return {
+    appendReference(kind, target, sessionId) {
+      close();
+      const end = textarea.value.length;
+      return insertReference({ kind, target }, { start: end, end }, host.getProjectId(), sessionId,
+        /\S$/.test(textarea.value) ? ' ' : '');
+    },
     close,
     reset,
     destroy() {

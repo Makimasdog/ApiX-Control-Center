@@ -95,5 +95,5 @@ panel.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventD
 document.addEventListener('apix:open-agent-run',((event:CustomEvent<{runId:string;taskId:string;workspace?:boolean}>)=>openAgentRun(event.detail.runId,event.detail.taskId,!!event.detail.workspace)) as EventListener);
 document.addEventListener('apix:close-agent-run',()=>closeView(false));
 document.addEventListener('apix:thread-selected',()=>closeView(false));
-document.addEventListener('apix:select-project',()=>closeView(false));
+document.addEventListener('apix:project-selected',()=>closeView(false));
 document.addEventListener('apix:page',((event:CustomEvent<string>)=>{if(event.detail!=='assistant')closeView(false);}) as EventListener);

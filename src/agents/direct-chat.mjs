@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { openAcpRuntime } from '../../dist/src/agents/acp-backend.js';
 import { ensureModuleSchema } from '../../dist/src/infrastructure/schema.js';
 
 const RUNNING_TURNS = new Set(['running', 'stopping']);
@@ -41,6 +42,7 @@ export function createDirectChatService(deps) {
     const stamp = now();
     db.exec('BEGIN');
     try {
+      db.exec("UPDATE external_chat_threads SET native_session_id='' WHERE id IN (SELECT thread_id FROM external_chat_acp_bindings) AND id IN (SELECT thread_id FROM external_chat_turns WHERE status IN ('running','stopping'))");
       db.prepare("UPDATE external_chat_turns SET status='unknown',stop_evidence='unknown',error='服务重启，原进程无法重新接管，状态记为未知',ended_at=?,updated_at=?,version=version+1 WHERE status IN ('running','stopping')").run(stamp, stamp);
       db.prepare("UPDATE external_chat_messages SET status='unknown',error='服务重启，运行状态未知；不会自动重放',updated_at=?,version=version+1 WHERE role='assistant' AND status IN ('queued','running') AND id IN (SELECT assistant_message_id FROM external_chat_turns WHERE status='unknown' AND ended_at=?)").run(stamp, stamp);
       db.exec('COMMIT');
@@ -66,7 +68,7 @@ export function createDirectChatService(deps) {
   function publicMessage(r) {
     // 旧记录也只返回公开字段，历史 thinking、参数与原始输出均不回放。
     const tools = parseTools(r.tools_json).filter(t => t && typeof t.name === 'string').map(t => ({
-      id: t.id, name: safeText(t.name, 80), status: t.status, output: safeText(t.publicSummary),
+      id: t.id, name: safeText(t.name, 80), status: t.status, path: safeText(t.path, 500), output: safeText(t.publicSummary),
     }));
     const thinking = r.role === 'assistant' && r.thinking ? '已收到模型处理信号' : '';
     return {
@@ -80,6 +82,7 @@ export function createDirectChatService(deps) {
     return {
       id: r.id, threadId: r.thread_id, projectId: r.project_id, agentId: r.agent_id, runtime: r.runtime,
       userMessageId: r.user_message_id, assistantMessageId: r.assistant_message_id, retryOf: r.retry_of,
+      permission: r.status === 'running' ? activeHandles.get(r.id)?.pending.values().next().value ?? null : null,
       status: r.status, queueReason: r.queue_reason, permissionMode: r.permission_mode, approvedBy: r.approved_by,
       exitCode: r.exit_code, stopEvidence: r.stop_evidence, error: r.error ? safeText(r.error, 1200) || '运行异常，请检查本地日志' : null,
       inputTokens: r.input_tokens, outputTokens: r.output_tokens, version: r.version,
@@ -150,23 +153,33 @@ export function createDirectChatService(deps) {
     return turn;
   }
 
-  function assertAgentUsable(projectId, agentId) {
+  function assertAgentUsable(projectId, agentId, threadId) {
     if (typeof agentId !== 'string' || !agentId) fail('请选择外部 Agent');
     const agent = row('SELECT id,name,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL', agentId);
     if (!agent) fail('所选外部 Agent 不存在或已停用');
-    if (runtimeSettings(agent.id).backend !== 'cli') fail('该连接当前不是 CLI 运行方式；旧 ACP 会话请在旧任务会话中续接');
-    const command = commandFor(agent.runtime);
+    const { backend } = runtimeSettings(agent.id);
+    if (!['cli', 'acp'].includes(backend)) fail('当前后端仅支持任务会话');
+    const provider = backend === 'acp' ? deps.acpProviders.get(agent.id) : null;
+    if (backend === 'acp' && !provider) fail('请先在外部连接中配置 ACP 代理');
+    const command = provider ? { executable: provider.command, prefix: provider.args, protocol: 'acp' } : commandFor(agent.runtime);
     if (!command || !runBackendAvailable(agent.runtime, agent.id)) fail('所选外部 Agent 的 CLI 当前不可用');
-    if (command.protocol === 'acp') fail('该适配器使用 ACP 协议，请通过旧任务会话或导入会话运行');
     const decision = permissions.decision(projectId, agent.id);
     if (decision === 'deny') fail('当前项目或 Agent 为只读权限，无法发送消息');
     if (decision === 'ask' && command.protocol === 'amp') fail('Amp 非交互模式不支持逐次确认，请调整权限或更换 Agent');
-    return { agent, command, decision };
+    const fingerprint = command.protocol === 'acp' ? createHash('sha256').update(JSON.stringify([
+      projectId, realpathSync.native(projectFor(projectId).path), agentId, agent.runtime, backend, command, provider?.env,
+    ])).digest('hex') : undefined;
+    if (threadId && row('SELECT fingerprint FROM external_chat_acp_bindings WHERE thread_id=?', threadId)?.fingerprint !== fingerprint) {
+      fail('直聊工作目录或代理配置已变化，请新建对话', 409);
+    }
+    return { agent, command, decision, fingerprint, env: provider?.env };
   }
 
   function safeText(value, limit = 1500) {
-    if (typeof value !== 'string' || /[{}]|reasoning_content|thinking_delta|tool_use|<\/?think(?:ing)?>/i.test(value)) return '';
-    return redactText(value.slice(0, limit * 2)).slice(0, limit);
+    if (typeof value !== 'string' || /[{}]|reasoning_content|thinking_delta|tool_use|<\/?(?:think(?:ing)?|reasoning|tool_call)\b/i.test(value)) return '';
+    return redactText(value.slice(0, limit * 2))
+      .replace(/(--(?:api[-_]?key|token|secret|password|authorization)\s+)(?:"[^"]*"|'[^']*'|\S+)/gi, '$1<redacted>')
+      .slice(0, limit);
   }
 
   // 按累计正文过滤，标签可能跨多个增量帧。
@@ -190,7 +203,6 @@ export function createDirectChatService(deps) {
   }
 
   function contextPrompt(threadId, turn) {
-    if (turn.runtime === 'pi') return turn.prompt;
     const previous = rows(`SELECT um.content AS user_text,am.content AS assistant_text FROM external_chat_turns t
       JOIN external_chat_messages um ON um.id=t.user_message_id
       JOIN external_chat_messages am ON am.id=t.assistant_message_id
@@ -248,12 +260,12 @@ export function createDirectChatService(deps) {
     }
 
     let usable;
-    try { usable = assertAgentUsable(turn.project_id, turn.agent_id); }
+    try { usable = assertAgentUsable(turn.project_id, turn.agent_id, turn.thread_id); }
     catch (error) {
       if (permissions.decision(turn.project_id, turn.agent_id) === 'deny') {
         updateTurn(turn.id, { status: 'cancelled', error: error.message, endedAt: now() });
         updateMessage(turn.assistant_message_id, { status: 'cancelled', error: error.message });
-      } else updateTurn(turn.id, { queueReason: error.message });
+      } else markUnstartedFailure(turn, error.message);
       return false;
     }
 
@@ -292,7 +304,8 @@ export function createDirectChatService(deps) {
 
     let handle = null;
     try {
-      const skipGit = turn.runtime === 'codex' ? !(await gitRoot(project.path)) : false;
+      const acp = usable.command.protocol === 'acp';
+      const skipGit = !acp && turn.runtime === 'codex' ? !(await gitRoot(project.path)) : false;
       if (row('SELECT status FROM external_chat_turns WHERE id=?', turn.id)?.status !== 'queued') {
         scheduling.settle(reservationId, null, true);
         return false;
@@ -306,27 +319,34 @@ export function createDirectChatService(deps) {
       }
       const providerConfig = agentProviders.prepare(turn.agent_id, turn.runtime, process.env, managerApiKeys());
       const profile = scheduling.profile(turn.agent_id);
-      const baseArgs = turn.runtime === 'pi'
+      const baseArgs = acp ? [] : turn.runtime === 'pi'
         ? ['--mode', 'rpc', '--session-id', thread.native_session_id, '--session-dir', thread.session_dir, '--no-extensions']
         : runtimeAdapters.args(turn.runtime, recheckDecision === 'allow', skipGit);
-      const args = [...baseArgs, ...runtimeAdapters.modelArgs(turn.runtime, profile.model || ''), ...providerConfig.args];
+      const args = acp ? [] : [...baseArgs, ...runtimeAdapters.modelArgs(turn.runtime, profile.model || ''), ...providerConfig.args];
       const cwd = realpathSync.native(project.path);
       const sessionDir = thread.session_dir;
       const relSession = relative(resolve(dataDir), resolve(sessionDir));
       if (isAbsolute(relSession) || relSession.startsWith('..' + sep) || relSession === '..') throw new Error('直聊会话目录非法');
       mkdirSync(sessionDir, { recursive: true });
 
-      handle = openRuntime({
-        command: usable.command, args, cwd, runtime: turn.runtime, format: runtimeAdapters.format(turn.runtime),
-        prompt: contextPrompt(turn.thread_id, turn), runId: turn.id, fullAccess: recheckDecision === 'allow', readOnly: false,
+      const resumeSessionId = acp ? thread.native_session_id || undefined : undefined;
+      const input = {
+        command: usable.command, args, cwd, runtime: turn.runtime, format: acp ? 'jsonl' : runtimeAdapters.format(turn.runtime),
+        resumeSessionId,
+        prompt: resumeSessionId || (!acp && turn.runtime === 'pi') ? turn.prompt : contextPrompt(turn.thread_id, turn),
+        runId: turn.id, fullAccess: recheckDecision === 'allow', readOnly: false,
         env: {
           ...(turn.runtime === 'pi' ? piShellEnvironment(providerConfig.env) : providerConfig.env),
+          ...usable.env,
           APIX_PROJECT_ID: turn.project_id, APIX_AGENT_ID: turn.agent_id, APIX_DIRECT_CHAT: '1',
         },
-      });
+      };
+      // 不声明 loadSession 的代理每轮新建，沿用同一直聊最近已完成的公开上下文。
+      const probe = {};
+      handle = acp ? openAcpRuntime(input, summary => { probe.loadSession = summary.loadSession; }) : openRuntime(input);
       const active = {
         id: turn.id, threadId: turn.thread_id, projectId: turn.project_id, agentId: turn.agent_id, runtime: turn.runtime,
-        handle, reservationId, content: '', thinking: '', tools: [], stderr: '',
+        handle, reservationId, acp, probe, cwd, automatic: recheckDecision === 'allow', pending: new Map(), content: '', thinking: '', tools: [], stderr: '',
         stopRequested: false, aborted: false, settled: false, gotAgentEnd: false,
         failed: false, failureText: '', lastStopReason: '', inputTokens: null, outputTokens: null,
         deltaSinceEnd: 0, afterMessageEnd: false,
@@ -422,8 +442,13 @@ export function createDirectChatService(deps) {
       active.tools.push(tool);
       if (active.tools.length > 60) active.tools.splice(0, active.tools.length - 60);
     }
+    const path = safeText(item.path ?? item.args?.path ?? item.args?.file_path, 500);
+    if (path) {
+      const local = relative(active.cwd, resolve(active.cwd, path));
+      tool.path = isAbsolute(local) || local.startsWith('..') ? '项目外路径' : local;
+    }
     const summary = safeText(item.publicSummary ?? item.result?.publicSummary);
-    if (summary) tool.publicSummary = summary;
+    if (summary) tool.publicSummary = path && tool.path ? summary.replaceAll(path, () => tool.path) : summary;
     if (phase === 'end') {
       tool.status = item.isError ? 'error' : 'done';
       tool.endedAt = now();
@@ -524,7 +549,12 @@ export function createDirectChatService(deps) {
           active.afterMessageEnd = true;
         }
         if (['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(item.item.type)) {
-          upsertTool(active, { toolCallId: item.item.id, toolName: item.item.type, isError: item.item.exit_code != null && item.item.exit_code !== 0 }, 'end');
+          const changes = item.item.changes;
+          upsertTool(active, {
+            toolCallId: item.item.id, toolName: item.item.tool ?? item.item.type,
+            path: changes?.[0]?.path, publicSummary: Array.isArray(changes) ? `涉及 ${changes.length} 个文件` : item.item.publicSummary,
+            isError: item.item.exit_code != null && item.item.exit_code !== 0,
+          }, 'end');
         }
         return;
       }
@@ -555,8 +585,42 @@ export function createDirectChatService(deps) {
     if (!active.closed) finalizeActive(active, null, null, undefined, undefined);
   }
 
+  function consumeAcp(active, { name, payload }) {
+    if (name === 'runtime.bound' && active.probe.loadSession) {
+      db.prepare('UPDATE external_chat_threads SET native_session_id=? WHERE id=?').run(payload.nativeSessionId, active.threadId);
+    } else if (name === 'output.delta') appendText(active, payload.text);
+    else if (name === 'tool.started' || name === 'tool.finished') {
+      upsertTool(active, { ...payload, publicSummary: payload.summary, isError: payload.status === 'failed' }, name === 'tool.started' ? 'start' : 'end');
+    } else if (name === 'interaction.opened' && payload.kind === 'approval' && !active.stopRequested) {
+      active.pending.set(payload.interactionId, { id: payload.interactionId, summary: safeText(payload.request.summary, 500) || '工具操作' });
+      if (active.automatic) {
+        void answerPermission(active.projectId, active.id, payload.interactionId, true).catch(() => requestActiveStop(active));
+      } else updateTurn(active.id, {});
+    } else if (name === 'usage.updated') {
+      active.inputTokens = payload.usage.input_tokens ?? null;
+      active.outputTokens = payload.usage.output_tokens ?? null;
+    } else if (name === 'turn.finished') active.aborted = payload.status === 'cancelled';
+  }
+
+  async function answerPermission(projectId, turnId, id, approved) {
+    const turn = getTurnInProject(projectId, turnId);
+    const active = activeHandles.get(turnId);
+    if (turn.status !== 'running' || !active?.pending.has(id)) fail('工具请求已失效', 409);
+    if (approved && (permissions.decision(projectId, turn.agent_id) === 'deny' ||
+      permissions.get(projectId).version !== turn.manager_version || permissions.get(projectId, turn.agent_id).version !== turn.employee_version)) {
+      requestActiveStop(active);
+      fail('权限已变更，已请求停止', 409);
+    }
+    active.pending.delete(id);
+    await active.handle.answer(id, { decision: approved ? 'approve' : 'reject' });
+    return updateTurn(turnId, {});
+  }
+
   function consumeItem(active, item) {
     if (!item || typeof item !== 'object') return;
+    // ACP 的 output 是本轮累计快照，正文已按 delta 投递。
+    if (active.acp && item.kind === 'output') return;
+    if (active.acp && item.kind === 'runtime' && item.name !== 'runtime.error') return consumeAcp(active, item);
     if (item.kind === 'output' && typeof item.text === 'string') appendText(active, item.text);
     else if (item.kind === 'stderr' && typeof item.text === 'string') active.stderr = (active.stderr + item.text).slice(-4000);
     else if (item.kind === 'native') consumeNative(active, item.item);
@@ -587,10 +651,15 @@ export function createDirectChatService(deps) {
     let status;
     if (crashError || evidence === 'unknown') status = 'unknown';
     else if (active.stopRequested || outcome === 'cancelled' || active.aborted) status = 'cancelled';
+    else if (active.acp) status = !active.failed && outcome === 'completed' ? 'completed' : 'failed';
     else if (active.failed || active.lastStopReason === 'error' || (code !== 0 && code !== null) || (active.runtime === 'pi' && !active.settled && !active.gotAgentEnd)) status = 'failed';
     else status = 'completed';
 
     const stopEvidence = code !== null || signal !== null || status === 'cancelled' ? (evidence && evidence !== 'unknown' ? evidence : 'root_exited') : (evidence ?? 'unknown');
+    if (active.acp && status === 'unknown') {
+      db.prepare("UPDATE external_chat_threads SET native_session_id='' WHERE id=?").run(active.threadId);
+    }
+    for (const tool of active.tools) if (tool.status === 'running') tool.status = status === 'completed' ? 'done' : 'error';
     const errorText = status === 'failed'
       ? (crashError || active.failureText || safeText(active.stderr.trim(), 1000) || `运行异常结束（退出码 ${code ?? '未知'}）`)
       : status === 'unknown' ? (crashError || '进程退出证据不足，状态记为未知') : null;
@@ -638,10 +707,10 @@ export function createDirectChatService(deps) {
       if (body.agentId && body.agentId !== thread.agent_id) fail('此对话已绑定其它外部 Agent，请新建对话切换');
     }
     const agentId = thread ? thread.agent_id : body.agentId;
-    const { decision } = assertAgentUsable(projectId, agentId);
+    const { decision, command, fingerprint } = assertAgentUsable(projectId, agentId, thread?.id);
 
     const threadId = thread ? thread.id : randomUUID();
-    const nativeSessionId = thread ? thread.native_session_id : randomUUID();
+    const nativeSessionId = thread ? thread.native_session_id : command.protocol === 'acp' ? '' : randomUUID();
     const sessionDir = thread ? thread.session_dir : join(dataDir, 'direct-chat-sessions', threadId);
     const turnId = randomUUID(), userMessageId = randomUUID(), assistantMessageId = randomUUID();
     const stamp = now();
@@ -654,6 +723,7 @@ export function createDirectChatService(deps) {
       if (!thread) {
         db.prepare('INSERT INTO external_chat_threads(id,project_id,agent_id,title,native_session_id,session_dir,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
           .run(threadId, projectId, agentId, content.replace(/\s+/g, ' ').slice(0, 32), nativeSessionId, sessionDir, stamp, stamp);
+        if (fingerprint) db.prepare('INSERT INTO external_chat_acp_bindings(thread_id,fingerprint) VALUES (?,?)').run(threadId, fingerprint);
       } else {
         touchThread(threadId, stamp);
       }
@@ -684,7 +754,9 @@ export function createDirectChatService(deps) {
       schedulePump(turn.thread_id);
       return { turn: publicTurn(row('SELECT * FROM external_chat_turns WHERE id=?', turn.id)), status: 'cancelled' };
     }
-    const { decision } = assertAgentUsable(projectId, turn.agent_id);
+    let decision;
+    try { ({ decision } = assertAgentUsable(projectId, turn.agent_id, turn.thread_id)); }
+    catch (error) { markUnstartedFailure(turn, error.message); throw error; }
     const project = projectFor(projectId);
     const expectedHash = createHash('sha256').update(`${project.path}\n${turn.agent_id}\n${turn.prompt}`).digest('hex');
     if (expectedHash !== turn.prompt_hash) fail('消息内容或目录已变化，请重新发送');
@@ -725,7 +797,7 @@ export function createDirectChatService(deps) {
     const active = activeHandles.get(turn.id);
     if (active && active.handle.isActive()) fail('原进程仍在运行，请先停止并等待退出确认后再重试', 409);
     if (active) { try { void active.handle.close(); } catch { /* 已退出 */ } activeHandles.delete(turn.id); }
-    const { decision } = assertAgentUsable(projectId, turn.agent_id);
+    const { decision } = assertAgentUsable(projectId, turn.agent_id, turn.thread_id);
     const newTurnId = randomUUID(), assistantMessageId = randomUUID(), stamp = now();
     const status = decision === 'allow' ? 'queued' : 'awaiting_approval';
     const promptHash = createHash('sha256').update(`${projectFor(projectId).path}\n${turn.agent_id}\n${turn.prompt}`).digest('hex');
@@ -817,7 +889,7 @@ export function createDirectChatService(deps) {
   }
 
   return {
-    listThreads, getThread, sendMessage, approveTurn, stopTurn, retryTurn, streamThread, close,
+    listThreads, getThread, sendMessage, approveTurn, answerPermission, stopTurn, retryTurn, streamThread, close,
     isActive: turnId => activeHandles.get(turnId)?.handle.isActive() ?? false,
   };
 }

@@ -117,6 +117,8 @@ try {
   const [, base, sequence] = /^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$/.exec(version);
   const currentTag = `v${version}`;
   const nextTag = sequence ? `v${base}-beta.${Number(sequence) + 1}` : `v${base.replace(/\d+$/, n => String(Number(n) + 1))}-beta.1`;
+  assert.equal(await card.locator('[data-updates-channel]').inputValue(), sequence ? 'beta' : 'stable');
+  await card.locator('[data-updates-channel]').selectOption('stable');
   // 用户显式勾选 gh 授权后，Beta 高于 Stable 时不降级。
   await setGhSpec({
     status: 200,
@@ -290,6 +292,40 @@ try {
   assert.equal(contrastSamples.length, 3);
   console.log('主题对比抽样：', JSON.stringify(contrastSamples));
 
+  assert.equal(await card.locator('[data-updates-install]').count(), 0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    window.calls = [];
+    window.apixDesktop = { onWorkerRequest() {}, async installUpdate(version, gh, progress) {
+      window.calls.push([version, gh]);
+      progress('正在下载 50%');
+      await new Promise(resolve => { window.finishUpdate = resolve; });
+      return window.calls.length === 1 ? 'SHA-256 校验失败' : '';
+    } };
+  });
+  await page.route('**/api/app-version', route => route.fulfill({json:{mode:'desktop',currentVersion:'0.6.0-beta.2'}}));
+  await page.route('**/api/app-updates?*', route => route.fulfill({json:{mode:'desktop',currentVersion:'0.6.0-beta.2',
+    channel:'beta',status:'update_available',latestVersion:'0.6.0-beta.3',windowsInstaller:{name:'ApiX-Setup-0.6.0-beta.3-x64.exe'}}}));
+  await page.reload();
+  if (!await card.isVisible()) {
+    await page.locator('#sidebar-more-popover > summary').click();
+    await page.locator('[data-page-target="settings"]').first().click();
+  }
+  const install = card.locator('[data-updates-install]');
+  await card.locator('[data-updates-check]').click();
+  await install.waitFor();
+  await card.locator('[data-updates-use-gh]').check();
+  assert.equal(await install.count(), 0);
+  await card.locator('[data-updates-check]').click();
+  for (const message of ['SHA-256 校验失败','正在退出']) {
+    await install.click();
+    await card.getByText('正在下载 50%').waitFor();
+    assert.ok(await install.isDisabled());
+    assert.ok(await card.locator('[data-updates-check]').isDisabled());
+    await page.evaluate(() => window.finishUpdate());
+    await card.getByText(message).waitFor();
+  }
+  assert.deepEqual(await page.evaluate(() => window.calls), [['0.6.0-beta.3',true],['0.6.0-beta.3',true]]);
   assert.deepEqual(errors, [], `页面出现脚本错误: ${errors.join('; ')}`);
   console.log(JSON.stringify({ passed: true, output, mockHits, ghCalls: ghCalls(), themesChecked: themes.length }));
 } finally {

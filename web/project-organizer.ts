@@ -18,7 +18,7 @@ export function pinnedFirst(projects:Project[]) {
 
 export function mountProjectOrganizer(state:()=>{projects:Project[],current:string|null},
   api:(path:string,body:object)=>Promise<{id:string,trees:Tree[],canWrite:boolean}>,
-  selectProject:(id:string)=>Promise<boolean>,renderProjects:()=>void) {
+  selectProject:(id:string,automatic?:boolean)=>Promise<boolean>,renderProjects:()=>void) {
   const dialog = document.createElement('dialog');
   dialog.id = 'project-organizer';
   dialog.className = 'editor-dialog';
@@ -72,7 +72,7 @@ export function mountProjectOrganizer(state:()=>{projects:Project[],current:stri
       if (body) {
         const result = await api(path,body);
         if (token!==revision) return;
-        if (result.id) return await switchTo(result.id);
+        if (result.id && await selectProject(result.id, true)) return dialog.close();
       }
       const {trees,canWrite} = await api(path,{action:'list'});
       if (token!==revision) return;
@@ -92,7 +92,6 @@ export function mountProjectOrganizer(state:()=>{projects:Project[],current:stri
   }
   async function switchTo(id:string) {
     if (await selectProject(id)) dialog.close();
-    else error.textContent = '项目切换失败，请返回重试';
   }
   panel.addEventListener('change',event=>{
     if (event.target instanceof HTMLSelectElement) { group=event.target.value; render(); }

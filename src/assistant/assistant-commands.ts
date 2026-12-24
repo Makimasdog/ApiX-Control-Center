@@ -39,7 +39,8 @@ export function createAssistantCommands(deps:Dependencies){
   * @param error - 原始错误对象
   * @returns 脱敏后的安全文本（最多 1000 字符）
   */
- const safe=(error:unknown)=>{let text=error instanceof Error?error.message:'命令记录失败';for(const secret of [...deps.protectedValues(),...Object.entries({...process.env,...deps.env()}).filter(([key,value])=>/KEY|TOKEN|SECRET|PASSWORD/i.test(key)&&value&&value.length>=6).map(([,value])=>value!)])if(secret)text=text.split(secret).join('<redacted>');return text.slice(0,1000);};
+ const redactText=(value:string)=>{let text=value;for(const secret of [...deps.protectedValues(),...Object.entries({...process.env,...deps.env()}).filter(([key,value])=>/KEY|TOKEN|SECRET|PASSWORD/i.test(key)&&value&&value.length>=6).map(([,value])=>value!)])if(secret)text=text.split(secret).join('<redacted>');return text.slice(0,1000);};
+ const safe=(error:unknown)=>redactText(error instanceof Error?error.message:'命令记录失败');
 
  /**
   * event - 向 assistant_events 表写入一条系统事件记录
@@ -113,7 +114,14 @@ export function createAssistantCommands(deps:Dependencies){
   // verify 命令需要记录执行前的项目指纹，用于执行后对比是否被意外修改
   let before:string|null=null;if(tool==='verify')before=projectFingerprint(root);
   let intentId:number;
-  try{intentId=Number(event(s.id,'command_intent',{operationId,projectId:s.project_id,sessionId:s.id,identity,commandHash:createHash('sha256').update(JSON.stringify(args)).digest('hex'),tool,startedAt:now()}).lastInsertRowid);}
+  // tool_started 的 argv 整体遮蔽。仅保留可辨认的相对脚本路径和常用子命令，不记录内联代码或任意参数值。
+  const parts=[String(args.executable).split(/[\\/]/).at(-1)];
+  for(const arg of Array.isArray(args.args)?args.args:[]){
+   if(typeof arg!=='string'||!/^(?:run|test|build|lint|check|status|diff|--test|--noEmit|(?:\.\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:[cm]?[jt]s|py))$/.test(arg)||arg.includes('..'))break;
+   parts.push(arg);
+  }
+  const displayCommand=redactText(parts.join(' ')).slice(0,180);
+  try{intentId=Number(event(s.id,'command_intent',{operationId,projectId:s.project_id,sessionId:s.id,identity,displayCommand,commandHash:createHash('sha256').update(JSON.stringify(args)).digest('hex'),tool,startedAt:now()}).lastInsertRowid);}
   catch(error){blocked.add(s.project_id);throw new CommandSafetyError('执行意图未可靠保存，命令未启动：'+safe(error),operationId);}
   inFlight.add(operationId);
   // 收集所有需要脱敏的密钥值，用于日志输出过滤

@@ -29,6 +29,8 @@ const fixture = await startDeliveryFixture({
 let browser;
 try {
   const projectDir = fixture.project;
+  const documentName = '项目 实施计划.docx';
+  await writeFile(join(projectDir, documentName), Buffer.from([80, 75, 3, 4, 0, 255]));
   await writeFile(join(projectDir, 'ctx-demo.md'), '# CTX_UNIFIED_MENTION_MARKER\n统一选择器固定引用验证', 'utf8');
   await writeFile(join(projectDir, 'other-demo.md'), '# OTHER_DEMO_MARKER\n', 'utf8');
   try {
@@ -142,8 +144,7 @@ try {
   await input.fill('@stale');
   await picker.waitFor({ state: 'visible' });
   await picker.locator('[data-mention-tab="file"]').click();
-  await page.waitForFunction(() => true);
-  await page.waitForTimeout(100);
+  for (let i = 0; i < 100 && !delayedFileHit; i++) await page.waitForTimeout(50);
   assert.ok(delayedFileHit, '应命中延迟的文件候选请求');
 
   // 关闭弹层并切换到会话二，再释放会话一的延迟响应
@@ -201,6 +202,39 @@ try {
   assert.ok(nextCtx, '应捕获到下一轮真实请求上下文');
   assert.match(JSON.stringify(nextCtx.contextReferences ?? []), /CTX_UNIFIED_MENTION_MARKER/, '下一轮请求应包含选中的固定文件引用');
 
+  const doc = page.locator(`[data-tree-file="${documentName}"]`);
+  const menu = page.locator('.file-tree-menu');
+  const more = page.getByRole('button', { name: `更多操作 ${documentName}` });
+  if (!await doc.isVisible()) await page.locator('#assistant-files-toggle').click();
+  await more.click();
+  assert.deepEqual(await menu.getByRole('menuitem').allTextContents(),
+    ['添加到当前对话', '在编辑器中打开', '复制相对路径', '重命名', '移动']);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.locator(':focus').textContent(), '在编辑器中打开');
+  await page.keyboard.press('Escape');
+  assert(await more.evaluate(el => el === document.activeElement));
+  const original = '  保留草稿\n  ';
+  await input.fill(original);
+  await doc.click({ button: 'right' });
+  const pin = page.waitForResponse(r => r.url().endsWith(`/sessions/${s2.id}/context/pins`) && r.request().method() === 'POST');
+  await menu.getByText('添加到当前对话').click();
+  const response = await pin;
+  assert(response.ok());
+  assert.equal(response.request().postDataJSON().target, documentName);
+  const expected = original + `@file:${documentName} `;
+  assert.equal(await input.inputValue(), expected);
+  assert(await input.evaluate(el => el === document.activeElement));
+  await doc.press('Shift+F10');
+  await menu.waitFor();
+  const switchTo = id => page.evaluate(id => document.dispatchEvent(new CustomEvent('apix:open-assistant', { detail: { id } })), id);
+  await switchTo(s1.id);
+  await menu.waitFor({ state: 'hidden' });
+  assert(!(await input.inputValue()).includes(documentName));
+  await switchTo(s2.id);
+  await page.locator('#assistant-transcript').getByText('统一选择器会话二初始化', { exact: true }).first().waitFor();
+  assert.equal(await input.inputValue(), expected);
+  assert.equal(postedMessages.length, 0);
+
   // 5. 390px 窄屏不遮挡输入框、无横向溢出
   await page.setViewportSize({ width: 390, height: 844 });
   await input.fill('@');
@@ -224,9 +258,21 @@ try {
     !(layout.picker.bottom <= layout.input.top + 1 || layout.picker.top >= layout.input.bottom - 1);
   assert.equal(overlapsInput, false, '390px 窄屏弹层不得遮挡输入框');
 
+  await input.press('Escape');
+  await page.locator('[data-ws-right-tab="files"]').click();
+  await more.click();
+  const box = await menu.boundingBox();
+  assert(box && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844);
+  await page.keyboard.press('Enter');
+  assert.equal(await input.inputValue(), `@ @file:${documentName} `);
+  assert(await input.evaluate(el => el === document.activeElement));
+  assert(await doc.isHidden());
+  assert.equal(postedMessages.length, 0);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({
     passed: [
+      'tree-context-menu-docx-preserves-draft-pins-current-session',
+      'tree-keyboard-dismiss-session-switch-and-narrow-focus',
       'single-listbox-only',
       'four-tabs-switchable',
       'escape-no-send',

@@ -344,7 +344,7 @@ test('操作审批：等待批准后继续执行并完成本轮',{timeout:180000
   assert.match(asked,/暂不处理/);
   run.send('3');
   await run.waitFor('已批准 write_file');
-  await run.waitFor('交付尚未通过可信验证');
+  await run.waitFor('还无法确认修改是否正确');
   assert.equal(await readFile(join(app.project,'note.md'),'utf8'),'approved write\n');
   run.send('/exit');
   assert.equal(await run.finished,0);

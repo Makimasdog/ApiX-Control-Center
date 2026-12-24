@@ -87,6 +87,7 @@
     <div class="app-shell">
       <button class="navigation-backdrop" id="navigation-backdrop" aria-label="关闭导航" hidden tabindex="-1"></button>
     <header class="workspace-toolbar">
+      <button type="button" class="icon-button" id="ws-navigation-toggle" aria-controls="main-navigation" aria-expanded="true" aria-label="收起左侧导航"><svg class="icon" aria-hidden="true"><use href="#icon-panel-left"/></svg></button>
       <div class="topbar">
       <button class="icon-button navigation-toggle" id="navigation-toggle" aria-label="打开导航" aria-controls="main-navigation" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg></button>
       <div class="breadcrumb"><button type="button" class="sidebar-footer-pill is-project" id="sidebar-project-pill" title="进入项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="sidebar-project-pill-name">项目管理</span></button><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong id="breadcrumb-page">对话</strong></div>
@@ -252,6 +253,18 @@
     <dialog id="task-details-dialog" class="editor-dialog task-details-dialog" aria-label="任务与 运行事件"><div class="dialog-top"><h2>任务与 运行事件</h2><button type="button" class="icon-button" id="task-details-close" aria-label="关闭"><svg class="icon"><use href="#icon-close"/></svg></button></div><div id="task-details-content"></div></dialog>
     <dialog id="acp-resume-dialog" class="editor-dialog" aria-labelledby="acp-resume-title"><form id="acp-resume-form" method="dialog"><div class="dialog-top"><div><span class="card-kicker">ACP 历史续跑</span><h2 id="acp-resume-title">续跑已导入的 ACP 会话</h2></div><button type="button" class="icon-button" id="acp-resume-close" aria-label="关闭"><svg class="icon"><use href="#icon-close"/></svg></button></div><div class="stacked-form"><p class="form-note">仅显示当前项目中已配置且拥有完全访问权限的 ACP 连接。启动前会核对连接和目录，每轮仍需审批。</p><label>项目<input name="project" readonly value=""></label><label>ACP 连接<select name="employeeId" required></select></label><label>任务内容<textarea name="prompt" required maxlength="20000" placeholder="写下这次续跑要完成的内容"></textarea></label><label>历史会话<select name="sessionId" required></select></label><button type="button" class="outline-button" id="acp-resume-query">查询会话</button><p role="status" id="acp-resume-status"></p></div><div class="dialog-actions"><button type="button" class="outline-button" id="acp-resume-cancel">取消</button><button type="submit" class="primary-button" id="acp-resume-submit">创建续跑任务</button></div></form></dialog>
     <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="dialog-title"><form id="editor-form" method="dialog"><div class="dialog-top"><div><span class="card-kicker" id="dialog-kicker">新建</span><h2 id="dialog-title">添加项目</h2></div><button type="button" class="icon-button" id="dialog-close" aria-label="关闭"><svg class="icon"><use href="#icon-close"/></svg></button></div><div id="dialog-fields" class="stacked-form"></div><div class="dialog-actions"><button type="button" class="outline-button" id="dialog-cancel">取消</button><button type="submit" class="primary-button" id="dialog-submit">保存</button></div></form></dialog>
+    <dialog id="project-leave-dialog" class="editor-dialog confirm-dialog" aria-labelledby="project-leave-title" aria-describedby="project-leave-message">
+      <form method="dialog">
+        <div class="dialog-top"><h2 id="project-leave-title">切换项目前保存更改？</h2><button class="icon-button" value="cancel" aria-label="关闭"><svg class="icon"><use href="#icon-close"/></svg></button></div>
+        <p id="project-leave-message"></p>
+        <pre style="max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+        <div class="dialog-actions" style="flex-wrap:wrap">
+          <button class="outline-button" value="cancel" autofocus>取消</button>
+          <button class="outline-button" value="discard">放弃更改</button>
+          <button class="primary-button" value="save">保存后切换</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="confirm-dialog" class="editor-dialog confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message"><div class="dialog-top"><div><span class="card-kicker">请确认</span><h2 id="confirm-title">确认操作</h2></div><button type="button" class="icon-button" id="confirm-close" aria-label="关闭"><svg class="icon"><use href="#icon-close"/></svg></button></div><p id="confirm-message"></p><div class="dialog-actions"><button type="button" class="outline-button" id="confirm-cancel">取消</button><button type="button" class="primary-button" id="confirm-accept">确认</button></div></dialog>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </body>

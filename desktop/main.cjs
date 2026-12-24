@@ -1,5 +1,5 @@
 const {pathToFileURL}=require('node:url');
-const { app, BrowserWindow, Menu, Notification, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, shell, ipcMain } = require('electron');
 const { join, resolve } = require('node:path');
 const { mkdirSync, existsSync, copyFileSync, createWriteStream, writeFileSync } = require('node:fs');
 const { startBackend } = require('./backend.cjs');
@@ -80,6 +80,32 @@ async function start() {
     ] },
   }));
   secureResponses();
+  if (app.isPackaged && !smoke && process.arch === 'x64') {
+    const { createDesktopUpdate } = await import(pathToFileURL(join(root, 'src/infrastructure/desktop-updates.mjs')).href);
+    const contents = window.webContents;
+    const trusted = () => !quitting && !contents.isDestroyed() && allowed(contents.getURL()) && new URL(contents.getURL()).pathname === '/';
+    const update = createDesktopUpdate({
+      currentVersion: app.getVersion(), temp: app.getPath('temp'),
+      progress: text => { if (trusted()) contents.send('apix:update-progress', text); },
+      activity: async () => {
+        const response = await fetch(backend.url + '/api/app-update-activity', {
+          headers: { Authorization: 'Bearer ' + ownerToken }, signal: AbortSignal.timeout(3000), redirect: 'error',
+        });
+        if (!response.ok) throw new Error();
+        return response.json();
+      },
+      clean: async () => trusted() && await contents.executeJavaScript(`!document.querySelector('[data-settings-panel][data-unsaved="true"]') && window.dispatchEvent(new Event('beforeunload', {cancelable:true}))`) && trusted(),
+      confirm: version => dialog.showMessageBoxSync(window, {
+        type: 'question', title: '安装更新', message: '已通过 SHA-256 校验。退出 ApiX 并安装 v' + version + '？',
+        detail: '请确认已保存工作。安装完成后将自动重启。', buttons: ['取消', '安装并重启'], defaultId: 0, cancelId: 0,
+      }) === 1,
+      quit: () => app.quit(),
+    });
+    ipcMain.handle('apix:install-update', (event, version, useGh) => {
+      if (!trusted() || event.sender !== contents || event.senderFrame !== contents.mainFrame) return '当前页面不可更新。';
+      return update(version, useGh);
+    });
+  }
   window.webContents.on('render-process-gone', () => {
     if (!quitting) { dialog.showErrorBox('ApiX 窗口已停止', '请重新启动应用，运行记录保留在数据目录。'); app.quit(); }
   });

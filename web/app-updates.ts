@@ -5,6 +5,8 @@ type UpdateChannel='stable'|'beta';
 type UpdateAuthMode='anonymous'|'gh';
 type UpdateStatus='update_available'|'up_to_date'|'no_beta'|'no_release'|'access_denied'|'gh_unavailable'|'network_error';
 
+type UpdateBridge={installUpdate:(version:string,useGh:boolean,progress:(text:string)=>void)=>Promise<string>};
+
 type VersionInfo={
   currentVersion:string;
   mode:RunMode;
@@ -120,8 +122,8 @@ function renderResult(result:UpdateCheckResult){
   if(result.status==='up_to_date'){
     if(result.aheadOfChannel){
       return '<div class="updates-result is-current">'
-        +html`<p class="updates-result-title"><strong>当前版本 v${result.currentVersion} 已高于最新正式版 v${result.latestVersion??''}，无需降级</strong></p>`
-        +html`<p>你正在使用预发布版本，${label}通道的最新版本为 v${result.latestVersion??''}。为避免预发布回退，本页不会提供较低版本的下载按钮。</p>`
+        +html`<p class="updates-result-title"><strong>当前版本 v${result.currentVersion} 已高于最新${result.channel==='beta'?'Beta 测试版':'正式版'} v${result.latestVersion??''}，无需降级</strong></p>`
+        +html`<p>${label}通道的最新版本为 v${result.latestVersion??''}。为避免版本回退，本页不会提供较低版本的下载按钮。</p>`
         +(releaseLink?linksRow([releaseLink]):'')
         +renderNotes(result,[authNote])
         +'</div>';
@@ -204,7 +206,7 @@ export function mountAppUpdates(container:HTMLElement|null){
   container.innerHTML=html`<div class="updates-head">
     <div>
       <h2>版本与更新</h2>
-      <p class="updates-desc">仅在你主动点击后检查官方 GitHub Release，不会静默下载或执行安装包。</p>
+      <p class="updates-desc">仅在你点击后检查官方 GitHub Release。Windows 安装版可下载同通道更新，校验通过并确认后安装重启。</p>
     </div>
     <span class="updates-mode-badge" data-updates-mode>读取中…</span>
   </div>
@@ -224,9 +226,9 @@ export function mountAppUpdates(container:HTMLElement|null){
   <div class="updates-auth">
     <label for="updates-use-gh">
       <input type="checkbox" id="updates-use-gh" data-updates-use-gh />
-      使用本机已登录的 gh 授权只读查询（用于私有仓库）
+      使用本机已登录的 gh 读取私有版本和安装包
     </label>
-    <p class="updates-note">默认不勾选，不使用任何登录凭证；勾选后仅在你点击“检查更新”时调用本机 gh 向 github.com 发送只读 GET 请求，不内置凭证、不修改仓库。</p>
+    <p class="updates-note">默认不勾选，不使用任何登录凭证；勾选后仅在检查或下载时使用 gh 授权读取官方仓库，凭据不会随下载跳转转发。</p>
   </div>
   <div class="updates-status" data-updates-status role="status" aria-live="polite">
     <p class="updates-note">尚未检查更新。私有仓库下匿名检查会提示权限不可见（HTTP 404），这不是“已是最新”。</p>
@@ -244,6 +246,18 @@ export function mountAppUpdates(container:HTMLElement|null){
   const checkButton=container.querySelector<HTMLButtonElement>('[data-updates-check]')!;
   const statusEl=container.querySelector<HTMLElement>('[data-updates-status]')!;
   let checking=false;
+  const bridge=(window as Window & {apixDesktop?:UpdateBridge}).apixDesktop;
+  let nativeChannel:UpdateChannel='stable';
+  let installVersion='';
+  const lock=(busy:boolean)=>{
+    checking=busy;
+    checkButton.disabled=channelSelect.disabled=useGhCheckbox.disabled=busy;
+  };
+  lock(true);
+  // 直聊的文档级按钮代理会在点击后重置 disabled。
+  container.addEventListener('click',event=>{
+    if(event.target instanceof Element&&event.target.closest('button'))event.stopPropagation();
+  });
 
   const syncOfficialLinks=(url:unknown)=>{
     const href=isTrustedUrl(url)?url.trim():OFFICIAL_RELEASES_FALLBACK;
@@ -258,17 +272,20 @@ export function mountAppUpdates(container:HTMLElement|null){
     versionEl.textContent=`v${info.currentVersion}`;
     modeEl.textContent=modeLabels[info.mode]??modeLabels.source;
     modeEl.dataset.mode=info.mode;
+    nativeChannel=info.currentVersion.includes('-beta.')?'beta':'stable';
+    channelSelect.value=nativeChannel;
+    if(info.mode!=='desktop')statusEl.textContent='源码和开发模式请通过 Git 更新，或手动获取 Windows 安装包。';
     syncOfficialLinks(info.releasesUrl);
   }).catch(()=>{
     versionEl.textContent='未知';
     modeEl.textContent='版本读取失败';
     modeEl.dataset.mode='unknown';
-  });
+  }).finally(()=>lock(false));
 
   const runCheck=async()=>{
     if(checking)return;
-    checking=true;
-    checkButton.disabled=true;
+    lock(true);
+    installVersion='';
     checkButton.textContent='正在检查…';
     const channel:UpdateChannel=channelSelect.value==='beta'?'beta':'stable';
     const authMode:UpdateAuthMode=useGhCheckbox.checked?'gh':'anonymous';
@@ -280,6 +297,24 @@ export function mountAppUpdates(container:HTMLElement|null){
       const result=await response.json() as UpdateCheckResult;
       syncOfficialLinks(result.releasesPageUrl);
       statusEl.innerHTML=renderResult(result);
+      if(result.status==='update_available'&&result.mode==='desktop'&&bridge?.installUpdate){
+        const note=document.createElement('p');
+        note.className='updates-note';
+        if(channel!==nativeChannel)note.textContent='仅支持同通道安装，请切回当前版本的通道检查。';
+        else if(!result.latestVersion||result.untrustedLinkBlocked||!result.windowsInstaller)note.textContent='未找到可信的 Windows 安装包。';
+        else{
+          installVersion=result.latestVersion;
+          const button=document.createElement('button');
+          button.type='button';
+          button.className='outline-button';
+          button.dataset.updatesInstall='';
+          button.textContent='下载更新并安装'+formatSize(result.windowsInstaller.size);
+          statusEl.append(button);
+          note.dataset.updatesProgress='';
+          note.textContent='请先保存文件、结束任务并关闭终端。下载校验后将确认重启。';
+        }
+        statusEl.append(note);
+      }
     }catch{
       statusEl.innerHTML=renderResult({
         channel,
@@ -290,13 +325,33 @@ export function mountAppUpdates(container:HTMLElement|null){
         error:'无法完成更新检查请求，请确认本地服务和网络状态后重试。',
       });
     }finally{
-      checking=false;
-      checkButton.disabled=false;
+      lock(false);
       checkButton.textContent='检查更新';
     }
   };
 
+  for(const control of [channelSelect,useGhCheckbox])control.addEventListener('change',()=>{
+    installVersion='';
+    statusEl.textContent='通道或授权已变更，请重新检查更新。';
+  });
   checkButton.addEventListener('click',()=>{void runCheck();});
+  statusEl.addEventListener('click',async event=>{
+    const button=event.target instanceof Element?event.target.closest<HTMLButtonElement>('[data-updates-install]'):null;
+    if(!button||checking||!bridge||!installVersion)return;
+    const note=statusEl.querySelector<HTMLElement>('[data-updates-progress]')!;
+    lock(true);
+    button.disabled=true;
+    try{
+      const error=await bridge.installUpdate(installVersion,useGhCheckbox.checked,text=>{note.textContent=text;});
+      note.textContent=error||'正在退出，安装后将自动重启…';
+      if(!error)return;
+    }catch{
+      note.textContent='无法启动桌面更新，请重新检查或手动安装。';
+    }
+    button.textContent='重试下载并安装';
+    button.disabled=false;
+    lock(false);
+  });
   statusEl.addEventListener('click',event=>{
     const target=event.target instanceof Element?event.target.closest<HTMLButtonElement>('[data-updates-switch-channel]'):null;
     if(!target||checking)return;

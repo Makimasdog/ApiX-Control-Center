@@ -1,4 +1,4 @@
-import {sessionAccess} from './session-tools.js';
+import {sessionAccess,supportsDirectChat} from './session-tools.js';
 import {mountSessionHandoff} from './session-handoff.js';
 import {mountWorkspaceIde} from './workspace-ide.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
@@ -36,9 +36,11 @@ const root=document.querySelector<HTMLElement>('#page-assistant')!;
 root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-main"><header class="assistant-header"><div class="assistant-header-context"><button id="assistant-menu" type="button" class="icon-button" aria-label="打开导航" aria-expanded="false" aria-controls="main-navigation"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button><button id="workspace-back" type="button" aria-label="返回上一个标签" title="返回上一个标签"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button><div id="workspace-tabs" role="tablist" aria-label="打开的会话和文件、终端"></div><button id="assistant-new" type="button" aria-label="新对话" title="新对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button></div><div class="assistant-header-actions"><button id="workspace-terminal" type="button" aria-label="新建本机终端" title="新建本机终端 (Ctrl+&#96;)" aria-keyshortcuts="Control+&#96;"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg></button><button id="assistant-bot" type="button" class="text-action" aria-controls="bot-quick" aria-expanded="false" aria-label="智能体 · ApiX 助手" title="当前智能体"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg><span class="action-label">智能体 · ApiX 助手</span></button>
   <div id="bot-quick" popover="auto" role="group" aria-label="智能体快捷操作">
     <strong id="bot-quick-current"></strong>
-    <div id="bot-quick-list" role="group" aria-label="切换智能体"></div>
+    <div id="bot-quick-list" role="group" aria-label="切换到内置助手"></div>
     <button type="button" id="bot-quick-new">新建对话</button>
-    <button type="button" id="workspace-cli" aria-haspopup="dialog">选择 CLI Agent</button>
+    <button type="button" id="workspace-cli" aria-haspopup="dialog">在终端启动 CLI</button>
+    <button type="button" id="bot-quick-target">选择消息接收方</button>
+    <button type="button" id="bot-quick-settings">管理外部连接</button>
     <div id="bot-quick-status" role="status"></div>
   </div>
   <details id="assistant-tools"><summary class="text-action" aria-label="对话工具"><svg class="icon" aria-hidden="true"><use href="#icon-dots"/></svg><span class="action-label">工具</span></summary>
@@ -52,9 +54,9 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-checkpoints-toggle" class="text-action" aria-expanded="false" aria-controls="assistant-checkpoints-pane" aria-label="检查点" title="检查点与恢复"><svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span class="action-label">检查点</span></button>
   <button id="assistant-advanced" class="text-action" hidden aria-label="协作进度" title="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="action-label">协作进度</span></button>
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
-  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><span id="assistant-resume-status"></span><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-compose-toolbar">
+  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><div id="assistant-resume-status"></div><button id="assistant-resume" type="button" class="outline-button">检查后继续</button></div><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label><input id="assistant-markdown" type="checkbox">Markdown</label></div><div class="assistant-compose-toolbar">
   <div class="assistant-compose-mode">
-    <label class="ws-agent-pick" title="选择执行任务的 Agent"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><select id="assistant-agent-select" aria-label="执行 Agent"><option value="builtin">内置助手 ApiX</option></select></label><label class="ws-agent-pick ws-agent-target" id="assistant-agent-target-wrap" hidden title="选择新建或续接本项目已有的外部直聊"><select id="assistant-agent-target" aria-label="外部直聊目标"><option value="">新建外部直聊</option></select></label><span id="assistant-agent-hint" class="ws-agent-hint" role="status"></span>
+    <label class="ws-agent-pick" title="选择本条消息的接收方"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><select id="assistant-agent-select" aria-label="消息接收方"><option value="builtin">内置助手 ApiX</option></select></label><label class="ws-agent-pick ws-agent-target" id="assistant-agent-target-wrap" hidden title="选择新建或续接本项目已有的外部直聊"><select id="assistant-agent-target" aria-label="外部直聊目标"><option value="">新建外部直聊</option></select></label><span id="assistant-agent-hint" class="ws-agent-hint" role="status"></span>
     <div class="assistant-work-mode">
       <label>工作模式<select id="assistant-work-mode" aria-describedby="work-mode-hint">
         <option value="solo">独立</option><option value="manager">管理</option><option value="hybrid" selected>混合</option>
@@ -132,7 +134,7 @@ const tabs=mountWorkspaceTabs(root,tab=>{
   },
 });
 tabs.chat('','');
-const filesController=mountProjectFiles($('#assistant-files-pane'),{
+export const filesController=mountProjectFiles($('#assistant-files-pane'),{
   previewHost:$('.assistant-header'),
   onFile:path=>{
     tabs.file(path);
@@ -154,6 +156,26 @@ const filesController=mountProjectFiles($('#assistant-files-pane'),{
     }
   },
   onSaved:()=>{if(inIde())void gitController.refresh();},
+  prepareReference:(treeProject,kind,path)=>{
+    const slot=activeDraftSlot();
+    const version=generation;
+    return ()=>{
+      const next=activeDraftSlot();
+      if(!mentionPicker||treeProject!==projectId||version!==generation||slot.scope!==next.scope||slot.sessionId!==next.sessionId||
+        (next.scope==='assistant'&&threadId&&current?.id!==threadId)){
+        toast('对话已切换或正在加载，请重新选择引用');
+        return;
+      }
+      if(inIde())ide.reveal('chat');
+      else {
+        tabs.chat(projectId,threadId,current?.title);
+        if(drawerLayout.matches)filesController.setOpen(false);
+        workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
+      }
+      // 新草稿和外部直聊没有可固定的主会话，不能借用后台会话的 ID。
+      void mentionPicker.appendReference(kind,path,next.scope==='assistant'?threadId||null:null);
+    };
+  },
   onInsertDraft:(snippet)=>{
     const input=$<HTMLTextAreaElement>('#assistant-input');
     const existing=input.value.trim();
@@ -647,11 +669,15 @@ const quick=$('#bot-quick'),quickTrigger=$('#assistant-bot'),quickList=$('#bot-q
 const quickStatus=$('#bot-quick-status');
 let catalogRequest=0;
 function renderBotHeader(id?:string|null){
-  const name=botName(id??activeBotId),button=$<HTMLButtonElement>('#assistant-bot'),label=button.querySelector<HTMLElement>('.action-label');
-  $('#bot-quick-current').textContent=(current?'当前对话 · ':'新对话 · ')+name;
-  if(label)label.textContent='智能体 · '+name;
-  button.setAttribute('aria-label','当前智能体：'+name);
-  button.title=`当前智能体：${name}。点击查看、切换或新建。`;
+  const builtin=botName(id??current?.bot_id??activeBotId);
+  const external=agentSelect.value!=='builtin';
+  const name=external?agentSelect.selectedOptions[0]?.textContent||'外部直聊':builtin;
+  agentSelect.options[0]!.textContent='内置助手 · '+builtin;
+  const button=$<HTMLButtonElement>('#assistant-bot'),label=button.querySelector<HTMLElement>('.action-label');
+  $('#bot-quick-current').textContent=external?'发送给 '+name+' · '+agentTargetSelect.selectedOptions[0]?.textContent:(current?'当前对话 · ':'新对话 · ')+name;
+  if(label)label.textContent=external?'发送给 '+name:'智能体 · '+name;
+  button.setAttribute('aria-label','消息接收方：'+name);
+  button.title=`消息接收方：${name}。点击切换或新建对话。`;
 }
 function renderBotCurrent(){
   $('#bot-current').textContent=current?`当前对话：${botName(current.bot_id)}`:`尚未选择对话；新对话将使用 ${botName(activeBotId)}`;
@@ -659,12 +685,12 @@ function renderBotCurrent(){
 function renderBotList(force=false){
   if(!botsReady)return;
   const list=$('#bot-list'),selected=current?.bot_id||activeBotId;
-  const signature=JSON.stringify([selected,botCatalog.bots]);
+  const signature=JSON.stringify([selected,botCatalog.bots,agentSelect.value]);
   if(!force&&signature===botListSignature)return;
   botListSignature=signature;
   list.setAttribute('aria-busy','false');
   const quickFocus=quickList.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.botId:undefined;
-  quickList.innerHTML=botCatalog.bots.map(bot=>html`<button type="button" data-bot-id="${bot.id}" aria-pressed="${bot.id===selected}">${botName(bot.id)}</button>`).join('')||'没有可用智能体';
+  quickList.innerHTML=botCatalog.bots.map(bot=>html`<button type="button" data-bot-id="${bot.id}" aria-pressed="${agentSelect.value==='builtin'&&bot.id===selected}">${botName(bot.id)}</button>`).join('')||'没有可用智能体';
   if(quickFocus)(quickList.querySelector<HTMLElement>(`[data-bot-id="${quickFocus}"]`)??$('#bot-quick-new')).focus();
   const focused=list.contains(document.activeElement)?(document.activeElement as HTMLElement).dataset.botId:undefined;
   if(!botCatalog.bots.length){list.innerHTML='<p class="bot-empty">还没有可用智能体。用下方模板创建一个。</p>';return;}
@@ -750,10 +776,17 @@ quick.addEventListener('keydown',event=>{
 quickList.addEventListener('click',event=>{
   const button=(event.target as Element).closest('button');
   if(button?.hasAttribute('data-retry')){quickStatus.textContent='';void loadBots(true);return;}
+  if(posting)return;
   if(button?.dataset.botId)void switchBot(button.dataset.botId,quickStatus).then(ok=>{
+    if(ok&&agentSelect.value!=='builtin'){
+      agentSelect.value='builtin';
+      agentSelect.dispatchEvent(new Event('change'));
+    }
     if(ok&&quick.matches(':popover-open'))closeQuick();
   });
 });
+$('#bot-quick-target').onclick=()=>{closeQuick();agentSelect.focus();};
+$('#bot-quick-settings').onclick=()=>{closeQuick();document.getElementById('external-agents-open')?.click();};
 $('#workspace-cli').addEventListener('click',closeQuick,true);
 $('#bot-quick-new').addEventListener('click',()=>{
   if(posting||botBusy){quickStatus.textContent='请等待当前操作完成';return;}
@@ -907,8 +940,13 @@ function startLiveStream(s:Session){
             const {value,done}=await reader.read();
             for(const ev of parser.push(value??new Uint8Array(),done)){
               if(streamConn!==handle)return;
-              const decision=applyTurnFrame(liveStream,s.version,ev.type,ev.data as Record<string,unknown>);
-              liveStream=decision.state;scheduleStreamPaint();
+              const frame=ev.data as Record<string,unknown>;
+              const decision=applyTurnFrame(liveStream,s.version,ev.type,frame);
+              if(!decision.done&&frame.version===s.version){
+                liveStream=decision.state;scheduleStreamPaint();
+                const cursor=frame.cursor;
+                if(typeof cursor==='number'&&cursor>(current?.events.at(-1)?.id??0))scheduleStreamRefresh();
+              }
               if(decision.resync){resync=true;break;}
               if(decision.done){finished=true;break;}
             }
@@ -953,7 +991,12 @@ function renderLocalSendsInPlace(forceBottom=false){
 }
 function renderTranscript(s: Session, forceBottom=false) {
   const bottom=forceBottom||forceBottomOnce;forceBottomOnce=false;
-  transcript.render(s, olderEvents, olderCursor, collaborationSpeech, {live:currentLivePreview(s),optimistic:currentOptimistic(s),forceBottom:bottom});
+  const optimistic=currentOptimistic(s);
+  // 发送回执前仍订阅着上一版本，旧预览不能跟到新气泡下面。
+  const live=optimistic.some(item=>item.status==='sending')?null:currentLivePreview(s);
+  // 验收原因保留在技术详情中，正文只显示助手给出的结论。
+  const visible=(event:Session['events'][number])=>event.kind!=='completion_rejected'&&event.kind!=='completion_unobserved';
+  transcript.render({...s,events:s.events.filter(visible)}, olderEvents.filter(visible), olderCursor, collaborationSpeech, {live,optimistic,forceBottom:bottom});
   showWelcome();
   if (projectId && s.id && restoredScrollFor !== `${projectId}:${s.id}` && s.events.length > 0) {
     const savedTop = workspaceStateStore.getScroll(projectId, `assistant:${s.id}`);
@@ -996,6 +1039,8 @@ function renderTodos(items:SessionTodo[]=[],reset=false){
   todoSignature=signature;
 }
 function render(s:Session){
+  // POST 回执可能晚于同一轮的轮询，包括相同版本下已有更多工具事件的快照。
+  if(current?.id===s.id&&(s.version<current.version||s.version===current.version&&(s.events.at(-1)?.id??0)<(current.events.at(-1)?.id??0)))return;
   renderTodos(s.todos,current?.id!==s.id);
   if(current?.id!==s.id||current?.task_id!==s.task_id){
     const form=$<HTMLFormElement>('#assistant-task-form');
@@ -1059,7 +1104,12 @@ function render(s:Session){
   else if(s.completionReview)setStatus('交付待核对','attention');
   const paused=['attention','stopped'].includes(s.status);
   $('#assistant-resume-bar').hidden=!paused;
-  $('#assistant-resume-status').textContent=s.completionReview?`交付待核对 · ${s.completionReview}`:s.modelConfigurationBlocked?'模型连接需要配置':s.status==='stopped'?'任务已停止':'任务需要检查';
+  const resumeStatus=$('#assistant-resume-status');
+  if(s.completionReview){
+    if(resumeStatus.querySelector('details div')?.textContent!==s.completionReview){
+      resumeStatus.innerHTML=html`<details><summary>需要检查 · 技术详情</summary><div>${s.completionReview}</div></details>`;
+    }
+  }else resumeStatus.textContent=s.modelConfigurationBlocked?'模型连接需要配置':s.status==='stopped'?'任务已停止':'任务需要检查';
   $('#assistant-resume').hidden=Boolean(s.completionReview);
   $('#assistant-resume').textContent=s.modelConfigurationBlocked?'配置模型':'检查并继续';
   $('#assistant-stop').hidden=!['running','waiting_agents','waiting_user'].includes(s.status);
@@ -1123,13 +1173,14 @@ async function refresh(){if(!active||!projectId||loading)return;loading=true;con
     if(selected){const session=await api<Session>('/api/assistant/sessions/'+selected);if(version===generation&&threadId===selected&&(!current||session.version>=current.version)){if(session.project_id!==projectId){selectSession('');return;}render(session);void sessionHandoff.syncCount();}}
   }catch(e){if(version===generation){if(e instanceof Error&&e.message.includes('对话不存在或已归档/删除'))selectSession('');else error(e);}}finally{loading=false;if(active&&(version!==generation||selected!==threadId))void refresh();}
 }
-async function newSession(startFresh=false){
+async function newSession(startFresh=false,pendingSend?:LocalSend){
   const version=generation, needsProject=!projectId;
   const key=blankModeKey(),mode=current||threadId?'hybrid':workMode.value as WorkMode;
   const s=await api<Session>('/api/assistant/sessions',{...(projectId?{projectId}:{}),...(activeBotId?{botId:activeBotId}:{})});
   if(version!==generation)throw new Error('对话已切换，请重试');
   if(startFresh)selectSession(s.id,s.project_id);
   if(needsProject){projectId=s.project_id;document.dispatchEvent(new CustomEvent('apix:select-project',{detail:projectId}));}
+  if(pendingSend)pendingSend.sessionId=s.id;
   render(s);
   sessionStorage.removeItem(key);
   return mode===(s.workMode??'hybrid')?s:saveWorkMode(s,mode);
@@ -1158,7 +1209,7 @@ async function executeLocalSend(item:LocalSend,files:File[],version:number,mode:
   try{
     const attachments=await readAttachments(files);
     if(version!==generation||projectId!==item.projectId)throw new Error('项目或对话已切换，消息未发送');
-    let s=current??await newSession();
+    const s=current??await newSession(false,item);
     if(!item.sessionId)item.sessionId=s.id;
     if(version!==generation||threadId!==s.id||s.project_id!==item.projectId)throw new Error('对话已切换，消息未发送');
     if((s.workMode??'hybrid')!==mode)throw new Error('工作模式已变化，请确认后重新发送');
@@ -1249,7 +1300,9 @@ function syncAgentChoice(resetTarget=false){
   }
   const access=external&&agentData&&!agentSelect.selectedOptions[0]?.disabled?sessionAccess(agentData,projectId,id):null;
   const selectedTargetId=external?agentTargetSelect.value:'';
-  const targetLabel=selectedTargetId?agentTargetSelect.selectedOptions[0]?.textContent??'续接已有直聊':'新建外部直聊';
+  renderBotHeader();
+  renderBotList();
+  const targetLabel=selectedTargetId.startsWith('legacy:')?'续接旧任务会话':selectedTargetId.startsWith('thread:')?'续接直聊，不创建任务':'新建外部直聊，不创建任务';
   root.classList.toggle('ws-external-agent',external);
   agentSelect.disabled=posting;
   agentTargetSelect.disabled=posting;
@@ -1559,7 +1612,7 @@ document.addEventListener('apix:page',((event:CustomEvent<string>)=>{active=even
 document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:AgentData & {projects:{id:string;name:string}[]}}>)=>{
   const id=event.detail.projectId;
   agentData=event.detail.data;
-  const candidates=agentData.agentConnections.filter(a=>id&&a.available&&a.id.startsWith('runtime:')&&a.backend!=='acp');
+  const candidates=agentData.agentConnections.filter(a=>id&&supportsDirectChat(a));
   const options=html`<option value="builtin">内置助手 ApiX</option>`+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
   if(agentSelect.dataset.options!==options){
     const previous=agentSelect.value;

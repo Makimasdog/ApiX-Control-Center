@@ -94,6 +94,7 @@ export type ProjectEditorController = {
   toggleSplit(): boolean;
   isSplitOpen(): boolean;
   saveActive(force?: boolean): Promise<boolean>;
+  saveDirty(projectId: string): Promise<boolean>;
   hasDirty(path?: string): boolean;
   getDirtyPaths(projectId?: string): string[];
   discardBuffer(projectId: string, path: string): void;
@@ -737,8 +738,20 @@ export function mountProjectEditor(
     return true;
   }
 
-  async function saveActive(force = false): Promise<boolean> {
-    const buf = getActiveBuffer();
+  function saveActive(force = false): Promise<boolean> {
+    return saveBuffer(getActiveBuffer(), force);
+  }
+
+  async function saveDirty(projectId: string): Promise<boolean> {
+    const pending = [...buffers.values()].filter(buf => buf.projectId === projectId && buf.dirty);
+    if (pending.some(buf => buf.readOnly || buf.sensitive || buf.binary || !buf.model || buf.conflict)) return false;
+    for (const buf of pending) {
+      if (buf.dirty && !await saveBuffer(buf, false)) return false;
+    }
+    return !hasDirty();
+  }
+
+  async function saveBuffer(buf: EditorBuffer | undefined, force: boolean): Promise<boolean> {
     if (!buf || buf.readOnly || buf.sensitive || buf.binary || !buf.model) return false;
     const content = buf.model.getValue();
     try {
@@ -766,9 +779,9 @@ export function mountProjectEditor(
       buf.savedContent = content;
       buf.version = data.version;
       buf.size = data.size ?? content.length;
-      buf.dirty = false;
+      buf.dirty = buf.model.getValue() !== content;
       buf.conflict = null;
-      options.onDirtyChange?.(buf.path, false);
+      options.onDirtyChange?.(buf.path, buf.dirty);
       options.onSaved?.(buf.path, data.version);
       options.onStatus?.(`已保存：${buf.path}`);
       updateHeader();
@@ -961,6 +974,7 @@ export function mountProjectEditor(
     toggleSplit,
     isSplitOpen: () => splitOpen,
     saveActive,
+    saveDirty,
     hasDirty,
     getDirtyPaths,
     discardBuffer,

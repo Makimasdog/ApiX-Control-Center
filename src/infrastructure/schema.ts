@@ -35,6 +35,9 @@ export const moduleSchemas: Record<string, string> = {
     agent_id TEXT NOT NULL, title TEXT NOT NULL, native_session_id TEXT NOT NULL, session_dir TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS external_chat_threads_project ON external_chat_threads(project_id,updated_at);
+    CREATE TABLE IF NOT EXISTS external_chat_acp_bindings(
+      thread_id TEXT PRIMARY KEY REFERENCES external_chat_threads(id) ON DELETE CASCADE,
+      fingerprint TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS external_chat_messages(
     id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES external_chat_threads(id) ON DELETE CASCADE,
     role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '',

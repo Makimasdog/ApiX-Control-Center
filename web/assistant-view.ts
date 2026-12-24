@@ -18,7 +18,7 @@ export {escapeHtml as escapeAssistant} from './html.js';
 import {hostResultSucceeded} from '../src/assistant/assistant-result.js';
 function outputLink(value:unknown){if(!value||typeof value!=='object'||!('outputRef' in value))return '';return html`<button type="button" class="text-action" data-output-reference="${value.outputRef}">分段查看已保存结果</button>`;}
 function logLinks(operationId:unknown){if(!operationId)return '';return html`<div class="assistant-evidence-actions">` + ((['stdout','stderr'] as const).map(channel=>(['head','tail'] as const).map(mode=>html`<button type="button" class="text-action" data-command-log="${operationId}" data-log-channel="${channel}" data-log-mode="${mode}">${channel} ${mode==='head'?'头部':'尾部'}</button>`).join('')).join('')) + html`</div>`;}
-function fileCard(tool:unknown,value:Record<string,unknown>){return html`<details class="assistant-tool-detail assistant-file-result"><summary>${value.conflict?'!':'✓'} ${tool} · ${value.path??'本会话文件'} ${value.added!==undefined?`+${String((value.added)??'')} / −${String((value.removed)??'')}`:''}</summary><p>版本 ${value.beforeSha256??'新建'} → ${value.afterSha256??value.sha256??'见结果'}</p>` + (value.startLine!==undefined?html`<p>行 ${value.startLine}–${value.endLine} · ${value.bytesReturned??''} 字节</p>`:'') + (value.diffTruncated?'<p class="assistant-evidence-warning">差异受预算限制，未完整展示。</p>':'') + html`<pre>${value.diff??value.content??JSON.stringify(value,null,2)}</pre>` + (outputLink(value)) + html`</details>`;}
+function fileCard(tool:unknown,value:Record<string,unknown>){return html`<details class="assistant-tool-detail assistant-file-result"><summary>${value.conflict?'!':'✓'} ${tool} · ${shortPath(value.path)||'本会话文件'} ${value.added!==undefined?`+${String((value.added)??'')} / −${String((value.removed)??'')}`:''}</summary><p>版本 ${value.beforeSha256??'新建'} → ${value.afterSha256??value.sha256??'见结果'}</p>` + (value.startLine!==undefined?html`<p>行 ${value.startLine}–${value.endLine} · ${value.bytesReturned??''} 字节</p>`:'') + (value.diffTruncated?'<p class="assistant-evidence-warning">差异受预算限制，未完整展示。</p>':'') + html`<pre>${publicProgress(value.diff??value.content)}</pre>` + (outputLink(value)) + html`</details>`;}
 export function approvalLabel(kind:string,tool?:string){return kind==='approval'?(tool==='configure_agents'?'授权此项目并继续':tool==='configure_verification'?'批准此验收契约':'仅批准这一次'):'提交选择';}
 export function toolResultSucceeded(body:Record<string,unknown>){return body.ok!==false&&hostResultSucceeded(body.result);}
 // 系统错误的常见英文原文到中文解释；未命中时原样显示，不做猜测性翻译。
@@ -36,13 +36,11 @@ function errorHint(value:string){for(const [pattern,zh] of errorHints)if(pattern
 // 失败的工具结果先给一行人话：命令 + 工作目录 + 中文解释，原始英文保留在括号里。
 function failureNote(tool:unknown,body:Record<string,unknown>){
   const result=(body.result??{}) as Record<string,unknown>;
-  const raw=String(body.error??result.error??'').trim();
+  const raw=publicProgress(body.error??result.error).trim();
   if(!raw)return '';
   const args=(body.args??{}) as Record<string,unknown>;
-  const executable=typeof args.executable==='string'?args.executable:'';
-  const rest=Array.isArray(args.args)?args.args.map(String).join(' '):'';
-  const cwd=String(args.cwd??result.cwd??'').trim();
-  const command=[executable,rest].filter(Boolean).join(' ');
+  const cwd=shortPath(args.cwd??result.cwd);
+  const command=parameterSummary(args);
   const hint=errorHint(raw);
   const text=hint?hint+'（'+raw.slice(0,240)+'）':raw.slice(0,300);
   return html`<p class="assistant-evidence-warning">${tool?String(tool)+' ':'执行'}失败${command?'（命令 '+command+'）':''}${cwd?'，工作目录 '+cwd:''}：${text}</p>`;
@@ -146,50 +144,73 @@ function chatMessage(speaker:string,avatar:string,content:string,id?:number,time
   const label=time&&!inline?speaker+' · '+time:speaker;
   return html`<article class="assistant-message chat-row ${speaker==='你'?'from-user':''}" data-event-id="${id}">`+(inline?'':html`<span class="collaboration-avatar chat-avatar" aria-hidden="true">${avatar}</span>`)+html`<div class="chat-bubble"><small>${label}</small>`+extraTop+'<div class="chat-content">'+content+'</div></div></article>';
 }
+// 只展示公开参数。任意工具载荷、环境变量和模型推理均不直接序列化到 DOM。
+const privateText=/(?:authorization|bearer\s|cookie|api[_ -]?key|token|password|passwd|secret|private key|sk-[\w-]{10,}|reasoning|chain.of.thought|<think|密码|令牌|:\/\/[^\s/]+@)/i;
+export function publicProgress(value:unknown){
+  return typeof value==='string'&&!privateText.test(value)?value:'';
+}
+function shortPath(value:unknown){
+  const path=publicProgress(value).replaceAll('\\','/');
+  return /^(?:[a-z]:|\/)|(?:^|\/)\.\.(?:\/|$)/i.test(path)?path.split('/').at(-1)??'':path;
+}
+function parameterSummary(args:Record<string,unknown>){
+  const parts=[shortPath(args.path),shortPath(args.executable),publicProgress(args.query),publicProgress(args.pattern)];
+  for(const key of ['startLine','endLine','limit','timeoutMs'])if(typeof args[key]==='number')parts.push(key+'='+args[key]);
+  return parts.filter(Boolean).join(' · ').slice(0,240);
+}
+function commandPreview(result:Record<string,unknown>){
+  const output=[result.output,result.stdout,result.stderr].filter(v=>typeof v==='string').join('\n').trim();
+  if(!output)return '';
+  const lines=output.split(/\r?\n/).filter(line=>line.trim()&&publicProgress(line));
+  if(!lines.length||/PRIVATE KEY|<think|reasoning/i.test(output))return '';
+  const excerpt=lines.length>4?[lines[0],'…',...lines.slice(-3)]:lines;
+  return html`<pre class="assistant-command-preview">${excerpt.map(line=>line?.slice(0,160)).join('\n')}</pre>`;
+}
 function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
+  if(e.kind==='answer'&&String(e.body.content).startsWith('交付尚未通过可信验证，需要审查。'))return '<p class="assistant-system-note">本次改动仍需核对。</p>';
+  if(e.kind==='tool_started')return html`<p class="assistant-tool-start">↗ ${e.body.tool} ${parameterSummary((e.body.args??{}) as Record<string,unknown>)}</p>`+outputLink(e.body.args);
   if(e.kind==='model_retry')return html`<p class="assistant-system-note">模型临时故障 · ${e.body.delayMs} ms 后重试第 ${e.body.attempt} 次请求；尚未执行工具</p>`;
   if(e.kind==='delivery_accepted')return html`<p class="assistant-system-note">${e.body.source==='apix'?'ApiX 已按项目规则验收本次交付':'已确认本次交付'}</p>`;
   if(e.kind==='delegation_blocked')return chatMessage('ApiX','✦',html`<strong>角色流程需要你的确认</strong><p>${e.body.content}</p><p>ApiX 已暂停自动监督，避免重复运行；处理后可继续。</p>`,e.id,inline?'':formatClock(e.created_at),inline);
-  const content=e.body.content??e.body.error??e.body.question;
+  const raw=e.body.content??e.body.error??e.body.question;
+  const content=raw===undefined||e.role==='user'||e.kind==='answer'||e.kind==='message'?raw:publicProgress(raw);
   // 系统与模型侧的空内容/纯标点占位(如孤立的".")不渲染成消息气泡;用户原话始终保留。
   if(typeof content==='string'&&e.role!=='user'&&!content.replace(/[\p{P}\p{S}\s]/gu,''))return '';
   const channel=({wechat:'微信',telegram:'Telegram',discord:'Discord'} as Record<string,string>)[String(e.body.channel??'')];
-  if(content){const ps=e.role!=='user'&&typeof e.body.publicSummary==='string'&&e.body.publicSummary.trim()?html`<details class="assistant-summary-fold"><summary>模型公开摘要</summary><p>${e.body.publicSummary}</p></details>`:'';return chatMessage(e.role==='user'?channel??'你':e.role==='system'?'系统':'ApiX',e.role==='user'?'你':e.role==='system'?'系':'✦',formattedContent(content,e.body.textFormat),e.id,inline?'':formatClock(e.created_at),inline,ps)+attachmentCards(sessionId,e.body.attachments);}
-  if(e.kind==='tool_started')return html`<details class="assistant-tool-detail"><summary>↗ ${e.body.tool}</summary><pre>${JSON.stringify(e.body.args,null,2)}</pre>` + (outputLink(e.body.args)) + html`</details>`;
-  if(e.kind.startsWith('npm_validation_'))return html`<details class="assistant-tool-detail"><summary>Node/npm · ${e.body.status??e.kind}</summary><pre>${JSON.stringify(e.body,null,2)}</pre></details>`;
-  if(e.kind==='command_intent')return html`<details class="assistant-tool-detail"><summary>命令已登记 · 等待托管启动</summary><code>${e.body.operationId}</code>` + (logLinks(e.body.operationId)) + html`</details>`;
-  if(e.kind==='command_identity'){const identity=(e.body.identity??{}) as Record<string,unknown>;return html`<details class="assistant-tool-detail"><summary>${identity.pid?'命令已启动':'托管身份已保存'} · PID ${identity.pid??identity.ownerPid}</summary><code>${e.body.operationId}</code><pre>${JSON.stringify(identity,null,2)}</pre></details>`;}
-  if(e.kind==='command_finished'){const log=(e.body.log??{}) as Record<string,unknown>,state=e.body.unknown?'进程结束未确认':e.body.sideEffectsNeedReview?'已结束 · 副作用待核对':'已结束';return html`<details class="assistant-tool-detail assistant-command-result"><summary>${toolResultSucceeded({result:e.body})?'✓':'!'} 命令${state} · 退出码 ${e.body.exitCode??'未知'}</summary><code>${e.body.operationId}</code><p>原因：${e.body.reason} · ${log.complete?'日志保存时完整（保留期内可读）':'日志不完整：'+String((log.reason??'未采集')??'')}</p>` + (logLinks(e.body.operationId)) + (outputLink(e.body)) + html`<pre>${JSON.stringify(e.body,null,2)}</pre></details>`;}
-  if(e.kind==='command_log_anchor'||e.kind==='file_recovery_checked'||e.kind==='command_recovery_checked')return '';
-  if(e.kind==='command_log_expired')return html`<p class="assistant-evidence-warning">日志已过期或按总容量清理：${e.body.operationId}</p>`;
-  if(e.kind==='file_edit_intent')return html`<p class="assistant-system-note">正在提交文件修改：${e.body.path}</p>`;
+  if(content){const ps=e.role!=='user'&&typeof e.body.publicSummary==='string'&&publicProgress(e.body.publicSummary).trim()?html`<details class="assistant-summary-fold"><summary>模型公开摘要</summary><p>${e.body.publicSummary}</p></details>`:'';return chatMessage(e.role==='user'?channel??'你':e.role==='system'?'系统':'ApiX',e.role==='user'?'你':e.role==='system'?'系':'✦',formattedContent(content,e.body.textFormat),e.id,inline?'':formatClock(e.created_at),inline,ps)+attachmentCards(sessionId,e.body.attachments);}
+  if(e.kind==='command_intent')return html`<details class="assistant-tool-detail"><summary class="assistant-tool-start">命令已登记 · ${publicProgress(e.body.displayCommand)}</summary>`+logLinks(e.body.operationId)+'</details>';
+  if(e.kind==='command_identity')return (e.body.identity as Record<string,unknown>)?.pid?'<p class="assistant-system-note">命令已启动</p>':'';
+  if(e.kind==='command_finished'){const log=(e.body.log??{}) as Record<string,unknown>,state=e.body.unknown?'进程结束未确认':e.body.sideEffectsNeedReview?'已结束 · 副作用待核对':'已结束';return html`<details class="assistant-tool-detail assistant-command-result"><summary>${toolResultSucceeded({result:e.body})?'✓':'!'} 命令${state} · 退出码 ${e.body.exitCode??'未知'}</summary><p>原因：${e.body.reason} · ${log.complete?'日志保存时完整（保留期内可读）':'日志不完整：'+String((log.reason??'未采集')??'')}</p>` + (logLinks(e.body.operationId)) + (outputLink(e.body)) + html`</details>`;}
+  if(e.kind==='command_log_expired')return html`<p class="assistant-evidence-warning">日志已过期或按总容量清理</p>`;
+  if(e.kind==='file_edit_intent')return html`<p class="assistant-system-note">正在提交文件修改：${shortPath(e.body.path)}</p>`;
   if(e.kind==='file_edit_result')return fileCard('实际文件变更',(e.body.result??e.body) as Record<string,unknown>);
-  if(e.kind==='delivery_summary'){const vs=(e.body.verification as Record<string,unknown>)?.verificationStatus;return html`<details class="assistant-tool-detail"><summary>${vs==='not_required'?'本轮记录':`交付证据 · ${vs??'见引用'}`} · ${vs==='not_required'?'无代码验收项':e.body.acceptanceStatus==='accepted'?'ApiX 已自动验收':'尚未正式验收'}</summary><p>本次修改和检查证据如下。</p><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body.result??e.body)) + html`</details>`; }
-  if(e.kind==='command_started')return html`<details class="assistant-tool-detail"><summary>进程启动 · PID ${e.body.pid}</summary><pre>${JSON.stringify(e.body,null,2)}</pre></details>`;
-  if(e.kind==='verification_evidence')return html`<details class="assistant-tool-detail"><summary>${e.body.passed===true?'✓':'!'} 可信检查 ${e.body.checkId} · ${e.body.verificationStatus}</summary><pre>${JSON.stringify(e.body,null,2)}</pre>` + (outputLink(e.body)) + html`</details>`;
+  if(e.kind==='delivery_summary'){return html`<details class="assistant-tool-detail"><summary>交付证据 · ${e.body.acceptanceStatus==='accepted'?'ApiX 已自动验收':'尚未正式验收'}</summary><p>本次修改和检查证据如下。</p>` + (outputLink(e.body.result??e.body)) + html`</details>`; }
+  if(e.kind==='command_started')return '<p class="assistant-system-note">进程启动</p>';
+  if(e.kind==='verification_evidence')return html`<details class="assistant-tool-detail"><summary>${e.body.passed===true?'✓':'!'} 可信检查 ${publicProgress(e.body.checkId)}</summary>` + (outputLink(e.body)) + html`</details>`;
   if(e.kind==='delegation_result'&&e.body.kind==='subagent'){
     const task=(e.body.tasks as Array<Record<string,unknown>>|undefined)?.[0]??{};
     const completed=['completed','accepted'].includes(String(task.status));
-    return html`<details class="assistant-tool-detail"><summary>${completed?'✓':'!'} 角色执行结果 · ${task.runtime}</summary><pre>${task.output||'暂无执行输出'}</pre><button type="button" class="text-action" data-child-goal="${e.body.id}">查看任务与交付</button></details>`;
+    return html`<details class="assistant-tool-detail"><summary>${completed?'✓':'!'} 角色执行结果 · ${task.runtime}</summary><pre>${publicProgress(task.output)||'暂无执行输出'}</pre><button type="button" class="text-action" data-child-goal="${e.body.id}">查看任务与交付</button></details>`;
   }
   if(e.kind==='tool_result'||e.kind==='delegation_result'){
     const r=(e.body.result??{}) as Record<string,unknown>;
     if(e.body.ok!==false&&['edit_file','read_file','write_file'].includes(String(e.body.tool)))return fileCard(e.body.tool,r);
     if(e.body.ok===false&&['edit_file','write_file'].includes(String(e.body.tool)))return html`<article class="assistant-evidence-warning">文件编辑未提交 / 冲突：${e.body.error}</article>`;
-    if(e.body.tool==='search_files'&&e.body.ok!==false)return html`<details class="assistant-tool-detail"><summary>代码搜索 · ${Array.isArray(r.matches)?r.matches.length+' 处':'见引用'} · ${r.scanComplete===false?'扫描不完整':'扫描状态见结果'}</summary>` + (r.scanComplete===false?'<p class="assistant-evidence-warning">部分扫描，不能据此断言全项目无匹配。</p>':'') + (Array.isArray(r.matches)?r.matches.map((m:Record<string,unknown>)=>html`<p>${m.path}:${m.line}:${m.column}</p><pre>${m.snippet}</pre>`).join(''):'') + (outputLink(r)) + html`</details>`;
-    if(e.body.tool==='get_diff'&&e.body.ok!==false)return html`<details class="assistant-tool-detail assistant-file-result"><summary>本会话实际差异 · 不包含原有改动</summary>` + (Array.isArray(r.files)?r.files.map((f:Record<string,unknown>)=>html`<h4>${f.path}</h4><p>${f.beforeSha256??'新建'} → ${f.afterSha256}</p>` + (f.workspaceChangedSinceEdit?'<p class="assistant-evidence-warning">文件在本次编辑后又有外部变化，未归为角色修改。</p>':'') + html`<pre>${JSON.stringify(f.edits,null,2)}</pre>`).join(''):'') + (r.historyComplete===false?'<p>有更早变更，请继续读取下一页。</p>':'') + (outputLink(r)) + html`</details>`;
-    return failureNote(e.body.tool,e.body) + html`<details class="assistant-tool-detail"><summary>${toolResultSucceeded(e.body)?'✓':'!'} ${e.body.tool??'角色验收结果'} ${e.body.reused?'· 复用已完成结果，未再次执行':''} ${e.body.tool==='read_output'?(r.complete?'· 日志片段':'· 日志不完整 / 正在采集'):''}</summary><pre>${JSON.stringify(e.body.result??e.body,null,2)}</pre>` + (outputLink(e.body.result)) + html`</details>`;
+    if(e.body.tool==='search_files'&&e.body.ok!==false)return html`<details class="assistant-tool-detail"><summary>代码搜索 · ${Array.isArray(r.matches)?r.matches.length+' 处':'见引用'} · ${r.scanComplete===false?'扫描不完整':'扫描状态见结果'}</summary>` + (r.scanComplete===false?'<p class="assistant-evidence-warning">部分扫描，不能据此断言全项目无匹配。</p>':'') + (Array.isArray(r.matches)?r.matches.map((m:Record<string,unknown>)=>html`<p>${shortPath(m.path)}:${m.line}:${m.column}</p><pre>${publicProgress(m.snippet)}</pre>`).join(''):'') + (outputLink(r)) + html`</details>`;
+    if(e.body.tool==='get_diff'&&e.body.ok!==false)return html`<details class="assistant-tool-detail assistant-file-result"><summary>本会话实际差异 · 不包含原有改动</summary>` + (Array.isArray(r.files)?r.files.map((f:Record<string,unknown>)=>html`<h4>${shortPath(f.path)}</h4><p>${f.beforeSha256??'新建'} → ${f.afterSha256}</p>` + (f.workspaceChangedSinceEdit?'<p class="assistant-evidence-warning">文件在本次编辑后又有外部变化，未归为角色修改。</p>':'') + html``).join(''):'') + (r.historyComplete===false?'<p>有更早变更，请继续读取下一页。</p>':'') + (outputLink(r)) + html`</details>`;
+    return failureNote(e.body.tool,e.body) + (['run_command','verify','run_check'].includes(String(e.body.tool))?commandPreview(r):'') + html`<details class="assistant-tool-detail"><summary>${toolResultSucceeded(e.body)?'✓':'!'} ${e.body.tool??'角色验收结果'} ${e.body.reused?'· 复用已完成结果，未再次执行':''} ${e.body.tool==='read_output'?(r.complete?'· 日志片段':'· 日志不完整 / 正在采集'):''}</summary>` + (outputLink(e.body.result)) + html`</details>`;
   }
   if(e.kind==='request_answer')return html`<p class="assistant-system-note">已收到你的${'approved'in e.body?(e.body.approved?'批准':'拒绝'):'选择'}，ApiX 将继续处理。</p>`;
-  return html`<p class="assistant-system-note">${({context_budget:'已记录本次上下文占用与指令版本',compacted:'已整理上下文，原始记录仍可回看',stopped:'已请求停止',resumed:'已确认继续',memory_edited:'项目记忆已更新',review_snapshot:'已保存工作区核对快照',delivery_record:'已保存本轮结果',task_started:'任务已开始',task_baseline_deferred:'普通对话已跳过项目基线扫描',task_baseline_required:'写入前已建立项目基线'} as Record<string,string>)[e.kind]??e.kind}</p>`;
+  const label=({stopped:'已请求停止',resumed:'已确认继续',memory_edited:'项目记忆已更新'} as Record<string,string>)[e.kind];
+  return label?html`<p class="assistant-system-note">${label}</p>`:'';
 }
 export type LiveTurnPreview={text:string;note?:string;summary?:string;phase?:string;tool?:string;busy?:boolean};
 
 function liveTurnMarkup(live:LiveTurnPreview){
   const status=streamStatusLabel(live.phase,live.tool);
-  const showNote=live.note&&live.note!==live.text?live.note:'';
+  const showNote=live.note!==live.text?publicProgress(live.note):'';
   const parts:string[]=[];
-  if(live.summary)parts.push(html`<div class="assistant-public-summary"><small>模型公开摘要</small><p>${live.summary}</p></div>`);
+  if(publicProgress(live.summary))parts.push(html`<div class="assistant-public-summary"><small>模型公开摘要</small><p>${live.summary}</p></div>`);
   if(showNote)parts.push(html`<p class="assistant-public-note">${showNote}</p>`);
   if(!live.summary&&!showNote&&live.busy!==false&&!live.text)parts.push(html`<p class="assistant-live-waiting">${status}…</p>`);
   const process=parts.length?html`<details class="assistant-run-records assistant-live-process" data-live-process="1"><summary>${live.busy===false?'本轮公开过程':status+(live.summary?' · 公开摘要':'')}</summary>`+parts.join('')+'</details>':'';
@@ -214,7 +235,7 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
  const pendingTurn:{current:{markup:string;eligible:boolean}|null}={current:null};
  // 一轮 = 用户消息之后的所有 ApiX 事件；同一轮共享一个 ApiX 头像与时间线，失败/审批/引用不入折叠。
  let turn:string[]|null=null,turnTime='',turnStartMs=Number.NaN,turnEndMs=Number.NaN,turnTail='',turnInterrupted=false;
- const foldable=new Set(['activity','protocol_repair','tool_started','tool_result','context_budget']);
+ const foldable=new Set(['activity','tool_started','tool_result','command_intent','command_identity','command_started','command_finished','file_edit_intent','file_edit_result']);
  function formatTurnElapsed(start:number,end:number){
    if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return '';
    const sec=Math.round((end-start)/1000);
@@ -224,13 +245,12 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
  function toolLabel(event:TimelineEvent){
    const tool=String(event.body.tool??'');
    const args=(event.body.args??{}) as Record<string,unknown>;
-   const detail=typeof args.path==='string'?args.path:typeof args.executable==='string'?args.executable:'';
+   const detail=shortPath(args.path??args.executable);
    return tool+(detail?`(${detail})`:'');
  }
  function flush(){
    if(!records.length)return;
    const steps=records.filter(event=>event.kind==='tool_started');
-   const repairs=records.filter(event=>event.kind==='protocol_repair').length;
    const labels=steps.map(toolLabel);
    // 耗时只在事件自带时间戳时计算，不用当前时钟，保证同一输入渲染稳定。
    const first=steps[0]?.created_at;
@@ -238,8 +258,8 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
    const finished=last&&last.id>= (steps.at(-1)?.id??Infinity)?last.created_at:undefined;
    const ms=first&&finished?Date.parse(finished)-Date.parse(first):Number.NaN;
    const elapsed=Number.isFinite(ms)&&ms>=0?`用时 ${ms>=1000?(ms/1000).toFixed(1)+' 秒':ms+' 毫秒'}`:'';
-   const parts=[steps.length?`${steps.length} 次工具调用`:`${records.length} 项`,labels.length?labels.slice(0,3).join('、')+(labels.length>3?` 等 ${labels.length} 项`:''):'',repairs?`${repairs} 次格式纠正`:'',elapsed].filter(Boolean);
-   const details=records.map(event=>event.kind==='activity'||event.kind==='protocol_repair'?html`<p class="assistant-system-note">${event.body.content}</p>`:timelineEvent(event,true,sessionId)).join('');
+   const parts=[steps.length?`${steps.length} 次工具调用`:`${records.length} 项`,labels.length?labels.slice(0,3).join('、')+(labels.length>3?` 等 ${labels.length} 项`:''):'',elapsed].filter(Boolean);
+   const details=records.map(event=>event.kind==='activity'?html`<p class="assistant-system-note">${publicProgress(event.body.content)}</p>`:timelineEvent(event,true,sessionId)).join('');
    const markup=details?html`<details class="assistant-run-records" data-execution-record="${records[0]!.id}"><summary>执行记录 · ${parts.join(' · ')}</summary>`+details+'</details>':'';
    records=[];
    if(markup)append(markup);
@@ -269,9 +289,13 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
    const labelled=at<0?markup:markup.slice(0,at)+'<small class="assistant-conclusion-label">本轮收口 · ApiX'+markup.slice(at+head.length);
    return labelled.replace('class="assistant-turn"','class="assistant-turn assistant-turn-conclusion"');
  }
+ const visible=new Set([...foldable,'message','answer','request','request_answer','model_retry','delegation_blocked','delegation_result','delivery_accepted','delivery_summary','verification_evidence','command_log_expired','error','stopped','resumed','memory_edited','restart_interrupted','process_unknown','tool_loop_stopped','delivery_changes_requested','intent_confirmed']);
  let next=0;
  for(const event of events){
    while(speech[next]&&event.created_at&&speech[next]!.time<event.created_at){flush();append(speech[next++]!.markup);}
+   if(!visible.has(event.kind))continue;
+   if(event.kind==='delivery_summary'&&(event.body.verification as Record<string,unknown>)?.verificationStatus==='not_required')continue;
+   if(event.kind==='activity'&&!publicProgress(event.body.content))continue;
    const failedTool=event.kind==='tool_result'&&!toolResultSucceeded(event.body);
    // 失败工具、待回答的问题和需要确认的委派都算阻断：这一轮不能当作正常收口。
    if(failedTool||event.kind==='request'||event.kind==='request_answer'||event.kind==='delegation_blocked'||Boolean(event.body.question))turnInterrupted=true;
@@ -288,6 +312,19 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
      }
    }else {beginTurn(event);records.push(event);}
  }
+ flush();
+ const confirmed=new Set(events.filter(e=>e.kind==='message'&&e.role==='user').map(e=>e.body.requestId));
+ const optimistic=(state.optimistic??[]).filter(item=>!item.requestId||!confirmed.has(item.requestId));
+ const sending=optimistic.some(item=>item.status==='sending');
+ const liveMarkup=state.live?liveTurnMarkup(state.live):'';
+ // 预览只归属尚未关闭的当前轮，不能回找上一轮的页脚。
+ if(sending){
+   closeTurn();commitPending();result+=optimisticBubbles(optimistic);
+ }
+ if(liveMarkup){
+   if(turn)append(liveMarkup);
+   else result+='<article class="assistant-turn assistant-turn-live"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX · 正在处理</small></header>'+liveMarkup+'</article>';
+ }
  closeTurn();
  const tail=speech.slice(next).map(item=>item.markup).join('');
  const last=pendingTurn.current;
@@ -296,13 +333,5 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
    result+=last.eligible&&state.settled===true&&state.blocked!==true&&!tail?conclusionTurn(last.markup):last.markup;
    pendingTurn.current=null;
  }
- const liveMarkup=state.live?liveTurnMarkup(state.live):'';
- if(liveMarkup){
-   // 优先并入当前最后一个助手回合内；若本轮尚无助手事件则新建带头部的当前回合。
-   const anchor=result.lastIndexOf('<footer class="assistant-turn-foot">');
-   const articleEnd=result.lastIndexOf('</article>');
-   if(anchor>0&&anchor<articleEnd)result=result.slice(0,anchor)+liveMarkup+result.slice(anchor);
-   else result+='<article class="assistant-turn assistant-turn-live"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX · 正在处理</small></header>'+liveMarkup+'</article>';
- }
- return result+tail+optimisticBubbles(state.optimistic??[]);
+ return result+tail+(sending?'':optimisticBubbles(optimistic));
 }

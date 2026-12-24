@@ -12,6 +12,10 @@ type Snapshot = {
 type Turn = {projectId:string; conversationId:string|null; agentId:string; prompt:string};
 type Created = {conversationId:string; status:string};
 
+export function supportsDirectChat(agent:Snapshot['agentConnections'][number]){
+  return agent.available && (agent.backend==='acp' || (agent.backend==='cli' && agent.id.startsWith('runtime:')));
+}
+
 export function sessionAccess(data:Snapshot,projectId:string,agentId:string){
   const agent = data.agentConnections.find(a=>a.id===agentId);
   if(!agent?.available) return {enabled:false,label:agentId?'外部 Agent 不可用':'请选择 外部 Agent'};

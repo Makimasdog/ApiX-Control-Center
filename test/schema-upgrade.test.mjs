@@ -89,6 +89,42 @@ test('从迁移 1 升级上来的库必须与全新安装的结构完全一致',
     differences.join('\n'));
 });
 
+test('已有直聊库升级补建 ACP 绑定表，保留 Pi 会话和历史消息，重复启动不丢绑定', () => {
+  const fresh = bootFreshDatabase();
+  try {
+    const expected = dumpSchema(fresh.path);
+    const db = new DatabaseSync(fresh.path);
+    try {
+      // 在临时库还原 eba4b9e 的模块摘要及表集合。
+      db.exec(`DROP TABLE external_chat_acp_bindings;
+        UPDATE module_schema_versions SET digest='55e5cc90b9c295189320023f56012663990313dee3011304ed699a3a1a28d9d8' WHERE key='agents-direct-chat';`);
+      db.prepare("INSERT INTO projects(id,name,path,created_at) VALUES ('old','历史项目',?,datetime('now'))").run(fresh.dir);
+      db.exec(`INSERT INTO external_chat_threads(id,project_id,agent_id,title,native_session_id,session_dir,created_at,updated_at)
+        VALUES ('pi','old','runtime:pi','旧直聊','native-pi','pi',datetime('now'),datetime('now'));
+        INSERT INTO external_chat_messages(id,thread_id,role,content,created_at,updated_at)
+        VALUES ('m','pi','assistant','历史回复',datetime('now'),datetime('now'));`);
+    } finally { db.close(); }
+    assert(!dumpSchema(fresh.path).tables.external_chat_acp_bindings);
+    bootFreshDatabase(fresh.dir);
+    assert.deepEqual(diffSchema(expected, dumpSchema(fresh.path)), []);
+    const upgraded = new DatabaseSync(fresh.path);
+    try {
+      assert.equal(upgraded.prepare('SELECT count(*) AS n FROM external_chat_acp_bindings').get().n, 0);
+      upgraded.exec(`INSERT INTO external_chat_threads(id,project_id,agent_id,title,native_session_id,session_dir,created_at,updated_at)
+        VALUES ('omp','old','runtime:omp','新直聊','sess','omp',datetime('now'),datetime('now'));
+        INSERT INTO external_chat_acp_bindings(thread_id,fingerprint) VALUES ('omp','bound');`);
+    } finally { upgraded.close(); }
+    bootFreshDatabase(fresh.dir);
+    const reopened = new DatabaseSync(fresh.path, {readOnly: true});
+    try {
+      assert.equal(reopened.prepare("SELECT native_session_id FROM external_chat_threads WHERE id='pi'").get().native_session_id, 'native-pi');
+      assert.equal(reopened.prepare("SELECT content FROM external_chat_messages WHERE id='m'").get().content, '历史回复');
+      assert.equal(reopened.prepare("SELECT fingerprint FROM external_chat_acp_bindings WHERE thread_id='omp'").get().fingerprint, 'bound');
+      assert.deepEqual(reopened.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally { reopened.close(); }
+  } finally { fresh.dispose(); }
+});
+
 test('迁移 1 的 DDL 可被独立执行，说明它不依赖后续迁移', () => {
   const legacy = buildVersionOneDatabase();
   try {

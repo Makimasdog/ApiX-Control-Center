@@ -1,3 +1,5 @@
+import {filesController} from './dist/web/assistant.js';
+import {askToLeave, createProjectSelection} from './dist/web/project-selection.js';
 import {mountTeamRoles} from './dist/web/team-roles.js';
 import {systemMessage} from './dist/web/display-terms.js';
 import {mountProjectOrganizer, pinnedFirst} from './dist/web/project-organizer.js';
@@ -176,7 +178,13 @@ function refresh() {
     const response=await fetch('/api/snapshot',{headers:snapshotETag?{'If-None-Match':snapshotETag}:{}});
     if(response.status!==304){if(!response.ok)throw new Error(`HTTP ${response.status}`);data=await response.json();snapshotETag=response.headers.get('ETag') ?? '';}
     if (!data.projects.some((item) => item.id === selectedProjectId)) {
+      if (filesController.hasDirty()) {
+        publishSnapshot();
+        return true;
+      }
       selectedProjectId = data.projects[0]?.id ?? null;
+      if (selectedProjectId) localStorage.setItem("apix.selectedProject", selectedProjectId);
+      else localStorage.removeItem("apix.selectedProject");
       selectedConversationId = selectedProjectId ? (workspaceStateStore.get(selectedProjectId).externalConversationId || null) : null;
     }
     if (selectedConversationId && !data.conversations.some((item) => item.id === selectedConversationId && item.project_id === selectedProjectId)) {
@@ -192,21 +200,24 @@ function refresh() {
     const requestedTask = selectedTaskId;
     const details = requestedTask && currentPage === "workspace" ? await api(`/api/tasks/${requestedTask}/details`) : null;
     if (requestedTask === selectedTaskId) selectedDetails = details;
-    if (selectedProjectId !== streamProjectId) {
-      messageStream?.close();
-      streamProjectId = selectedProjectId;
-      messageStream = selectedProjectId ? new EventSource(`/api/events/stream?projectId=${encodeURIComponent(selectedProjectId)}&agentId=apix-director`) : null;
-      if (messageStream) for (const eventName of ["message.created", "message.delivered", "message.acknowledged", "message.completed", "message.failed", "message.expired", "message.retry_scheduled", "message.artifact_attached", "director.intercepted", "lock.acquired", "lock.released", "agent.status"]) messageStream.addEventListener(eventName, () => {
-        void refresh();
-        document.dispatchEvent(new Event('apix:collaboration-change'));
-      });
-    }
-    render();
-    document.dispatchEvent(new CustomEvent("apix:snapshot", { detail: { data: {...data, employees:data.agentConnections}, projectId: selectedProjectId ?? "" } }));
+    publishSnapshot();
     return true;
   } catch (error) { document.dispatchEvent(new Event("apix:snapshot-error")); toast(`本地服务不可用：${error.message}`); }
   finally{refreshing=false;}
   })();return refreshPending;
+}
+function publishSnapshot() {
+  if (selectedProjectId !== streamProjectId) {
+    messageStream?.close();
+    streamProjectId = selectedProjectId;
+    messageStream = selectedProjectId ? new EventSource(`/api/events/stream?projectId=${encodeURIComponent(selectedProjectId)}&agentId=apix-director`) : null;
+    if (messageStream) for (const eventName of ["message.created", "message.delivered", "message.acknowledged", "message.completed", "message.failed", "message.expired", "message.retry_scheduled", "message.artifact_attached", "director.intercepted", "lock.acquired", "lock.released", "agent.status"]) messageStream.addEventListener(eventName, () => {
+      void refresh();
+      document.dispatchEvent(new Event('apix:collaboration-change'));
+    });
+  }
+  render();
+  document.dispatchEvent(new CustomEvent("apix:snapshot", { detail: { data: {...data, employees:data.agentConnections}, projectId: selectedProjectId ?? "" } }));
 }
 function render() { renderProjects(); renderAgents(); renderTasks(); renderPlans(); renderDirector(); renderConversations(); renderWorkspace(); renderSettings(); renderCollaboration(); renderMemory(); renderMessageSupervision(); }
 function renderMessageSupervision() {
@@ -389,11 +400,12 @@ async function runChatRecovery(kind, taskId) {
     renderConversations();
   }
 }
-document.addEventListener("click", event => {
+document.addEventListener("click", async event => {
   const btn = event.target?.closest?.("[data-chat-rec]");
   if (btn?.dataset.chatRec) { void runChatRecovery(btn.dataset.chatRec, btn.dataset.taskId); return; }
   const dialogBtn = event.target?.closest?.("[data-task-dialog-board]");
   if (dialogBtn?.dataset.taskDialogBoard) {
+    if (!await selectProject(dialogBtn.dataset.projectId)) return;
     $("#task-details-dialog")?.close();
     document.dispatchEvent(new CustomEvent("apix:board-select-task", {detail: {taskId: dialogBtn.dataset.taskDialogBoard, projectId: dialogBtn.dataset.projectId}}));
   }
@@ -558,7 +570,7 @@ document.addEventListener("click", async (event) => {
     if (review && await confirmAction("应用集成结果", `目标仓库：${review.repository_path}\n变更文件：${report.changedFiles.join(", ")}\n\n确认后会把已审查的差异写入该仓库工作区。`)) await mutate(`/api/integrations/${review.id}/apply`, {});
   }
   else if (d.selectProject) {
-    await selectProject(d.selectProject);
+    if (!await selectProject(d.selectProject)) return;
     if (document.body.dataset.workspaceView === "A" && !["workspace", "missions", "coordinator"].includes(currentPage)) go("assistant");
     else if (document.body.hasAttribute("data-navigation-open")) setNavigation(false, true);
   }
@@ -711,12 +723,37 @@ $("#editor-form").addEventListener("submit", (event) => {
   const form = event.currentTarget;
   void withFormBusy(form, async () => {
   const values = Object.fromEntries(new FormData(form));
-  if (editing.kind === "project") { values.createDirectory = values.createDirectory === "on"; values.path=values.path.trim(); $("#project-editor-error").textContent=""; try { const created = await api(editing.id ? `/api/projects/${editing.id}` : "/api/projects", values); snapshotETag='';await refresh();if (created.id) { selectedProjectId = created.id; localStorage.setItem("apix.selectedProject", created.id);await refresh(); } toast('项目已保存'); } catch (error) { $("#project-editor-error").textContent=error.message; return; } }
+  if (editing.kind === "project") {
+    const from = selectedProjectId;
+    values.createDirectory = values.createDirectory === "on";
+    values.path = values.path.trim();
+    $("#project-editor-error").textContent = "";
+    try {
+      const created = await api(editing.id ? `/api/projects/${editing.id}` : "/api/projects", values);
+      snapshotETag = '';
+      if (created.id && from === selectedProjectId) await selectProject(created.id, true);
+      else await refresh();
+      toast('项目已保存');
+    } catch (error) { $("#project-editor-error").textContent = error.message; return; }
+  }
   else if (editing.kind === "department") { try { await api(`/api/departments/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "plan-task") { try { await api(`/api/tasks/${editing.id}/revise`, values); await refresh(); toast("步骤已修改，请重新审批"); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "conversation") { try { await api(`/api/conversations/${editing.id}`, values); await refresh(); } catch (error) { toast(error.message); return; } }
   else if (editing.kind === "memory") { try { const current = data.memories.find((item) => item.id === editing.id); await api(`/api/memories/${editing.id}`, { ...values, version: current.version }); memoryResults = null; await refresh(); } catch (error) { toast(error.message); return; } }
-  else if (editing.kind === "resume") { try { const created = await api(`/api/tasks/${editing.id}/resume`, values); const previous = data.tasks.find((item) => item.id === editing.id); selectedProjectId = previous.project_id; selectedConversationId = created.conversationId; selectedTaskId = created.taskId; localStorage.setItem("apix.selectedProject", selectedProjectId); await refresh(); go("workspace"); toast("续接任务已创建，请审查启动审批"); } catch (error) { toast(error.message); return; } }
+  else if (editing.kind === "resume") {
+    try {
+      const task = data.tasks.find(item => item.id === editing.id);
+      if (!task || !await selectProject(task.project_id)) return;
+      const created = await api(`/api/tasks/${task.id}/resume`, values);
+      if (selectedProjectId === task.project_id) {
+        selectConversation(created.conversationId);
+        selectedTaskId = created.taskId;
+        go("workspace");
+      }
+      await refresh();
+      toast("续接任务已创建，请审查启动审批");
+    } catch (error) { toast(error.message); return; }
+  }
   else { settings[editing.kind === "skill" ? "skills" : "mcps"].push({ id: crypto.randomUUID(), ...values, enabled: false }); saveSettings(); renderSettings(); toast("配置已保存；尚未连接 外部 Agent 运行时"); }
   $("#editor-dialog").close();
   });
@@ -739,7 +776,11 @@ $("#dialog-cancel").addEventListener("click", () => $("#editor-dialog").close())
 $("#brand-home").addEventListener("click", () => go("assistant"));
 $("#top-model-button").addEventListener("click", () => { go("settings"); document.dispatchEvent(new Event("apix:manager-settings")); });
 $("#session-agent").addEventListener("change", renderConversations);
-$("#workspace-project").addEventListener("change", event=>void selectProject(event.currentTarget.value));
+$("#workspace-project").addEventListener("change", event => {
+  const id = event.currentTarget.value;
+  event.currentTarget.value = selectedProjectId ?? "";
+  void selectProject(id);
+});
 $("#new-conversation").addEventListener("click", () => {
   if (directChat) { go("workspace"); directChat.newDraft(); return; }
   if ($("#chat-form").getAttribute("aria-busy") === "true") return;
@@ -860,7 +901,7 @@ $('#page-resources .page-intro p').textContent='Skills 按需加载项目和用�
 directChat = mountDirectChat({
   api, labels, sessionAccess, canStartSession, draftStore, toast, openTask, refresh,
   goWorkspace: () => go("workspace"),
-  selectLegacy: (id, projectId) => selectConversation(id, projectId),
+  selectLegacy: id => selectConversation(id),
   state: () => ({data, projectId: selectedProjectId, selectedConversationId, currentPage}),
   legacy: {renderConversations: renderLegacyConversations, renderWorkspace: renderLegacyWorkspace},
 });
@@ -888,12 +929,12 @@ function selectConversation(id, projectId = selectedProjectId) {
   renderConversations();
   renderWorkspace();
 }
-let projectSelection = 0;
-async function selectProject(id) {
-  const selection = ++projectSelection;
-  $("#agent-navigator[open]")?.close();
-  if (selectedProjectId !== id) {
-    const savedConv = id ? workspaceStateStore.get(id).externalConversationId : "";
+const selectProject = createProjectSelection({
+  files: filesController, current: () => selectedProjectId,
+  available: id => data.projects.some(item => item.id === id),
+  refresh, choose: askToLeave, toast,
+  apply(id) {
+    const savedConv = workspaceStateStore.get(id).externalConversationId;
     selectConversation(savedConv || null, id);
     localStorage.setItem("apix.selectedProject", id);
     profileLoadedProjectId = null;
@@ -901,12 +942,10 @@ async function selectProject(id) {
     memoryResults = null;
     $("#memory-search-input").value = "";
     $("#run-filter").value = "";
-    renderTasks();
-  }
-  if (!await refresh() || selection !== projectSelection) return false;
-  if (selectedProjectId !== id) { toast("该请求的项目已不可用。"); return false; }
-  return true;
-}
+    publishSnapshot();
+    document.dispatchEvent(new CustomEvent("apix:project-selected", {detail:id}));
+  },
+});
 mountProjectOrganizer(() => ({projects:data.projects, current:selectedProjectId}), api, selectProject, renderProjects);
 mountSessionTools({
   state: () => ({data, project: project(), conversationId: selectedConversationId}),
@@ -950,11 +989,11 @@ async function openDestination(project, target) {
   } else go(target.page);
 }
 mountAgentNavigator(() => data, labels, async entry => {
-  if (!await selectProject(entry.project_id)) return;
+  if (!await selectProject(entry.project_id)) return false;
   if (entry.kind === "workspace") {
     if (!data.conversations.some(c => c.id === entry.id && c.project_id === entry.project_id)) {
       toast("该 外部直聊已不可用。");
-      return;
+      return false;
     }
     selectConversation(entry.id);
     go("workspace");
@@ -965,6 +1004,7 @@ mountAgentNavigator(() => data, labels, async entry => {
   } else {
     document.dispatchEvent(new CustomEvent("apix:open-goal", {detail:entry.id}));
   }
+  return true;
 }, {
   currentProjectId: () => selectedProjectId ?? "",
   selectProject: id => selectProject(id),
@@ -1024,7 +1064,12 @@ document.addEventListener("apix:open-direct-chat-thread", async (event) => {
   go('workspace');
   if (directChat) await directChat.selectThread(threadId);
 });
-document.addEventListener("apix:select-project", (event) => void selectProject(event.detail));
+document.addEventListener("apix:select-project", event => {
+  for (const select of $$("#settings-project, #coord-project, #overview-project")) select.value = selectedProjectId ?? "";
+  const request = event.detail;
+  if (typeof request === "string") void selectProject(request);
+  else void selectProject(request.id).then(request.resolve);
+});
 document.addEventListener("apix:bind-agent-project", (event) => {
   const { projectId, agentId, prompt } = event.detail ?? {};
   if (!projectId) return;
