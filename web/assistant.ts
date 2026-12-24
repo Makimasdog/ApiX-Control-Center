@@ -3,7 +3,7 @@ import {mountSessionHandoff} from './session-handoff.js';
 import {mountWorkspaceIde} from './workspace-ide.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
 import {mountTaskTelemetry} from './task-telemetry.js';
-import {draftStore,externalTargetCandidates,workspaceStateStore,type DraftScope,type RightPanelKind} from './workspace-continuity.js';
+import {draftStore,externalDraftId,failedDrafts,showOldDrafts,externalTargetCandidates,workspaceStateStore,type DraftScope,type RightPanelKind} from './workspace-continuity.js';
 import {systemMessage} from './display-terms.js';
 import {interactionForm,type RuntimeInteraction} from './runtime-interaction-form.js';
 import {mountPersonalMemory} from './personal-memory.js';
@@ -155,13 +155,14 @@ export const filesController=mountProjectFiles($('#assistant-files-pane'),{
       workspaceStateStore.setActiveTab(projectId,{kind:'file',id:newPath,title:newPath});
     }
   },
-  onSaved:()=>{if(inIde())void gitController.refresh();},
+  onSaved:(id,path)=>gitController.fileSaved(id,path),
   prepareReference:(treeProject,kind,path)=>{
     const slot=activeDraftSlot();
+    const recipient=agentSelect.value;
     const version=generation;
     return ()=>{
       const next=activeDraftSlot();
-      if(!mentionPicker||treeProject!==projectId||version!==generation||slot.scope!==next.scope||slot.sessionId!==next.sessionId||
+      if(!mentionPicker||treeProject!==projectId||version!==generation||recipient!==agentSelect.value||slot.scope!==next.scope||slot.sessionId!==next.sessionId||
         (next.scope==='assistant'&&threadId&&current?.id!==threadId)){
         toast('对话已切换或正在加载，请重新选择引用');
         return;
@@ -172,8 +173,7 @@ export const filesController=mountProjectFiles($('#assistant-files-pane'),{
         if(drawerLayout.matches)filesController.setOpen(false);
         workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
       }
-      // 新草稿和外部直聊没有可固定的主会话，不能借用后台会话的 ID。
-      void mentionPicker.appendReference(kind,path,next.scope==='assistant'?threadId||null:null);
+      void mentionPicker.appendReference(kind,path);
     };
   },
   onInsertDraft:(snippet)=>{
@@ -217,8 +217,8 @@ const gitController=mountProjectGit($('#assistant-git-pane'),{
     tabs.diff(`${scope}:${path}`,path);
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'diff',id:`${scope}:${path}`,title:path});
   },
-  onCloseDiff:()=>{
-    tabs.closeDiff();
+  onCloseDiff:(id)=>{
+    tabs.closeDiff(id);
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
   },
   onDiffRestoreFailed:(_scope,path,message)=>{
@@ -428,7 +428,7 @@ let modeProject='',modeDirty=false,contextGeneration=0,contextPillGeneration=-1;
 const executionMode=$<HTMLSelectElement>('#assistant-execution-mode');
 // 风险等级只由执行方式决定，随下拉框实时更新；颜色在 CSS 里按 data-risk 取值。
 const executionRisks:Record<string,[string,string,string]>={
-  read_only:['low','只读 · 模型可能产生费用','只读模式可查看项目内容，模型调用仍可能产生费用。'],
+  read_only:['low','只读 · 禁止写入项目，模型调用仍可能收费','只读限制项目写入。发送问题仍会调用模型，可能消耗订阅额度或产生 API 费用。'],
   ask_approval:['medium','逐次确认 · 模型可能产生费用','逐次确认模式下，请在批准前检查操作范围。模型调用可能产生费用。'],
   full_access:['high','自动执行（可修改文件、运行命令）· 可能产生费用','自动执行可修改文件、运行命令和测试，可能产生模型费用。'],
 };
@@ -466,6 +466,11 @@ const starters=[
   ['search','检查改动','请审查当前工作区的改动，按影响列出潜在问题和缺少的测试，先不要修改文件。'],
   ['check','规划任务','请先澄清需求，列出实现步骤和验收标准，等我确认后再实施。目标是：'],
 ] as const;
+const needsModel=()=>!!document.querySelector('.provider-center[data-needs-model]');
+document.addEventListener('apix:model-default-changed',()=>{
+  const hint=root.querySelector<HTMLElement>('[data-model-setup]');
+  if(hint)hint.hidden=!needsModel();
+});
 function showWelcome(){
   const box=$('#assistant-transcript');
   if(box.childElementCount || current?.message_channel)return;
@@ -473,6 +478,11 @@ function showWelcome(){
   box.innerHTML=projectId
     ? '<div class="assistant-welcome"><h1>从哪里开始？</h1><p>描述任务，或选择一个起点填入草稿。确认后再发送。</p><div class="starter-actions">'+options+'</div><p role="status"></p></div>'
     : '<div class="assistant-welcome"><h1>添加第一个项目</h1><p>选择本地目录或创建新目录，让智能体在指定位置工作。也可以直接开始通用对话。</p><button class="primary-button" type="button" data-create-project>添加项目</button></div>';
+  const hint=document.createElement('p');
+  hint.dataset.modelSetup='';hint.hidden=!needsModel();
+  hint.innerHTML='首次提问前，请先为 ApiX 选择供应商并应用模型。只读限制项目写入，模型调用仍可能收费。 <button type="button" class="outline-button">配置模型</button>';
+  hint.querySelector('button')!.addEventListener('click',openConfiguration);
+  box.querySelector('.assistant-welcome')!.append(hint);
 }
 $('#assistant-transcript').addEventListener('click',event=>{
   const target=event.target as Element;
@@ -576,7 +586,7 @@ let lastDraftSlot:{scope:DraftScope;projectId:string;sessionId:string}={scope:'a
 function activeDraftSlot():{scope:DraftScope;projectId:string;sessionId:string}{
   const external=agentSelect.value!=='builtin';
   return external
-    ? {scope:'external',projectId,sessionId:agentTargetSelect.value}
+    ? {scope:'external',projectId,sessionId:externalDraftId(agentSelect.value,agentTargetSelect.value)}
     : {scope:'assistant',projectId,sessionId:threadId};
 }
 function saveActiveDraft(){
@@ -584,7 +594,14 @@ function saveActiveDraft(){
   if(!lastDraftSlot.projectId&&!projectId)return;
   draftStore.set(lastDraftSlot.scope,lastDraftSlot.projectId||projectId,lastDraftSlot.sessionId,input.value);
 }
+draftStore.onExternalChange((project,id,value)=>{
+  if(lastDraftSlot.scope==='external'&&lastDraftSlot.projectId===project&&lastDraftSlot.sessionId===id){
+    const input=$<HTMLTextAreaElement>('#assistant-input');
+    if(input.value!==value)input.value=value;
+  }
+});
 function loadActiveDraft(){
+  mentionPicker?.reset();
   const input=$<HTMLTextAreaElement>('#assistant-input');
   const next=activeDraftSlot();
   lastDraftSlot=next;
@@ -1097,7 +1114,7 @@ function render(s:Session){
   const pendingId=s.pending?.id??(s.modelConfigurationBlocked?'model-config':s.childAttention?`child:${s.childAttention.childSessionId}`:'');
   if((pendingBox.dataset.request??'')!==pendingId||(pendingId&&!pendingBox.childElementCount)){
     pendingBox.dataset.request=pendingId;
-    pendingBox.innerHTML=s.pending?html`<button id="assistant-open-request" type="button" class="outline-button">${s.pending.kind==='approval'?'操作待批准 · 查看详情':s.pending.kind==='intent'?'查看候选答案':'需要你的决定 · 查看并回答'}</button>`:s.childAttention?html`<button id="assistant-open-child-attention" type="button" class="outline-button">${s.childAttention.unlinked?'协作流程等待确认':'角色流程需要确认'} · 查看原因</button>`:s.modelConfigurationBlocked?'<span>对话已保留。更新模型配置后可直接重试。 </span><button id="assistant-retry-model" type="button" class="outline-button">重试本轮</button>':'';
+    pendingBox.innerHTML=s.pending?html`<button id="assistant-open-request" type="button" class="outline-button">${s.pending.kind==='approval'?'操作待批准 · 查看详情':s.pending.kind==='intent'?'查看候选答案':'需要你的决定 · 查看并回答'}</button>`:s.childAttention?html`<button id="assistant-open-child-attention" type="button" class="outline-button">${s.childAttention.unlinked?'协作流程等待确认':'角色流程需要确认'} · 查看原因</button>`:s.modelConfigurationBlocked?'<span>问题已保留。点“配置模型”，应用到 ApiX 后返回主对话，点“重试本轮”。重试可能收费。 </span><button id="assistant-retry-model" type="button" class="outline-button">重试本轮</button>':'';
   }
   $<HTMLTextAreaElement>('#assistant-input').placeholder=s.pending?.kind==='intent'?'直接回复上方的问题，ApiX 会继续处理…':'向 ApiX 描述任务，也可以在执行中补充要求…';
   if(s.modelConfigurationBlocked)setStatus('模型连接需要配置','attention');
@@ -1169,7 +1186,7 @@ function openChildAttention(s:Session,attention:ChildAttention,child:Record<stri
 }
 async function refresh(){if(!active||!projectId||loading)return;loading=true;const version=generation,selected=threadId;
   try{const list=await api<{id:string;title:string;status:string}[]>('/api/assistant/sessions?projectId='+encodeURIComponent(projectId));if(version!==generation)return;
-    if(!selected&&!blankTab&&list.length&&!posting){selectSession(list[0]!.id);return;}
+    if(!selected&&!blankTab&&list.length&&!posting&&!draftStore.get('assistant',projectId,'')){selectSession(list[0]!.id);return;}
     if(selected){const session=await api<Session>('/api/assistant/sessions/'+selected);if(version===generation&&threadId===selected&&(!current||session.version>=current.version)){if(session.project_id!==projectId){selectSession('');return;}render(session);void sessionHandoff.syncCount();}}
   }catch(e){if(version===generation){if(e instanceof Error&&e.message.includes('对话不存在或已归档/删除'))selectSession('');else error(e);}}finally{loading=false;if(active&&(version!==generation||selected!==threadId))void refresh();}
 }
@@ -1253,7 +1270,7 @@ async function refreshDirectThreads(project:string,agentId:string){
     const result=await api<{threads:DirectThreadSummary[]}>(`/api/projects/${encodeURIComponent(project)}/direct-chat/threads`);
     if(request!==directThreadsRequest)return;
     directThreads={key,items:(result.threads??[]).filter(item=>item.projectId===project&&item.agentId===agentId)};
-  }catch{if(request===directThreadsRequest)directThreads={key,items:[]};}
+  }catch{if(request===directThreadsRequest&&directThreads?.key!==key)directThreads={key,items:[]};}
   if(projectId===project&&agentSelect.value===agentId&&agentId!=='builtin')syncAgentChoice(false);
 }
 function externalTargetOptions(agentId:string){
@@ -1285,6 +1302,7 @@ function renderExternalTargets(agentId:string,resetSelection=false){
   }
   agentTargetWrap.hidden=false;
 }
+
 function syncAgentChoice(resetTarget=false){
   const id=agentSelect.value;
   const external=id!=='builtin';
@@ -1300,28 +1318,78 @@ function syncAgentChoice(resetTarget=false){
   }
   const access=external&&agentData&&!agentSelect.selectedOptions[0]?.disabled?sessionAccess(agentData,projectId,id):null;
   const selectedTargetId=external?agentTargetSelect.value:'';
+  if(external&&(lastDraftSlot.scope!=='external'||lastDraftSlot.projectId!==projectId||lastDraftSlot.sessionId!==activeDraftSlot().sessionId))loadActiveDraft();
   renderBotHeader();
   renderBotList();
   const targetLabel=selectedTargetId.startsWith('legacy:')?'续接旧任务会话':selectedTargetId.startsWith('thread:')?'续接直聊，不创建任务':'新建外部直聊，不创建任务';
   root.classList.toggle('ws-external-agent',external);
   agentSelect.disabled=posting;
   agentTargetSelect.disabled=posting;
-  $('#assistant-agent-hint').textContent=external?`${targetLabel} · ${access?.label??'等待授权信息'}`:'';
+  const hintText=external?`${targetLabel} · ${access?.label??'等待授权信息'}`:'';
   const send=$<HTMLButtonElement>('#assistant-form button[type=submit]');
   send.disabled=posting||Boolean(external&&!access?.enabled);
-  send.setAttribute('aria-label',posting?'正在提交':external?(selectedTargetId?'续接到该外部直聊':'发送到新外部直聊'):'发送给 ApiX');
+  const input=$<HTMLTextAreaElement>('#assistant-input');
+  const recipient=external?agentSelect.selectedOptions[0]?.textContent||id:'ApiX';
+  input.setAttribute('aria-label',`给 ${recipient} 的消息`);
+  send.setAttribute('aria-label',`${posting?'正在发送给':'发送给'} ${recipient}`);
+  // 每次轮询都刷新状态，但保留同一接收方的按钮节点和键盘焦点。
+  const hint=$('#assistant-agent-hint');
+  const nextHint=document.createElement('span');
+  nextHint.textContent=hintText;
+  if(external)showOldDrafts(nextHint,input,projectId,id,selectedTargetId,recipient);
+  const project=projectId;
+  for(const item of failedDrafts.list(project)){
+    const {agentId,target,requestId}=item;
+    if(external&&(id!==agentId||selectedTargetId!==target))continue;
+    const option=[...agentSelect.options].find(o=>o.value===agentId&&!o.disabled);
+    if(!option||agentId==='builtin')continue;
+    const recover=document.createElement('button');
+    recover.type='button';recover.className='text-action';recover.disabled=posting;
+    const destination=target?(target.startsWith('thread:')?'已有直聊':'旧任务')+' '+target.slice(-6):'新建直聊';
+    recover.dataset.recoverRequest=requestId;
+    recover.textContent=(external?'恢复未发消息':'切换并恢复未发消息')+' · '+option.textContent+' · '+destination;
+    recover.title='恢复到原接收方的草稿开头，保留后续输入，不会自动发送';
+    recover.onclick=async()=>{
+      if(!recover.isConnected||posting||projectId!==project)return;
+      if(!external){
+        if(target.startsWith('thread:'))await refreshDirectThreads(project,agentId);
+        if(projectId!==project||posting||agentSelect.value!=='builtin'||![...agentSelect.options].some(o=>o.value===agentId&&!o.disabled))return;
+        const {threads,legacy}=externalTargetOptions(agentId);
+        if(target&&!threads.some(t=>'thread:'+t.id===target)&&!legacy.some(t=>'legacy:'+t.id===target)){
+          toast('原会话不可用，未切换接收方或追加消息');return;
+        }
+        saveActiveDraft();
+        agentSelect.value=agentId;
+        renderExternalTargets(agentId,true);
+        agentTargetSelect.value=target;
+        lastExternalAgentId=agentId;
+        syncAgentChoice();
+      }
+      const slot=activeDraftSlot();
+      const text=slot.scope==='external'&&failedDrafts.take(project,slot.sessionId,requestId);
+      if(!text){toast('请核对原接收方和会话，未恢复消息');return;}
+      input.value=text+(input.value?'\n'+input.value:'');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      syncAgentChoice();input.focus();
+    };
+    nextHint.append(recover);
+  }
+  const scope=JSON.stringify([project,id,selectedTargetId]);
+  if(hint.dataset.scope!==scope||hint.innerHTML!==nextHint.innerHTML){
+    hint.dataset.scope=scope;
+    hint.replaceChildren(...nextHint.childNodes);
+  }
   $<HTMLTextAreaElement>('#assistant-input').placeholder=external?(selectedTargetId?'输入续接消息，Enter 发送…':'输入消息，Enter 发送…'):'向 ApiX 描述任务，也可以在执行中补充要求…';
   updateWorkMode();
 }
 agentSelect.onchange=()=>{
   saveActiveDraft();
   syncAgentChoice(true);
-  loadActiveDraft();
+  if(agentSelect.value==='builtin')loadActiveDraft();
 };
 agentTargetSelect.onchange=()=>{
   saveActiveDraft();
   syncAgentChoice(false);
-  loadActiveDraft();
 };
 type ExternalTarget={mode:'new'|'thread'|'legacy';id:string};
 function parseExternalTarget(value:string):ExternalTarget{
@@ -1346,7 +1414,8 @@ async function sendToExternalAgent(agentId:string,content:string,rawDraft:string
   const input=$<HTMLTextAreaElement>('#assistant-input');
   // 即发即清：点击发送立刻清空输入框与草稿槽，不等后端确认；失败时再按不覆盖新输入的原则恢复。
   input.value='';
-  draftStore.clear('external',project,targetValue,rawDraft);
+  const draftId=externalDraftId(agentId,targetValue);
+  draftStore.clear('external',project,draftId,rawDraft);
   $('#assistant-error').textContent='';
   setPosting(true);
   try{
@@ -1359,23 +1428,28 @@ async function sendToExternalAgent(agentId:string,content:string,rawDraft:string
       const created=await api<{threadId:string}>(`/api/projects/${encodeURIComponent(project)}/direct-chat/messages`,{threadId:target.mode==='thread'?target.id:null,agentId,content,requestId:crypto.randomUUID()});
       opened={kind:'thread',threadId:created.threadId};
     }
-    if(revision!==generation||projectId!==project)return;
+    if(revision!==generation||projectId!==project||activeDraftSlot().sessionId!==draftId)return;
+    if(opened.kind==='thread'&&target.mode==='new'&&input.value){
+      const next=externalDraftId(agentId,'thread:'+opened.threadId);
+      draftStore.set('external',project,next,input.value);
+      draftStore.clear('external',project,draftId);
+    }
     agentSelect.value='builtin';
     agentTargetSelect.value='';
     lastExternalAgentId='';
     if(opened.kind==='thread')directThreads=undefined;
     renderExternalTargets('');
-    lastDraftSlot={scope:'assistant',projectId:project,sessionId:threadId};
-    if(input.value==='')input.value=draftStore.get('assistant',project,threadId);
+    loadActiveDraft();
     $('#assistant-error').textContent='';
     if(opened.kind==='thread')document.dispatchEvent(new CustomEvent('apix:open-direct-chat-thread',{detail:{projectId:project,threadId:opened.threadId}}));
     else document.dispatchEvent(new CustomEvent('apix:open-external-conversation',{detail:{projectId:project,conversationId:opened.conversationId}}));
   }catch(e){
-    draftStore.set('external',project,targetValue,rawDraft);
-    const sameProject=projectId===project&&revision===generation;
-    if(sameProject){
-      if(input.value==='')input.value=rawDraft;
-      else toast('消息未发出，原草稿已保留在外部草稿中，未覆盖当前新输入');
+    if(!draftStore.get('external',project,draftId))draftStore.set('external',project,draftId,rawDraft);
+    else {
+      const saved=failedDrafts.add(project,{agentId,target:targetValue,requestId:crypto.randomUUID(),text:rawDraft});
+      toast(saved?'消息未发出，点击“恢复未发消息”可将原文放回草稿开头':'未发消息仅在当前页保留，请在刷新前恢复');
+    }
+    if(projectId===project&&revision===generation&&activeDraftSlot().sessionId===draftId){
       const code=(e as {code?:string})?.code;
       // 旧任务会话状态未知时回到原会话原地处理，处理完成即可继续。
       if(target.mode==='legacy'&&(code==='TASK_PREVIOUS_UNKNOWN'||code==='TASK_PREVIOUS_STOPPING')){
@@ -1422,6 +1496,7 @@ root.addEventListener('click',event=>{
   if(!item)return;
   const input=$<HTMLTextAreaElement>('#assistant-input');
   if(restore){
+    if(agentSelect.value!=='builtin'||versionMismatch(item)){toast('请回到原 ApiX 对话恢复草稿');return;}
     input.value=input.value?input.value.replace(/\n+$/,'')+'\n'+item.rawDraft:item.rawDraft;
     input.dispatchEvent(new Event('input',{bubbles:true}));
     localSends.delete(item.clientId);localSendFiles.delete(item.clientId);
@@ -1608,7 +1683,14 @@ document.addEventListener('apix:workspace-view',()=>{
     void refresh();
   }
 });
-document.addEventListener('apix:page',((event:CustomEvent<string>)=>{active=event.detail==='assistant';if(!active)$<HTMLDialogElement>('#assistant-dialog').close();else{lastChildAttention='';void refresh();}}) as EventListener);
+document.addEventListener('apix:page',((event:CustomEvent<string>)=>{
+  active=event.detail==='assistant';
+  if(!active){$<HTMLDialogElement>('#assistant-dialog').close();return;}
+  lastChildAttention='';
+  if(projectId&&agentSelect.value!=='builtin')void refreshDirectThreads(projectId,agentSelect.value);
+  else directThreads=undefined;
+  void refresh();
+}) as EventListener);
 document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:AgentData & {projects:{id:string;name:string}[]}}>)=>{
   const id=event.detail.projectId;
   agentData=event.detail.data;
@@ -1798,9 +1880,40 @@ const sessionHandoff=mountSessionHandoff({
 });
 mentionPicker=mountComposerMentionPicker($<HTMLTextAreaElement>('#assistant-input'),{
   api,
-  getProjectId:()=>current?.project_id??projectId??null,
-  getSessionId:()=>current?.id??null,
+  getProjectId:()=>projectId||null,
+  getSessionId:()=>agentSelect.value==='builtin'?threadId||null:null,
   onSelectAgent:agentId=>{void sessionHandoff.open(agentId,true);},
-  refreshContext:()=>showContext(),
-  notifyError:(e:unknown)=>error(e),
+  referenceHint:()=>agentSelect.value!=='builtin'?'仅添加到外部草稿':threadId?'固定到当前对话':'新建对话并固定',
+  async onReference(kind,target,duplicate){
+    const slot=activeDraftSlot(),version=generation;
+    const dirty=filesController.dirtyPaths().some(path=>kind==='file'?path===target:kind==='directory'&&path.startsWith(target+'/'));
+    const warning=(dirty?'有未保存的编辑，引用使用磁盘版本。':'')+(duplicate?'草稿已有此引用，未重复插入。':'');
+    const added=kind==='git_commit'?'仅添加提交 ID':'仅添加路径';
+    if(slot.scope==='external'){
+      toast(`${warning}外部草稿${added}，未固定：${target}`);
+      return;
+    }
+    if(posting||(threadId&&current?.id!==threadId)){
+      toast(`${warning}${added}，对话处理中，请稍后重新固定：${target}`);
+      return;
+    }
+    setPosting(true);
+    toast(`${warning}正在固定：${target}`);
+    const sameDraft=()=>generation===version&&projectId===slot.projectId&&agentSelect.value==='builtin';
+    try{
+      const session=current??await newSession();
+      if(!sameDraft()||session.id!==threadId||session.project_id!==projectId)return;
+      if(!slot.sessionId){
+        // 建立会话时输入框仍可编辑，迁移最新值，不回填请求发出前的旧草稿。
+        saveActiveDraft();
+        draftStore.clear('assistant',projectId,'',draftStore.get('assistant',projectId,session.id));
+      }
+      await api('/api/assistant/sessions/'+encodeURIComponent(session.id)+'/context/pins',{kind,target,pinned:true});
+      if(!sameDraft()||threadId!==session.id)return;
+      toast(`${warning}已固定到当前对话：${target}`);
+      void showContext();
+    }catch(e){
+      if(sameDraft())toast(`${warning}${added}，固定失败：${e instanceof Error?e.message:String(e)}`);
+    }finally{setPosting(false);}
+  },
 });

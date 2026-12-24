@@ -36,12 +36,12 @@ export interface ComposerMentionHost {
   getProjectId: () => string | null;
   getSessionId: () => string | null;
   onSelectAgent: (agentId: string) => void;
-  refreshContext: () => Promise<void>;
-  notifyError: (error: unknown) => void;
+  referenceHint: () => string;
+  onReference: (kind: ContextCandidate['kind'], target: string, duplicate: boolean) => Promise<void>;
 }
 
 export interface ComposerMentionHandle {
-  appendReference: (kind: 'file' | 'directory', target: string, sessionId: string | null) => Promise<void>;
+  appendReference: (kind: 'file' | 'directory', target: string) => Promise<void>;
   close: () => void;
   reset: () => void;
   destroy: () => void;
@@ -122,7 +122,10 @@ export function mountComposerMentionPicker(
       picker.style.top = '';
       picker.style.bottom = `${Math.max(margin, window.innerHeight - rect.top + gap)}px`;
       picker.style.maxHeight = `${Math.max(110, Math.min(280, spaceAbove))}px`;
+      // 窄屏向上展开时固定标签栏，避免加载或切换候选列表时按钮在手指下移动。
+      picker.style.height = window.innerWidth <= 767 ? picker.style.maxHeight : '';
     } else {
+      picker.style.height = '';
       picker.style.bottom = '';
       picker.style.top = `${Math.max(margin, rect.bottom + gap)}px`;
       picker.style.maxHeight = `${Math.max(110, Math.min(280, spaceBelow))}px`;
@@ -236,11 +239,6 @@ export function mountComposerMentionPicker(
     currentItems = [];
     activeIndex = 0;
 
-    if (reqTab !== 'agent' && !reqSessionId) {
-      renderItems([], '请先选择或创建对话');
-      return;
-    }
-
     renderShell(html`<div class="ctx-mention-empty">正在加载…</div>`);
 
     try {
@@ -273,12 +271,15 @@ export function mountComposerMentionPicker(
             label: item.name,
             detail: `${item.runtime} · ${MODE_LABELS[item.mode]}`,
           }));
-        renderItems(filtered, '无匹配 Agent');
+        renderItems(filtered, query ? '没有匹配的 Agent。查找项目资料时，请切换到「文件」或「目录」，搜索词会保留。' : '暂无可用的 Agent。可切换到「文件」或「目录」引用项目资料。');
         return;
       }
 
+      const base = reqSessionId
+        ? `/api/assistant/sessions/${encodeURIComponent(reqSessionId)}`
+        : `/api/projects/${encodeURIComponent(reqProjectId)}`;
       const res = await host.api<{ items?: ContextCandidate[]; error?: string }>(
-        `/api/assistant/sessions/${encodeURIComponent(reqSessionId!)}/context/candidates?kind=${encodeURIComponent(reqTab)}&q=${encodeURIComponent(query)}`,
+        `${base}/context/candidates?kind=${encodeURIComponent(reqTab)}&q=${encodeURIComponent(query)}`,
         undefined,
         controller.signal,
       );
@@ -287,7 +288,7 @@ export function mountComposerMentionPicker(
         kind: item.kind,
         target: item.target,
         label: item.label,
-        detail: item.detail ?? '',
+        detail: [item.detail, host.referenceHint()].filter(Boolean).join(' · '),
       }));
       renderItems(items, res.error ?? '无匹配候选');
     } catch (err) {
@@ -309,8 +310,6 @@ export function mountComposerMentionPicker(
     const item = currentItems[index];
     if (!item) return;
     const range = tokenRange;
-    const reqProjectId = host.getProjectId();
-    const reqSessionId = host.getSessionId();
     close();
 
     if (item.kind === 'agent') {
@@ -327,38 +326,33 @@ export function mountComposerMentionPicker(
       return;
     }
 
-    return insertReference(item, range, reqProjectId, reqSessionId);
+    return insertReference(item, range);
   }
 
-  async function insertReference(item: Pick<ContextCandidate, 'kind' | 'target'>, range: typeof tokenRange,
-    reqProjectId: string | null, reqSessionId: string | null, separator = '') {
+  async function insertReference(item: Pick<ContextCandidate, 'kind' | 'target'>, range: typeof tokenRange, separator = '') {
+    if (!range || !host.getProjectId()) return;
     const prefix = item.kind === 'git_commit' ? 'git' : item.kind === 'directory' ? 'dir' : 'file';
-    const token = `${separator}@${prefix}:${item.target} `;
-    if (range) {
-      const after = textarea.value.slice(range.end);
-      textarea.value = textarea.value.slice(0, range.start) + token + after;
-      const nextPos = range.start + token.length;
-      textarea.setSelectionRange(nextPos, nextPos);
-    }
+    const reference = `@${prefix}:${item.target}`;
+    const before = textarea.value.slice(0, range.start);
+    const after = textarea.value.slice(range.end);
+    // 按完整路径比较，保留空格和用户原文。重复选择时只移除本次输入的 @ 查询。
+    const hasReference = (text: string) => {
+      for (let at = text.indexOf(reference); at >= 0; at = text.indexOf(reference, at + 1)) {
+        if (at && !/\s/.test(text[at - 1]!)) continue;
+        const end = at + reference.length;
+        if (end === text.length || /\s/.test(text[end]!)) return true;
+      }
+      return false;
+    };
+    const duplicate = hasReference(before) || hasReference(after);
+    const token = duplicate ? '' : `${separator}${reference} `;
+    textarea.value = before + token + after;
+    const nextPos = before.length + token.length;
+    textarea.setSelectionRange(nextPos, nextPos);
     textarea.focus();
     dispatchDraftUpdate();
-
-    if (reqSessionId) {
-      try {
-        await host.api(`/api/assistant/sessions/${encodeURIComponent(reqSessionId)}/context/pins`, {
-          kind: item.kind,
-          target: item.target,
-          pinned: true,
-        });
-        if (host.getSessionId() === reqSessionId && host.getProjectId() === reqProjectId) {
-          await host.refreshContext();
-        }
-      } catch (err) {
-        if (host.getSessionId() === reqSessionId && host.getProjectId() === reqProjectId) {
-          host.notifyError(err);
-        }
-      }
-    }
+    // 即使草稿已有路径也允许重试固定，避免第一次失败后无法恢复。
+    await host.onReference(item.kind, item.target, duplicate);
   }
 
   function onInput() {
@@ -455,7 +449,7 @@ export function mountComposerMentionPicker(
   }
 
   textarea.addEventListener('input', onInput);
-  textarea.addEventListener('keydown', onKeydown);
+  textarea.addEventListener('keydown', onKeydown, true);
   textarea.addEventListener('blur', onBlur);
   textarea.addEventListener('focus', onFocus);
   picker.addEventListener('mousedown', onPickerMouseDown);
@@ -464,10 +458,10 @@ export function mountComposerMentionPicker(
   window.addEventListener('scroll', onViewportChange, true);
 
   return {
-    appendReference(kind, target, sessionId) {
+    appendReference(kind, target) {
       close();
       const end = textarea.value.length;
-      return insertReference({ kind, target }, { start: end, end }, host.getProjectId(), sessionId,
+      return insertReference({ kind, target }, { start: end, end },
         /\S$/.test(textarea.value) ? ' ' : '');
     },
     close,
@@ -475,7 +469,7 @@ export function mountComposerMentionPicker(
     destroy() {
       close();
       textarea.removeEventListener('input', onInput);
-      textarea.removeEventListener('keydown', onKeydown);
+      textarea.removeEventListener('keydown', onKeydown, true);
       textarea.removeEventListener('blur', onBlur);
       textarea.removeEventListener('focus', onFocus);
       picker.removeEventListener('mousedown', onPickerMouseDown);

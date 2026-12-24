@@ -86,7 +86,7 @@ export function applicationModelSettings(container:HTMLElement,project:()=>strin
   const dirty=new Set<SettingsSectionId>();
   let current:SettingsSectionId=active;
 
-  providerCenter(panels.get('providers')!,{project,routes:panels.get('routing')!,showProviders:()=>selectSection('providers')});
+  const openModelSettings=providerCenter(panels.get('providers')!,{project,routes:panels.get('routing')!,showProviders:()=>selectSection('providers'),showRouting:()=>selectSection('routing')});
   if(extras.workflow)panels.get('execution')!.append(extras.workflow);
   if(extras.execution)panels.get('execution')!.append(extras.execution);
   if(extras.scheduling)panels.get('scheduling')!.append(extras.scheduling);
@@ -185,7 +185,7 @@ export function applicationModelSettings(container:HTMLElement,project:()=>strin
     for(const form of changed(current))applyState(form,baselines.get(form)!);
     updateUi();
   });
-  document.addEventListener('apix:manager-settings',()=>selectSection('routing'));
+  document.addEventListener('apix:manager-settings',openModelSettings);
   document.addEventListener('apix:settings-section',((event:CustomEvent<SettingsSectionId>)=>selectSection(event.detail)) as EventListener);
   document.addEventListener('apix:settings-saved',((event:CustomEvent<{form:HTMLFormElement}>)=>{
     const {form}=event.detail;

@@ -85,7 +85,7 @@
     </svg>
 
     <div class="app-shell">
-      <button class="navigation-backdrop" id="navigation-backdrop" aria-label="关闭导航" hidden tabindex="-1"></button>
+      <button class="navigation-backdrop" id="navigation-backdrop" aria-label="点击遮罩关闭导航" hidden tabindex="-1"></button>
     <header class="workspace-toolbar">
       <button type="button" class="icon-button" id="ws-navigation-toggle" aria-controls="main-navigation" aria-expanded="true" aria-label="收起左侧导航"><svg class="icon" aria-hidden="true"><use href="#icon-panel-left"/></svg></button>
       <div class="topbar">
@@ -119,6 +119,7 @@
             <span class="brand-copy"><strong>ApiX</strong><small>本地工作台</small></span>
           </button>
           <div class="sidebar-quick-actions">
+            <button type="button" class="icon-button" id="sidebar-close" aria-label="关闭导航" title="关闭导航"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
             <button type="button" class="icon-button tiny" id="sidebar-quick-search" title="搜索对话" aria-label="搜索对话"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg></button>
             <button type="button" class="icon-button tiny" id="sidebar-quick-new" title="新建对话" aria-label="新建对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
           </div>
@@ -174,6 +175,7 @@
                   <div class="popover-mode-group" role="group" aria-label="侧边栏模式">
                     <button type="button" class="popover-mode-btn" data-sidebar-mode="compact" aria-pressed="false">简洁</button>
                     <button type="button" class="popover-mode-btn is-active" data-sidebar-mode="projects" aria-pressed="true">项目</button>
+                    <button type="button" class="popover-mode-btn" data-sidebar-mode="inline" aria-pressed="false" title="在选中项目下展开对话">内嵌</button>
                     <button type="button" class="popover-mode-btn" data-sidebar-mode="all" aria-pressed="false">全部</button>
                   </div>
                 </div>

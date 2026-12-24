@@ -1,4 +1,5 @@
 import { html } from './html.js';
+import { createProjectHistory } from './workspace-continuity.js';
 import { mountProjectEditor, type EditorFilePayload } from './project-editor.js';
 
 type FileEntry = {
@@ -83,7 +84,7 @@ export function mountProjectFiles(
     onDirtyChange?: (path: string, dirty: boolean) => void;
     prepareReference?: (project: string, kind: 'file' | 'directory', path: string) => () => void;
     onInsertDraft?: (snippet: string, actionLabel: string) => void;
-    onSaved?: () => void;
+    onSaved?: (projectId: string, path: string) => void;
     onStatus?: (message: string) => void;
     onFileRenamed?: (oldPath: string, newPath: string) => void;
   } = {},
@@ -116,8 +117,12 @@ export function mountProjectFiles(
         <header class="file-tree-head">
           <span class="file-tree-title">文件树</span>
           <div class="file-tree-actions">
-            <button type="button" class="file-tree-tool" data-tree-new-file aria-label="新建文件" title="新建文件">+文</button>
-            <button type="button" class="file-tree-tool" data-tree-new-dir aria-label="新建文件夹" title="新建文件夹">+夹</button>
+            <button type="button" class="file-tree-tool" data-tree-new-file aria-label="新建文件" title="新建文件">
+              <svg class="icon" aria-hidden="true"><use href="#icon-file"/></svg>新建文件
+            </button>
+            <button type="button" class="file-tree-tool" data-tree-new-dir aria-label="新建文件夹" title="新建文件夹">
+              <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>新建文件夹
+            </button>
             <button type="button" class="file-tree-tool" data-tree-filter-toggle aria-label="筛选文件" title="筛选文件" aria-expanded="false">
               <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
             </button>
@@ -187,7 +192,8 @@ export function mountProjectFiles(
   let filterText = '';
   let loadGeneration = 0;
   let previewGeneration = 0;
-  const expanded = new Set<string>();
+  const switchFolders = createProjectHistory<string>(32);
+  let expanded = new Set<string>();
   const dirCache = new Map<string, FileEntry[]>();
   let lastSearchResults: SearchFileResult[] = [];
   let lastSearchParams: { query: string; isRegex: boolean; caseSensitive: boolean; wholeWord: boolean } | null = null;
@@ -207,9 +213,10 @@ export function mountProjectFiles(
       options.onDirtyChange?.(path, dirty);
       renderTree();
     },
-    onSaved: () => {
+    onSaved: (path, _version, id) => {
+      if (id !== projectId) return;
       refresh();
-      options.onSaved?.();
+      options.onSaved?.(id, path);
     },
     onInsertDraft: (snippet, label) => {
       options.onInsertDraft?.(snippet, label);
@@ -697,6 +704,7 @@ export function mountProjectFiles(
       if (nextProjectId === projectId) return true;
       if (!discard && editor.hasDirty()) return false;
       if (projectId) editor.clearProject(projectId);
+      expanded = new Set(switchFolders(projectId, [...expanded], nextProjectId));
       projectId = nextProjectId;
       previewGeneration++;
       loadGeneration++;
@@ -709,7 +717,6 @@ export function mountProjectFiles(
       psStatus.textContent = '';
       lastSearchResults = [];
       lastSearchParams = null;
-      expanded.clear();
       dirCache.clear();
       selectedPath = '';
       renderTree();

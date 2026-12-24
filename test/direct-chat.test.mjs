@@ -70,6 +70,9 @@ test('OMP 直聊走 ACP，流式正文、逐次审批、原生续接、拒绝与
   assert.equal(first.status, 'awaiting_approval');
   await request(endpoint(first) + '/approval', {approved: true});
   const live = await pending(first);
+  const summary = async () => (await request(`/api/projects/${projectId}/direct-chat/threads`)).threads.find(t => t.id === first.threadId);
+  assert.equal((await summary()).waitingForPermission, true);
+  assert.doesNotMatch(JSON.stringify(await summary()), /run_command|math\.test|隐藏参数/);
   assert.equal(live.messages.at(-1).content, '你好，开始执行');
   const tool = live.messages.at(-1).tools[0];
   assert.deepEqual([tool.name, tool.path, tool.output], ['run_command', 'math.test.mjs', 'node math.test.mjs']);
@@ -77,6 +80,7 @@ test('OMP 直聊走 ACP，流式正文、逐次审批、原生续接、拒绝与
   const answer = {id: live.turns[0].permission.id, approved: true};
   await request(endpoint(first).replace(projectId, 'other') + '/permission', answer, 404);
   await request(endpoint(first) + '/permission', answer);
+  assert.equal((await summary()).waitingForPermission, false);
   const done = await waitTurn(projectId, first.threadId, first.turnId, 'completed');
   assert.equal(done.messages.at(-1).content, '你好，开始执行 通过');
   await request(endpoint(first) + '/permission', answer, 409);
@@ -86,6 +90,7 @@ test('OMP 直聊走 ACP，流式正文、逐次审批、原生续接、拒绝与
   await request(endpoint(next) + '/permission', {id: resumed.turns.at(-1).permission.id, approved: false});
   const denied = await waitTurn(projectId, first.threadId, next.turnId, 'completed');
   assert.equal(denied.messages.at(-1).content, '延续自 sess-fixture。 被拒绝');
+  assert.equal(denied.messages.at(-1).tools[0].status, 'error');
   const last = await start('停止');
   await request(endpoint(last) + '/approval', {approved: true});
   assert.equal((await pending(last)).messages.at(-1).content, '你好，开始执行');
@@ -310,10 +315,28 @@ test('审批不被绕过、审批前不 spawn、只读拒绝与运行中权限�
   await waitTurn(fixture.projectId, pending.threadId, pending.turnId, 'completed');
   assert.equal(spawnsForThread(pending.threadId), 1);
 
-  const rejected = await send(fixture.projectId, { threadId: pending.threadId, agentId: 'runtime:pi', content: '这条将被拒绝' });
+  const rejected = await send(fixture.projectId, { threadId: pending.threadId, agentId: 'runtime:pi', content: 'chat-fail-once:retryB 这条将被拒绝' });
   await fixture.request(`/api/projects/${fixture.projectId}/direct-chat/turns/${rejected.turnId}/approval`, { approved: false });
   await waitTurn(fixture.projectId, pending.threadId, rejected.turnId, 'cancelled');
   assert.equal(spawnsForThread(pending.threadId), 1, '拒绝的轮次没有启动进程');
+
+  const path = turn => `/api/projects/${fixture.projectId}/direct-chat/turns/${turn.turnId}`;
+  const attempts = await Promise.allSettled([1, 2].map(() => fixture.request(path(rejected) + '/retry', {})));
+  const accepted = attempts.filter(a => a.status === 'fulfilled');
+  assert.equal(accepted.length, 1);
+  const second = accepted[0].value;
+  assert.equal(second.status, 'awaiting_approval');
+  assert.equal(spawnsForThread(pending.threadId), 1);
+  await fixture.request(path(second) + '/approval', {approved: true});
+  await waitTurn(fixture.projectId, pending.threadId, second.turnId, 'failed');
+  await fixture.request(path(rejected) + '/retry', {}, 409);
+  const third = await fixture.request(path(second) + '/retry', {});
+  assert.equal(third.status, 'awaiting_approval');
+  assert.equal(spawnsForThread(pending.threadId), 2);
+  await fixture.request(path(third) + '/approval', {approved: true});
+  await waitTurn(fixture.projectId, pending.threadId, third.turnId, 'completed');
+  await fixture.request(path(second) + '/retry', {}, 409);
+  assert.equal(spawnsForThread(pending.threadId), 3);
 
   // 恢复 allow 后启动 hold，再把 Agent 权限收紧为只读，看门狗应终止运行。
   await setPolicy('apix', 'full_access');

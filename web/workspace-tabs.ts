@@ -1,5 +1,6 @@
 import {mountTerminals} from './workspace-terminal.js';
 import {html} from './html.js';
+import {createProjectHistory} from './workspace-continuity.js';
 
 type Tab = {kind:'chat'|'file'|'terminal'|'diff'; id:string; title:string};
 const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
@@ -13,6 +14,7 @@ export function mountWorkspaceTabs(
   const back = root.querySelector<HTMLButtonElement>('#workspace-back')!;
   const tabs = new Map<string,Tab>();
   const dirtyTabs = new Set<string>();
+  const switchDocuments = createProjectHistory<Tab>();
   let recent:string[] = [];
   let project = '';
   let active = '';
@@ -44,10 +46,15 @@ export function mountWorkspaceTabs(
   function render() {
     back.disabled = recent.length < 2;
     const focused = list.contains(document.activeElement);
-    list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
-      <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>` + (dirtyTabs.has(id)?'<span class="workspace-tab-dirty" title="未保存">●</span>':'') +
-      '</button>' + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
+    list.innerHTML = [...tabs].map(([id,tab]) => {
+      const prefix = tab.kind==='file' ? '编辑 ' : tab.kind==='diff' ? (tab.id.startsWith('staged:') ? '已暂存差异 ' : '差异 ') : '';
+      const label = prefix + tab.title;
+      const dirty = dirtyTabs.has(id);
+      return html`<div class="workspace-tab">
+        <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${label}" aria-label="${label}${dirty?' 未保存':''}">
+          <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${prefix}${prefix?tab.title.split('/').pop():tab.title}</span>` + (dirty?'<span class="workspace-tab-dirty" title="未保存">●</span>':'') +
+        '</button>' + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${label}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>';
+    }).join('');
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     if(focused) current?.focus({preventScroll:true});
     revealActive();
@@ -110,12 +117,20 @@ export function mountWorkspaceTabs(
       else syncPanes();
     },
     chat(projectId:string,id:string,title?:string) {
-      if(project!==projectId) {
+      const changed = project!==projectId;
+      const chat:Tab = {kind:'chat',id,title:title||(!changed && tabs.get('chat:'+id)?.title)||'主对话'};
+      if(changed) {
+        const documents = [...tabs.values()].filter(tab=>tab.kind==='file'||tab.kind==='diff');
         terminals.clear();
-        tabs.clear(); recent=[]; project=projectId;
+        dirtyTabs.clear();
+        tabs.clear(); recent=[];
+        tabs.set(key(chat),chat);
+        // recent 决定 IDE 展示的文档，后台标签在点击加载前不能进入它。
+        for(const tab of switchDocuments(project,documents,projectId)) tabs.set(key(tab),tab);
+        project=projectId;
       }
       if(id) remove('chat:');
-      open({kind:'chat',id,title:title||tabs.get('chat:'+id)?.title||'主对话'});
+      open(chat);
     },
     update(id:string,title:string) {
       const tab = tabs.get('chat:'+id);
@@ -142,7 +157,7 @@ export function mountWorkspaceTabs(
     },
     closeFile() { const tab = ide ? latest('file') : tabs.get(active); if(tab?.kind==='file') close(key(tab)); },
     diff(id:string,title:string) { open({kind:'diff',id,title}); },
-    closeDiff() { const tab = ide ? latest('diff') : tabs.get(active); if(tab?.kind==='diff') close(key(tab)); },
+    closeDiff(id?:string) { const tab = id ? tabs.get('diff:' + id) : (ide ? latest('diff') : tabs.get(active)); if(tab?.kind==='diff') close(key(tab)); },
     forget(id:string) { remove('chat:'+id); render(); },
     returnToChat() {
       const id = recent.filter(item=>item.startsWith('chat:')).at(-1);

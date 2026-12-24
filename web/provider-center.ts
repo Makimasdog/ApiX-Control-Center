@@ -7,7 +7,7 @@ type Agent={id:string;name:string;runtime:string;providerId:string|null;version:
 type Catalog={providers:Provider[];agents:Agent[];protocols:Record<string,string[]>};
 type Preset={id:string;name:string;baseUrl:string;apiType:string;requiresApiKey:boolean;models:{id:string;name:string}[]};
 type ManagerSettings={provider:string;model:string;baseUrl:string;apiType:string;apiKeyEnv:string};
-type Options={project?:()=>string;routes:HTMLElement;showProviders:()=>void};
+type Options={project?:()=>string;routes:HTMLElement;showProviders:()=>void;showRouting:()=>void};
 const protocolNames:Record<string,string>={'openai-completions':'OpenAI Chat Completions','openai-responses':'OpenAI Responses（Codex API）','anthropic-messages':'Anthropic Messages（Claude）','google-generative-ai':'Google Gemini','codex-login':'Codex 官方 ChatGPT 登录（本机已有登录）'};
 const protocolTags:Record<string,string>={'openai-completions':'Chat Completions','openai-responses':'Responses','anthropic-messages':'Anthropic','google-generative-ai':'Gemini','codex-login':'Codex 登录'};
 const runtimeNames:Record<string,string>={apix:'ApiX',codex:'Codex CLI',claude:'Claude Code',pi:'Pi',gemini:'Gemini CLI',opencode:'OpenCode',kimi:'Kimi CLI',omp:'Oh My Pi',amp:'Amp',antigravity:'Antigravity'};
@@ -17,8 +17,10 @@ function drawerFormValues(form:HTMLFormElement){return [...form.elements].filter
 function restoreDrawerValues(form:HTMLFormElement,values:{t:string;v:string;c:boolean}[]){const fields=[...form.elements].filter((el): el is HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement=>el instanceof HTMLInputElement||el instanceof HTMLSelectElement||el instanceof HTMLTextAreaElement);values.forEach((value,index)=>{const el=fields[index];if(!el||el.tagName!==value.t)return;if(el instanceof HTMLInputElement&&(el.type==='checkbox'||el.type==='radio'))el.checked=value.c;else el.value=value.v;});}
 export function providerCenter(container:HTMLElement,options:Options){
   const root=document.createElement('section');root.className='provider-center surface-card';
-  root.innerHTML=html`<div class="provider-heading"><h2>供应商中心</h2><button type="button" class="text-action" data-provider-refresh>刷新</button></div><p role="status" aria-live="polite" data-provider-status>正在读取供应商…</p><div data-provider-content></div><dialog class="provider-drawer" data-provider-drawer aria-labelledby="provider-editor-title"></dialog>`;
+  root.innerHTML=html`<div class="provider-heading"><h2>供应商中心</h2><button type="button" class="text-action" data-provider-refresh>刷新</button></div><p role="status" aria-live="polite" data-provider-status>正在读取供应商…</p><button type="button" class="text-action" data-back-chat>返回主对话</button><div data-provider-content></div><dialog class="provider-drawer" data-provider-drawer aria-labelledby="provider-editor-title"></dialog>`;
   container.prepend(root);const status=root.querySelector<HTMLElement>('[data-provider-status]')!,content=root.querySelector<HTMLElement>('[data-provider-content]')!,drawer=root.querySelector<HTMLDialogElement>('[data-provider-drawer]')!;
+  const backToChat=()=>document.querySelector<HTMLButtonElement>('[data-page-target="assistant"]')?.click();
+  root.querySelector('[data-back-chat]')!.addEventListener('click',backToChat);
   let data:Catalog|null=null;let manager:ManagerSettings|null=null;let presets:Preset[]=[];let editingId='';let applyTarget='';let busy=false;let testPending=false;let restoreControls=()=>{};
   let showEditor=false,showCatalog=false,filter='',editorTrigger='';
   const routeStatus=document.createElement('p');routeStatus.setAttribute('role','status');options.routes.append(routeStatus);
@@ -27,7 +29,7 @@ export function providerCenter(container:HTMLElement,options:Options){
   const announce=(message:string)=>{status.textContent=routeStatus.textContent=message;const local=drawer.querySelector('[data-drawer-status]');if(local)local.textContent=message;};
   const drawerDrafts=new Map<string,{t:string;v:string;c:boolean}[]>();
   async function request(path='/api/agent-providers',body?:unknown){const response=await fetch(path,body===undefined?{}:{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw Error(result.error??'供应商请求失败');return result;}
-  async function load(){const [catalog,settings]=await Promise.all([request('/api/agent-providers'),request('/api/manager/settings')]);const changed=JSON.stringify(manager)!==JSON.stringify(settings);data=catalog as Catalog;manager=settings as ManagerSettings;if(changed)document.dispatchEvent(new Event('apix:model-default-changed'));}
+  async function load(){const [catalog,settings]=await Promise.all([request('/api/agent-providers'),request('/api/manager/settings')]);const changed=JSON.stringify(manager)!==JSON.stringify(settings);data=catalog as Catalog;manager=settings as ManagerSettings;root.toggleAttribute('data-needs-model',!manager.model||!manager.baseUrl);if(changed)document.dispatchEvent(new Event('apix:model-default-changed'));}
   async function action(work:()=>Promise<void>,success='角色供应商已应用。'){
     if(busy)return false;
     busy=true;const enabled=[root,options.routes].flatMap(el=>[...el.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button')]).filter(el=>!el.disabled);
@@ -89,15 +91,17 @@ export function providerCenter(container:HTMLElement,options:Options){
       <p class="coord-muted" data-provider-empty hidden></p>
       <section class="provider-catalog" ${showCatalog?'':'hidden'} aria-label="添加供应商">
         <div class="provider-heading"><h3>添加供应商</h3><button type="button" class="text-action" data-provider-template="custom">＋ 自定义供应商</button></div>
+        ` + (!apix.configured?'<p>首次配置请在“模型 API”选择供应商，或自定义本地服务。核对地址和模型 ID，远程服务需填写 API Key。应用目标选 ApiX，再点“保存并应用”。应用后返回主对话，按需重试本轮。自动验证和提问都可能收费。</p>':'') + html`
         <h4>订阅登录</h4><div class="provider-templates"><button type="button" class="outline-button" data-provider-template="codex-login">Codex · 本机登录</button></div>
         <h4>模型 API</h4><div class="provider-templates">` + presets.map(p=>html`<button type="button" class="outline-button" data-provider-template="${p.id}">${p.name}</button>`).join('') + html`</div>
       </section>
       <section class="surface-card provider-bindings"><h2>模型与角色路由</h2><section class="provider-apix">
-        <h3>ApiX 模型通道</h3>
+        <h3>ApiX 模型通道</h3><button type="button" class="text-action" data-back-chat>返回主对话</button>
         <p class="provider-current">当前：<strong>${current}</strong></p>
         <p class="coord-muted">${bound?`绑定供应商：${bound.name}`:'当前配置尚未绑定到供应商。'}</p>
         ` + (apix.adoptable?html`<div class="provider-adopt" role="note"><p>检测到现有 ApiX 模型配置尚未纳入供应商中心。导入后可在这里统一编辑、切换和测试。</p><button type="button" class="outline-button" data-provider-adopt>导入为供应商</button></div>`:'') + html`
-        <form data-agent="apix" data-settings-managed class="provider-agent provider-apix-form"><label>使用供应商<select name="providerId" data-saved-value="${apix.providerId??''}" required ${apixOptions?'':'disabled'}><option value="">选择兼容供应商</option>` + (apixOptions) + html`</select></label><button class="outline-button">应用到 ApiX</button></form>` + (!apixOptions?'<p>暂无兼容供应商。<button type="button" class="text-action" data-show-providers>去供应商管理</button></p>':'') + html`
+        <p class="coord-muted">应用后可能自动验证连接，产生模型费用。返回主对话后可重试本轮。</p>
+        <form data-agent="apix" data-settings-managed class="provider-agent provider-apix-form"><label>使用供应商<select name="providerId" data-saved-value="${apix.providerId??''}" required ${apixOptions?'':'disabled'}><option value="">选择兼容供应商</option>` + (apixOptions) + html`</select></label><button class="outline-button" ${apixOptions?'':'disabled'}>应用到 ApiX</button></form>` + (!apixOptions?'<p>暂无兼容供应商。<button type="button" class="text-action" data-show-providers>选择并添加供应商</button></p>':'') + html`
         ` + (manager.model&&manager.baseUrl?html`<details class="provider-test" open><summary>测试已保存的 ApiX 连接</summary><p class="coord-muted">使用当前项目预算调用一次模型；无项目工具、不启动角色。90 秒后请求终止；结果不证明工具或角色可用。</p><label class="settings-toggle"><input type="checkbox" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection ${testPending?'disabled':''}>${testPending?'正在测试…':'测试连接'}</button><p data-test-status role="status"></p></details>`:'<p class="coord-muted" data-test-unavailable>保存并应用供应商后，可在这里测试已保存的 ApiX 连接。</p>') + html`
       </section>
       <h3>执行角色绑定</h3>
@@ -139,15 +143,20 @@ export function providerCenter(container:HTMLElement,options:Options){
             </section>
             <section class="provider-advanced">
               <h4>高级参数</h4>
+              <p>应用到 ApiX 后可能自动验证连接，调用模型可能收费。</p>
+              <p>${editing?'保存会更新已绑定此供应商的配置。':'“保存供应商”只保存资料，不会切换 ApiX 模型。要用于主对话，请在下方确认应用目标后点击“保存并应用”。'}</p>
               <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
-              <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label><p data-provider-target-hint class="coord-muted" role="status"></p>
             </section>
             ` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p><label class="settings-toggle"><input type="checkbox" form="" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'') + html`
             <button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button>
           </div>
+          <div class="provider-apply-bar">
+            <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label>
+            <p data-provider-target-hint class="coord-muted" role="status"></p>
+          </div>
           <footer class="provider-actions">
             <p role="status" data-drawer-status></p>
-            <button class="primary-button">保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
+            <button class="primary-button" data-provider-save-only>保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
           </footer>
         </form>`;
       if(!drawer.open)drawer.showModal();
@@ -183,7 +192,9 @@ export function providerCenter(container:HTMLElement,options:Options){
       finally{envButton.disabled=false;}
     });
     for(const button of content.querySelectorAll<HTMLButtonElement>('[data-provider-template]'))button.addEventListener('click',()=>{
-      editorTrigger='';editingId='';applyTarget='';showCatalog=false;showEditor=true;
+      editorTrigger='';editingId='';
+      applyTarget=!apix.configured&&button.dataset.providerTemplate!=='codex-login'?'apix':'';
+      showCatalog=false;showEditor=true;
       // 选择具体模板视为重新开始；仅“自定义供应商”沿用上次未保存的新建草稿。
       if(button.dataset.providerTemplate!=='custom')drawerDrafts.delete('');
       render();
@@ -324,7 +335,7 @@ export function providerCenter(container:HTMLElement,options:Options){
     const restoreBase=restoreControls;
     restoreControls=()=>{restoreBase();auth();};
     editor.addEventListener('change',()=>{drawerDrafts.set(editingId,drawerFormValues(form));editingId=editor.value;render();drawer.querySelector<HTMLSelectElement>('[data-provider-editor]')?.focus();});
-    const syncTarget=()=>{applyTarget=field('applyTarget').value;const agent=data!.agents.find(a=>a.id===applyTarget),compatible=!!agent&&!!data!.protocols[agent.runtime]?.includes(field('apiType').value)&&(field('authHeader').value!=='bearer'||field('apiType').value!=='anthropic-messages'||agent.runtime==='claude');drawer.querySelector<HTMLButtonElement>('[data-provider-save-apply]')!.disabled=busy||!compatible;drawer.querySelector<HTMLElement>('[data-provider-target-hint]')!.textContent=agent?(compatible?'保存后应用到 '+agent.name+'，后续新执行生效。':'当前接口或认证与 '+agent.name+' 不兼容；请使用该 CLI 支持的接口。'):'仅保存不会改变任何角色的通道。';};
+    const syncTarget=()=>{applyTarget=field('applyTarget').value;const agent=data!.agents.find(a=>a.id===applyTarget),compatible=!!agent&&!!data!.protocols[agent.runtime]?.includes(field('apiType').value)&&(field('authHeader').value!=='bearer'||field('apiType').value!=='anthropic-messages'||agent.runtime==='claude');const saveApply=drawer.querySelector<HTMLButtonElement>('[data-provider-save-apply]')!,saveOnly=drawer.querySelector<HTMLButtonElement>('[data-provider-save-only]')!;saveApply.disabled=busy||!compatible;saveApply.classList.toggle('primary-button',compatible);saveApply.classList.toggle('outline-button',!compatible);saveOnly.classList.toggle('primary-button',!compatible);saveOnly.classList.toggle('outline-button',compatible);drawer.querySelector<HTMLElement>('[data-provider-target-hint]')!.textContent=agent?(compatible?'点击“保存并应用”才会绑定到 '+agent.name+'。':'当前接口或认证与 '+agent.name+' 不兼容；请使用该 CLI 支持的接口。'):'仅保存不会新增绑定。';};
     field('applyTarget').addEventListener('change',syncTarget);field('apiType').addEventListener('change',syncTarget);field('authHeader').addEventListener('change',syncTarget);syncTarget();const restoreAuth=restoreControls;restoreControls=()=>{restoreAuth();syncTarget();};
     field('apiType').addEventListener('change',auth);field('baseUrl').addEventListener('input',()=>{key.value='';syncDiscovery();});auth();
     drawer.querySelector<HTMLSelectElement>('[data-provider-preset]')!.addEventListener('change',event=>{
@@ -334,11 +345,12 @@ export function providerCenter(container:HTMLElement,options:Options){
       if([...(field('apiType') as HTMLSelectElement).options].some(option=>option.value===preset.apiType))field('apiType').value=preset.apiType;
       field('apiKey').value='';auth();syncTarget();
     });
-    form.addEventListener('submit',event=>{event.preventDefault();const values=Object.fromEntries(new FormData(form)),target=(event.submitter as HTMLElement|null)?.hasAttribute('data-provider-save-apply')?data!.agents.find(a=>a.id===values.applyTarget):null;const current=data!.providers.find(p=>p.id===editingId);void action(async()=>{const saved=await request('/api/agent-providers',{...values,previewId,id:editing?.id,version:editing?.version??0});drawerDrafts.delete(current?.id??'');editingId=saved.id;if(target&&target.providerId!==saved.id){try{await request('/api/agent-providers/bind',{agentId:target.id,version:target.version,providerId:saved.id,providerVersion:saved.version});}catch(e){await load();render();throw Error('供应商已保存，但应用失败：'+(e instanceof Error?e.message:String(e))+'。请处理后在角色卡片重新应用。');}}},target?'供应商已保存并应用到 '+target.name+'；后续新执行生效。':'供应商已保存；未绑定的角色仍沿用本机 CLI。请选择角色并应用，或使用“保存并应用”。');});
+    form.addEventListener('submit',event=>{event.preventDefault();const values=Object.fromEntries(new FormData(form)),target=(event.submitter as HTMLElement|null)?.hasAttribute('data-provider-save-apply')?data!.agents.find(a=>a.id===values.applyTarget):null;const current=data!.providers.find(p=>p.id===editingId);void action(async()=>{const saved=await request('/api/agent-providers',{...values,previewId,id:editing?.id,version:editing?.version??0});drawerDrafts.delete(current?.id??'');editingId=saved.id;if(target&&target.providerId!==saved.id){try{await request('/api/agent-providers/bind',{agentId:target.id,version:target.version,providerId:saved.id,providerVersion:saved.version});}catch(e){await load();render();throw Error('供应商已保存，但应用失败：'+(e instanceof Error?e.message:String(e))+'。请处理后在角色卡片重新应用。');}}},target?.id==='apix'?'供应商已保存并应用到 ApiX。关闭编辑抽屉，返回主对话后可重试本轮。':target?'供应商已保存并应用到 '+target.name+'；后续新执行生效。':current?'供应商已保存，已有绑定沿用更新后的配置。':'供应商已保存；未绑定新目标。要用于主对话，请选 ApiX 并点击“保存并应用”。');});
     drawer.querySelector<HTMLButtonElement>('[data-provider-delete]')?.addEventListener('click',()=>{const current=data!.providers.find(p=>p.id===editingId);if(current&&confirm(`删除未使用的供应商“${current.name}”？`))void action(async()=>{await request('/api/agent-providers/remove',{id:current.id,version:current.version});drawerDrafts.delete(current.id);editingId='';},'供应商已删除。');});
   }
   function wireRouting(bindings:HTMLElement,apix:Agent){
-    bindings.querySelector('[data-show-providers]')?.addEventListener('click',options.showProviders);
+    bindings.querySelector('[data-back-chat]')!.addEventListener('click',backToChat);
+    bindings.querySelector('[data-show-providers]')?.addEventListener('click',openCatalog);
     bindings.querySelector<HTMLButtonElement>('[data-provider-adopt]')?.addEventListener('click',()=>{void action(async()=>{await request('/api/agent-providers/adopt',{});},'已导入为供应商，ApiX 继续使用当前配置；可在这里编辑、切换或测试。');});
     for(const row of bindings.querySelectorAll<HTMLFormElement>('[data-agent]')){
       const agent=data!.agents.find(item=>item.id===row.dataset.agent)!;
@@ -362,5 +374,15 @@ export function providerCenter(container:HTMLElement,options:Options){
   }
   root.querySelector('[data-provider-refresh]')!.addEventListener('click',()=>{void action(async()=>{},'已刷新供应商与角色。供应商真实余额由各平台提供；ApiX 的预算记录不等同于平台余额。');});
 
-  void Promise.all([load(),request('/api/manager/providers')]).then(([,catalog])=>{presets=(catalog as {providers:Preset[]}).providers;render();status.textContent='';}).catch(error=>{status.textContent='供应商加载失败：'+(error instanceof Error?error.message:String(error));});
+  function openCatalog(){
+    options.showProviders();
+    if(!showCatalog)content.querySelector<HTMLButtonElement>('[data-provider-add]')?.click();
+  }
+  const ready=Promise.all([load(),request('/api/manager/providers')]).then(([,catalog])=>{presets=(catalog as {providers:Preset[]}).providers;render();status.textContent='';}).catch(error=>{status.textContent='供应商加载失败：'+(error instanceof Error?error.message:String(error));});
+  return async()=>{
+    await ready;
+    if(!data)options.showProviders();
+    else if(!data.providers.length&&!data.agents.find(a=>a.id==='apix')?.configured)openCatalog();
+    else options.showRouting();
+  };
 }

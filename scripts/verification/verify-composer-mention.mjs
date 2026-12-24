@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -29,6 +29,15 @@ const fixture = await startDeliveryFixture({
 let browser;
 try {
   const projectDir = fixture.project;
+  const otherDir = join(fixture.dir, 'project-b');
+  await mkdir(otherDir);
+  await writeFile(join(otherDir, 'other-b.md'), 'B');
+  const other = await fixture.request('/api/projects', { name: '引用隔离项目', path: otherDir });
+  const plan = '文档/试用 计划.md';
+  await mkdir(join(projectDir, '文档'));
+  await writeFile(join(projectDir, plan), 'PLAN_DISK');
+  const readme = join(projectDir, 'README.md');
+  await writeFile(readme, 'DISK_ORIGINAL');
   const documentName = '项目 实施计划.docx';
   await writeFile(join(projectDir, documentName), Buffer.from([80, 75, 3, 4, 0, 255]));
   await writeFile(join(projectDir, 'ctx-demo.md'), '# CTX_UNIFIED_MENTION_MARKER\n统一选择器固定引用验证', 'utf8');
@@ -45,13 +54,18 @@ try {
 
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  page.setDefaultTimeout(10000);
   const errors = [];
   const postedMessages = [];
+  const pins = [];
+  const created = [];
   const invalidSessionRequests = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('request', req => {
     const pathname = new URL(req.url()).pathname;
-    if (req.method() === 'POST' && /\/api\/assistant\/sessions\/[^/]+\/messages$/.test(pathname)) {
+    if (req.method() === 'POST' && pathname.endsWith('/context/pins')) pins.push(pathname);
+    if (req.method() === 'POST' && pathname === '/api/assistant/sessions') created.push(req.postDataJSON());
+    if (req.method() === 'POST' && /\/api\/assistant\/sessions\/[^/]+\/(?:channel-)?messages$/.test(pathname)) {
       postedMessages.push(req.url());
     }
     if (/\/api\/assistant\/sessions\/(?:null|undefined)?\/context\/candidates/.test(pathname)) {
@@ -73,14 +87,154 @@ try {
 
   const picker = page.locator('.composer-mention-picker');
 
-  // 0. 无会话态：切换文件标签应提示先选择或创建对话，不发非法请求
-  await input.fill('@');
-  await picker.waitFor({ state: 'visible' });
-  await picker.locator('[data-mention-tab="file"]').click();
-  await picker.locator('.ctx-mention-empty', { hasText: '请先选择或创建对话' }).waitFor({ state: 'visible' });
-  assert.equal(invalidSessionRequests.length, 0, '无会话时不得请求非法 session candidates 接口');
+  const toast = page.locator('#toast.show');
+  const switchTo = id => page.evaluate(id => document.dispatchEvent(new CustomEvent('apix:open-assistant', { detail: { id } })), id);
+  const tab = kind => picker.locator('[data-mention-tab="' + kind + '"]');
+  const option = target => picker.locator('[data-mention-target="' + target + '"]');
+  const agent = page.locator('#assistant-agent-select');
+  const expectToast = async text => {
+    await toast.filter({ hasText: text }).waitFor({ timeout: 5000 });
+    await toast.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    const box = await toast.boundingBox();
+    assert(box && box.x >= -1 && box.x + box.width <= page.viewportSize().width + 1, JSON.stringify(box));
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await input.fill('找资料 @计划');
+  await picker.getByText(/没有匹配的 Agent.*文件.*目录.*搜索词会保留/).waitFor();
+  await tab('file').click();
+  await option(plan).waitFor();
+  assert.equal(await option('README.md').count(), 0, '切换文件后沿用搜索词过滤');
+  assert.equal(await input.inputValue(), '找资料 @计划');
   await input.press('Escape');
-  await picker.waitFor({ state: 'hidden' });
+  assert.equal(created.length, 0);
+  assert.equal(pins.length, 0);
+  await input.fill('目录 @');
+  await tab('file').click();
+  await option('README.md').waitFor();
+  await tab('directory').click();
+  await option('src').waitFor();
+  assert.equal(created.length, 0, '浏览候选不创建会话');
+  const directoryY = (await tab('file').boundingBox()).y;
+  await tab('file').click();
+  await option(plan).waitFor();
+  assert(Math.abs((await tab('file').boundingBox()).y - directoryY) < 2, '窄屏切换标签时保持标签栏位置');
+  await option(plan).click();
+  await expectToast('已固定到当前对话：' + plan);
+  const planDraft = '目录 @file:' + plan + ' ';
+  assert.equal(await input.inputValue(), planDraft);
+  const addFromTree = async path => {
+    if (!await page.locator('#assistant-files-pane').isVisible()) await page.locator('#assistant-files-toggle').click();
+    const dir = page.locator('[data-tree-dir="文档"]');
+    if (path.startsWith('文档/') && await dir.getAttribute('aria-expanded') === 'false') await dir.click();
+    await page.locator('[data-tree-file="' + path + '"]').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '添加到当前对话' }).click();
+  };
+  await addFromTree(plan);
+  assert.equal(await input.inputValue(), planDraft);
+  await expectToast('未重复插入。已固定到当前对话');
+  assert.equal(pins.length, 2, '重复选择仍复核固定状态');
+  await input.fill(planDraft + '保留正文 @');
+  await tab('file').click();
+  await option(plan).click();
+  await expectToast('未重复插入。已固定到当前对话');
+  assert.equal(await input.inputValue(), planDraft + '保留正文 ');
+  await input.fill('@file:README.md.bak @');
+  await tab('file').click();
+  await option('README.md').click();
+  await expectToast('已固定到当前对话：README.md');
+  assert.equal(await input.inputValue(), '@file:README.md.bak @file:README.md ');
+  assert.equal(pins.length, 4);
+  pins.length = 0;
+  await input.fill('目录 @');
+  await tab('directory').click();
+  await option('src').click();
+  await expectToast('已固定到当前对话：src');
+  assert.equal(await input.inputValue(), '目录 @dir:src ');
+  assert.equal(created.length, 1);
+  assert.equal(pins.length, 1);
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await agent.selectOption('runtime:codex');
+  await input.fill('外部 @other');
+  await tab('file').click();
+  await option('other-demo.md').click();
+  await expectToast('外部草稿仅添加路径，未固定');
+  assert.equal(await input.inputValue(), '外部 @file:other-demo.md ');
+  await agent.selectOption('builtin');
+  assert.equal(await input.inputValue(), '目录 @dir:src ');
+  await agent.selectOption('runtime:codex');
+  assert.equal(await input.inputValue(), '外部 @file:other-demo.md ');
+  assert.equal(pins.length, 1, '外部引用不得写入后台主对话');
+  await agent.selectOption('builtin');
+
+  // 创建响应晚于项目切换，不能固定到新项目或覆盖新输入。
+  const switchProject = id => page.evaluate(id => document.dispatchEvent(new CustomEvent('apix:select-project', { detail: id })), id);
+  await switchProject(other.id);
+  await page.locator('#assistant-compose-project-name').filter({ hasText: '引用隔离项目' }).waitFor();
+  assert.equal(await input.inputValue(), '');
+  const gate = Promise.withResolvers();
+  const started = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/assistant/sessions'));
+  await page.route('**/api/assistant/sessions', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await gate.promise;
+    await route.continue();
+  });
+  await input.fill('项目B @other');
+  await tab('file').click();
+  await option('other-b.md').click();
+  await started;
+  try {
+    await switchProject(fixture.projectId);
+    await page.locator('#assistant-compose-project-name').filter({ hasText: 'P11' }).waitFor();
+    assert.equal(await input.inputValue(), '目录 @dir:src ');
+    await input.fill('项目A草稿');
+  } finally {
+    gate.resolve();
+  }
+  await page.locator('#assistant-form[aria-busy=false]').waitFor();
+  assert.equal(await input.inputValue(), '项目A草稿');
+  assert.equal(pins.length, 1);
+  const storedDraft = (p, id) => page.evaluate(([p, id]) => localStorage.getItem('apix.continuity.draft.v1:assistant:' + p + ':' + id), [p, id]);
+  assert.equal(await storedDraft(other.id, '__blank__'), '项目B @file:other-b.md ');
+  assert.equal(await storedDraft(fixture.projectId, '__blank__'), null);
+  const readmeRow = page.locator('[data-tree-file="README.md"]');
+  if (!await page.locator('#assistant-files-pane').isVisible()) await page.locator('#assistant-files-toggle').click();
+  await input.fill('请核对');
+  await readmeRow.click();
+  await page.locator('.monaco-editor').first().click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('UNSAVED_CHANGE');
+  await page.locator('[data-editor-save]:enabled').waitFor();
+  await readmeRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '添加到当前对话' }).click();
+  const draft = '请核对 @file:README.md ';
+  assert.equal(await input.inputValue(), draft);
+  await expectToast('有未保存的编辑，引用使用磁盘版本。已固定到当前对话：README.md');
+  const send = page.locator('#assistant-form button[type=submit]');
+  const sent = page.waitForResponse(r => r.url().endsWith('/channel-messages') && r.request().method() === 'POST');
+  await send.click();
+  const response0 = await sent;
+  assert(response0.ok());
+  assert.equal(response0.request().postDataJSON().content, draft.trim());
+  assert.equal(postedMessages.length, 1);
+  postedMessages.length = 0;
+  await fixture.idle(new URL(response0.url()).pathname.split('/').at(-2));
+  assert.equal(await readFile(readme, 'utf8'), 'DISK_ORIGINAL');
+  const refs = JSON.stringify(capturedContexts.at(-1)?.contextReferences);
+  assert.doesNotMatch(refs, /UNSAVED_CHANGE/);
+  assert.match(refs, /DISK_ORIGINAL/);
+  assert.equal(invalidSessionRequests.length, 0);
+
+  await readmeRow.click();
+  await page.locator('[data-editor-save]:enabled').waitFor();
+  await page.locator('.monaco-editor .view-lines').filter({ hasText: 'UNSAVED_CHANGE' }).first().waitFor();
+  await readmeRow.click({ button: 'right' });
+  await page.route('**/context/pins', route => route.fulfill({ status: 400, json: { error: '测试拒绝' } }), { times: 1 });
+  await page.getByRole('menuitem', { name: '添加到当前对话' }).click();
+  await expectToast('仅添加路径，固定失败');
+  assert.equal(await input.inputValue(), '@file:README.md ');
+  await addFromTree('README.md');
+  await expectToast('未重复插入。已固定到当前对话：README.md');
+  assert.equal(await input.inputValue(), '@file:README.md ');
 
   // 建立两个隔离会话，用于延迟响应与跨会话切换回归
   let s1 = await fixture.request('/api/assistant/sessions', { projectId: fixture.projectId });
@@ -186,16 +340,18 @@ try {
   assert.match(draftValue, /@file:ctx-demo\.md\s*$/, '选中文件应插入 @file: 令牌');
 
   // 验证草稿事件已写入存储
-  const draftStored = await page.evaluate(({ p, sId }) => {
-    const raw = localStorage.getItem(`apix.draft.assistant.${p}.${sId}`) ?? '';
-    return raw || Object.entries(localStorage).filter(([k]) => k.includes('draft')).map(([, v]) => v).join('\n');
-  }, { p: fixture.projectId, sId: s2.id });
-  assert.match(draftStored, /@file:ctx-demo\.md/, '选择引用后应派发 input 事件更新草稿存储');
+  assert.equal(await storedDraft(fixture.projectId, s2.id), draftValue);
 
   // 等待固定引用写入后端完成并核对下一轮真实请求上下文
-  await page.waitForTimeout(300);
+  await expectToast('已固定到当前对话：ctx-demo.md');
   capturedContexts.length = 0;
-  await fixture.request(`/api/assistant/sessions/${s2.id}/messages`, { content: '核对统一选择器固定文件引用' });
+  const nextSend = page.waitForResponse(r => r.url().endsWith('/' + s2.id + '/channel-messages'));
+  await input.press('Enter');
+  const accepted = await nextSend;
+  assert(accepted.ok());
+  assert.equal(accepted.request().postDataJSON().content, draftValue.trim());
+  assert.equal(postedMessages.length, 1);
+  postedMessages.length = 0;
   s2 = await fixture.idle(s2.id);
   assert.equal(s2.status, 'completed');
   const nextCtx = capturedContexts.at(-1);
@@ -226,7 +382,6 @@ try {
   assert(await input.evaluate(el => el === document.activeElement));
   await doc.press('Shift+F10');
   await menu.waitFor();
-  const switchTo = id => page.evaluate(id => document.dispatchEvent(new CustomEvent('apix:open-assistant', { detail: { id } })), id);
   await switchTo(s1.id);
   await menu.waitFor({ state: 'hidden' });
   assert(!(await input.inputValue()).includes(documentName));
@@ -279,7 +434,11 @@ try {
       'stale-async-cancelled',
       'agent-keyboard-enter-opens-handoff-no-send',
       'file-keyboard-enter-updates-draft-pins-next-turn',
-      'no-session-empty-state',
+      'blank-file-directory-create-on-selection-390px',
+      'external-path-only-preserves-main-draft',
+      'late-session-creation-isolated-by-project',
+      'dirty-readme-disk-version-sent-editor-preserved',
+      'pin-failure-keeps-path',
       'narrow-390px-no-overlap-no-overflow',
       'no-browser-errors',
     ],

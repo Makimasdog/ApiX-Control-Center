@@ -113,13 +113,13 @@ export function mountTranscript(root: HTMLElement) {
     if (scrollBtn) scrollBtn.hidden = box.scrollHeight - box.scrollTop - box.clientHeight <= 120;
   }
 
-  function syncChrome(events: Events, box: HTMLElement) {
-    const msgCount = events.filter(event => event.kind === 'message' || event.role === 'user').length;
+  function syncChrome(_events: Events, box: HTMLElement) {
+    const jumps = [...box.querySelectorAll<HTMLElement>('.assistant-message.from-user, .assistant-turn')];
+    const msgCount = jumps.length;
     const msgBadge = $('#assistant-msg-count');
     msgBadge.hidden = msgCount === 0;
     msgBadge.textContent = msgCount ? msgCount + ' 条消息' : '';
     const minimap = $('#assistant-minimap');
-    const jumps = [...box.querySelectorAll<HTMLElement>('.assistant-message.from-user, .assistant-turn')];
     if (jumps.length >= 2) {
       minimap.hidden = false;
       minimap.innerHTML = jumps.map((node, idx) => html`<button type="button" class="minimap-tick ${node.classList.contains('from-user') ? 'is-user' : 'is-agent'}" data-minimap-jump="${idx}" aria-label="跳到第 ${idx + 1} 条消息" title="第 ${idx + 1} 条"></button>`).join('');

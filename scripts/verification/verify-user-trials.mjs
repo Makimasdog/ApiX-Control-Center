@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {isAbsolute, join, resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+
+// 重演体验测试中实际走过的路径。直接读取草稿值，避免把只读快照的缺项当成草稿丢失。
+const moduleName=process.env.APIX_PLAYWRIGHT_MODULE ?? 'playwright';
+const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
+const fixture=await startDeliveryFixture({name:'晴天笔记', startupMs:45000, requestMs:30000,
+  runtimeEntries:{APIX_PI_ENTRY:resolve('test/fake-direct-pi.mjs'),APIX_OMP_ENTRY:resolve('test/fake-acp-agent.mjs')}});
+let browser;
+try {
+  const {request, projectId}=fixture;
+  for (const subject of ['runtime:pi','runtime:omp']) await request('/api/permissions',{projectId,subject,mode:'ask_approval',version:0});
+  const other=join(fixture.dir,'other');
+  await mkdir(other);
+  await writeFile(join(other,'README.md'),'采购清单');
+  const second=await request('/api/projects',{name:'星光清单',path:other});
+  browser=await chromium.launch({headless:true,channel:process.env.APIX_BROWSER_CHANNEL}).catch(()=>chromium.launch({headless:true,channel:'msedge'}));
+  const page=await browser.newPage({viewport:{width:1366,height:860},reducedMotion:'reduce'});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await fixture.authorize(page);
+  await page.addInitScript(id=>{if(!localStorage.getItem('apix.selectedProject'))localStorage.setItem('apix.selectedProject',id);},projectId);
+  await page.goto(fixture.origin);
+  const loc=s=>page.locator(s);
+  const selectProject=async id=>{
+    await loc(`#sidebar-projects [data-select-project="${id}"]`).click();
+    await page.waitForFunction(key=>localStorage.getItem('apix.selectedProject')===key,id);
+  };
+  const gap=async()=>loc('#sidebar-projects [data-select-project]').evaluateAll(rows=>Math.abs(rows[1].getBoundingClientRect().top-rows[0].getBoundingClientRect().top));
+  await loc(`#sidebar-projects [data-select-project="${projectId}"][aria-pressed="true"]`).waitFor();
+  const before=await gap();
+  await selectProject(second.id);
+  const after=await gap();
+  await selectProject(projectId);
+  const select=loc('#assistant-agent-select');
+  const input=loc('#assistant-input');
+  await select.selectOption('runtime:pi');
+  await input.fill('仅发给 Pi 的草稿');
+  await select.selectOption('runtime:omp');
+  const ompBefore=await input.inputValue();
+  await input.fill('仅发给 OMP 的草稿');
+  await select.selectOption('runtime:pi');
+  const piBack=await input.inputValue();
+  await input.fill('第一轮 Pi 问候');
+  await loc('#assistant-form button[type=submit]').click();
+  const chat=loc('#page-workspace.active-page');
+  await chat.locator('[data-dc-reject]').click();
+  await chat.locator('[data-dc-retry]').click();
+  await chat.locator('[data-dc-approve]').click();
+  await chat.locator('.dc-assistant-text').filter({hasText:'第一轮 Pi 问候'}).waitFor();
+  await chat.locator('.dc-turn-status').filter({hasText:'已完成'}).waitFor();
+  const oldRetry=await chat.locator('[data-dc-retry]:enabled').count();
+  const chatInput=loc('#chat-input');
+  await chatInput.fill('原 Pi 线程草稿');
+  await loc('#new-conversation').click();
+  await loc('#session-agent').selectOption('runtime:omp');
+  await chatInput.fill('第二个会话 OMP');
+  await loc('#chat-form button[type=submit]').click();
+  await chat.locator('[data-dc-approve]').click();
+  await chat.locator('[data-dc-permission][data-allow]').waitFor();
+  const thread=text=>chat.locator('[data-select-thread]').filter({hasText:text});
+  await thread('第一轮 Pi 问候').click();
+  await chat.locator('.dc-assistant-text').filter({hasText:'第一轮 Pi 问候'}).waitFor();
+  const piDraft=await chatInput.inputValue();
+  const waiting=thread('第二个会话 OMP');
+  const flagged=await waiting.filter({hasText:/待.*授权|等待.*授权|待.*批准|待.*确认/}).waitFor({timeout:6000}).then(()=>true,()=>false);
+  const status=await waiting.innerText();
+  console.log({before,after,ompBefore,piBack,oldRetry,piDraft,status});
+  await waiting.click();
+  await chat.getByRole('button',{name:'拒绝这次'}).click();
+  await chat.locator('.dc-assistant-text').filter({hasText:'被拒绝'}).waitFor();
+  await thread('第二个会话 OMP').filter({hasText:'已完成'}).waitFor();
+  assert.equal(ompBefore,'');
+  assert.equal(piBack,'仅发给 Pi 的草稿');
+  assert.equal(piDraft,'原 Pi 线程草稿');
+  assert.equal(oldRetry,0);
+  assert(flagged,'切到别的线程后，待授权状态应仍然可见');
+  assert(Math.abs(after-before)<3,'项目入口不应被会话插入撑开');
+  assert.equal((await request('/api/snapshot')).tasks.length,0);
+  assert.deepEqual(errors,[]);
+  console.log('项目入口、跨接收方草稿、拒绝后重试、待授权跨线程提示与回切通过');
+} finally {
+  await browser?.close();
+  await fixture.close();
+}

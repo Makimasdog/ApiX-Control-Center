@@ -2,7 +2,7 @@
  * workspace-continuity.ts - 工作台连续性存储（草稿、选中会话、右栏/文件/阅读位置）
  *
  * 设计约束：
- * - 所有写入走 localStorage 并做异常降级；浏览器禁用或配额满时不阻断业务操作。
+ * - 未发队列走 sessionStorage，其余写入走 localStorage 并做异常降级；浏览器禁用或配额满时不阻断业务操作。
  * - 草稿按 scope + projectId + sessionId 隔离；不保存附件内容，不持久化疑似密钥文本。
  * - 仅持久化可安全恢复的标签（chat / file / diff），绝不持久化或自动重启终端。
  */
@@ -50,6 +50,18 @@ const MAX_DRAFT_LENGTH = 20_000;
 const MAX_OPEN_FILES = 12;
 const MAX_SCROLL_ENTRIES = 40;
 
+// 仅在当前页面内保留最近离开的项目，取回后由实时状态接管。
+export function createProjectHistory<T>(limit = MAX_OPEN_FILES) {
+  const history = new Map<string, T[]>();
+  return (from: string, items: T[], to: string) => {
+    const restored = history.get(to) ?? [];
+    history.delete(to);
+    if (from && items.length) history.set(from, items.slice(-limit));
+    if (history.size > 20) history.delete(history.keys().next().value!);
+    return restored;
+  };
+}
+
 const SECRET_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{20,}/,
@@ -59,8 +71,8 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bAIza[0-9A-Za-z_-]{20,}/,
   /\bxox[baprs]-[0-9A-Za-z-]{16,}/,
   /\bAKIA[0-9A-Z]{16}\b/,
-  /\bBearer\s+[A-Za-z0-9._-]{24,}/i,
-  /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|password|passwd)\s*[:=]\s*['"]?[A-Za-z0-9_./+=-]{8,}/i,
+  /\bBearer\s+\S+/i,
+  /(?:\b|_)(?:api[_-]?key|secret(?:[_-]?key)?|(?:access[_-]?|auth[_-]?|refresh[_-]?)?token|password|passwd)['"]?\s*[:=]\s*\S/i,
 ];
 
 export function looksLikeSecret(text: string): boolean {
@@ -125,7 +137,63 @@ export function draftStorageKey(scope: DraftScope, projectId: string, sessionId 
   return `${DRAFT_PREFIX}${scope}:${project}:${session}`;
 }
 
+export function externalDraftId(agentId: string, target: string): string {
+  return JSON.stringify([agentId, target]);
+}
+
+type FailedDraft = { requestId: string; agentId: string; target: string; text: string };
+
+export function createFailedDraftStore(storage: Storage | null) {
+  const memory = new Map<string, FailedDraft[]>();
+  const key = (project: string) => 'apix.failedExternal.v1:' + encodeURIComponent(project);
+  function safe(item: FailedDraft) {
+    return typeof item?.text === 'string' && item.text.length > 0 && item.text.length <= MAX_DRAFT_LENGTH && !looksLikeSecret(item.text)
+      && typeof item.requestId === 'string' && typeof item.agentId === 'string' && typeof item.target === 'string';
+  }
+  function list(project: string): readonly FailedDraft[] {
+    if (!memory.has(project)) {
+      const raw = safeRead(storage, key(project));
+      let items: FailedDraft[] = [];
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.every(safe)) items = parsed;
+          else safeRemove(storage, key(project));
+        } catch { safeRemove(storage, key(project)); }
+      }
+      memory.set(project, items);
+    }
+    return memory.get(project)!;
+  }
+  function update(project: string, items: FailedDraft[]) {
+    memory.set(project, items);
+    const saved = items.filter(safe);
+    if (saved.length) return safeWrite(storage, key(project), JSON.stringify(saved));
+    safeRemove(storage, key(project));
+    return false;
+  }
+  function add(project: string, item: FailedDraft) {
+    return update(project, [...list(project), item]) && safe(item);
+  }
+  function take(project: string, draftId: string, requestId: string) {
+    const items = list(project);
+    const item = items.find(i => i.requestId === requestId && externalDraftId(i.agentId, i.target) === draftId);
+    if (item) update(project, items.filter(i => i !== item));
+    return item?.text;
+  }
+  return {list, add, take};
+}
+
+export const failedDrafts = createFailedDraftStore((() => {
+  try { return window.sessionStorage; } catch { return null; }
+})());
+
 export function createDraftStore(storage: Storage | null = defaultStorage()) {
+  const listeners = new Set<(project: string, id: string, value: string) => void>();
+  function onExternalChange(listener: (project: string, id: string, value: string) => void) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
   const memory = new Map<string, string>();
 
   function get(scope: DraftScope, projectId: string, sessionId = ''): string {
@@ -136,12 +204,20 @@ export function createDraftStore(storage: Storage | null = defaultStorage()) {
       memory.set(key, saved);
       return saved;
     }
-    if (saved !== null) safeRemove(storage, key);
+    if (saved !== null) {
+      safeRemove(storage, key);
+      // 旧版未识别的敏感外部草稿仍允许在本页核对恢复。
+      if (scope === 'external' && (sessionId === '' || sessionId === 'dc:new') && saved) {
+        memory.set(key, saved);
+        return saved;
+      }
+    }
     return '';
   }
 
   function set(scope: DraftScope, projectId: string, sessionId: string, value: string): DraftPersistResult {
     const key = draftStorageKey(scope, projectId, sessionId);
+    if (scope === 'external') for (const notify of listeners) notify(projectId, sessionId, value);
     if (!value) {
       memory.delete(key);
       safeRemove(storage, key);
@@ -167,12 +243,35 @@ export function createDraftStore(storage: Storage | null = defaultStorage()) {
       const current = memory.has(key) ? memory.get(key)! : safeRead(storage, key) ?? '';
       if (current !== expectedValue) return false;
     }
-    memory.delete(key);
-    safeRemove(storage, key);
+    set(scope, projectId, sessionId, '');
     return true;
   }
 
-  return {keyFor: draftStorageKey, get, set, clear};
+  return {keyFor: draftStorageKey, get, set, clear, onExternalChange};
+}
+
+// 旧版两个入口各自保存，且新建草稿没有接收方。只在用户核对后追加到当前输入框。
+export function showOldDrafts(container: HTMLElement, input: HTMLTextAreaElement, project: string, agentId: string, target: string, recipient: string) {
+  const keys = target.startsWith('thread:') ? [target, 'dc:' + target.slice(7)]
+    : target.startsWith('legacy:') ? [target, target.slice(7)] : ['', 'dc:new'];
+  keys.forEach((key, index) => {
+    const text = draftStore.get('external', project, key);
+    if (!text) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'text-action';
+    button.dataset.oldDraft = key;
+    button.textContent = '找回' + (index ? '直聊页' : '主入口') + '旧草稿';
+    button.onclick = () => {
+      if (!button.isConnected || !window.confirm('旧草稿的接收方未确认。追加到给 ' + recipient + ' 的输入框？不会自动发送。\n\n' + text)) return;
+      const value = input.value ? input.value + '\n' + text : text;
+      const saved = draftStore.set('external', project, externalDraftId(agentId, target), value);
+      if (saved.persisted) draftStore.clear('external', project, key, text);
+      button.remove();
+      input.focus();
+    };
+    container.append(button);
+  });
 }
 
 function emptyProjectState(): WorkspaceProjectState {

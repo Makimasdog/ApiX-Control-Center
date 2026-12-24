@@ -1880,6 +1880,7 @@ export const assistantResume=assistant.resume;
 export const assistantEditMemory=assistant.editMemory;
 export const assistantContext=assistant.contextInfo;
 export const assistantContextCandidates=assistant.contextCandidates;
+export const projectContextCandidates=assistant.projectContextCandidates;
 export const assistantUpsertContextPin=assistant.upsertContextPin;
 export const assistantRemoveContextPin=assistant.removeContextPin;
 export const assistantSetContextExcluded=assistant.setContextExcluded;

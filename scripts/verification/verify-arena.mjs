@@ -131,6 +131,21 @@ console.log('ok');
   await page.screenshot({ path: join(output, 'arena-desktop.png'), animations: 'disabled' });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: join(output, 'arena-mobile.png'), animations: 'disabled' });
+  // 窄屏下返回工作台后标题应恢复，再从侧栏抽屉打开 Arena 时抽屉必须自动收起
+  await page.locator('[data-arena-action="close"]').click();
+  await page.locator('#arena-root').waitFor({ state: 'hidden' });
+  assert.notEqual(await page.title(), 'Arena 方案比较 · ApiX', '返回工作台后 document.title 应恢复');
+  await page.locator('#assistant-menu, #navigation-toggle').locator('visible=true').first().click();
+  await page.waitForFunction(() => document.body.hasAttribute('data-navigation-open'));
+  await page.locator('#sidebar-arena-open').click();
+  await page.locator('#arena-root:not([hidden])').waitFor();
+  assert.equal(await page.evaluate(() => document.body.hasAttribute('data-navigation-open')), false, '390px 下打开 Arena 后左侧抽屉应自动收起');
+  assert.equal(await page.locator('.nav-item.active').count(), 0, '打开 Arena 时其他导航项不应保持高亮');
+  await page.locator('[data-arena-action="close"]').click();
+  await page.locator('#arena-root').waitFor({ state: 'hidden' });
+  assert.notEqual(await page.title(), 'Arena 方案比较 · ApiX');
+  await page.locator('#sidebar-arena-open').evaluate((el) => el.click());
+  await page.locator('#arena-root:not([hidden])').waitFor();
 
   // 检查全部 13 个主题均可切换且页面无报错
   await page.setViewportSize({ width: 1366, height: 900 });
