@@ -20,7 +20,7 @@ export function applyTurnFrame(current: TurnPreview | null, version: number, typ
     if (!current) return { state: current, done: false, resync: true };
     const phase = typeof data.phase === 'string' && phases.has(data.phase) ? data.phase : current.phase;
     const tool = typeof data.tool === 'string' && /^[\w.-]{1,80}$/.test(data.tool) ? data.tool : undefined;
-    return { state: { ...current, note, summary, phase, ...(tool ? { tool } : {}) }, done: false };
+    return { state: { ...current, note, summary, phase, tool }, done: false };
   }
   if (type === 'delta') {
     if (!current || typeof data.offset !== 'number' || data.offset !== current.text.length || typeof data.text !== 'string')

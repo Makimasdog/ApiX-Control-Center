@@ -90,7 +90,7 @@ test('纯问候及后续普通聊天不扫描工作区也能完成',()=>codingFi
   assert.equal(snapshots(h),0,'纯问候不应冻结或扫描工作区');
   assert(s.events.some(e=>e.kind==='task_baseline_deferred'),'应记录延迟基线凭据');
   assert(!s.events.some(e=>e.kind==='task_baseline'&&body(e).ref),'不应创建真实基线快照');
-  assert.equal(s.review.latestDelivery.baselineRef,null);
+  assert.equal(s.review.latestDelivery,null);
   h.queue(finish);
   await h.service.message(h.id,{content:'谢谢，今天怎么样'});
   s=await h.idle();

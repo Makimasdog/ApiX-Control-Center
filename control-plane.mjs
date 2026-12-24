@@ -138,6 +138,13 @@ const { db, row, rows } = openDatabase(dataDir);
 const now = () => new Date().toISOString();
 // running: 当前正在运行的 Agent 进程 Map（runId → 进程信息）
 const running = new Map();
+
+export function hasUpdateBlockingWork() {
+  return running.size > 0 || !!row(`SELECT 1 FROM tasks WHERE status IN ('queued','running','stopping')
+    UNION ALL SELECT 1 FROM runs WHERE status IN ('starting','running','stopping')
+    UNION ALL SELECT 1 FROM external_chat_turns WHERE status IN ('queued','running','stopping')
+    UNION ALL SELECT 1 FROM assistant_sessions WHERE status='running' LIMIT 1`);
+}
 const answeringTerminalQuestions = new Set();
 // preparingRuns: 正在启动中的 Agent 进程 Map（runId → 准备状态）
 const preparingRuns = new Map();
@@ -1493,7 +1500,7 @@ const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?
 export const directChat = createDirectChatService({
   db, row, rows, now, dataDir, permissions, scheduling, executionControl, agentProviders,
   commandFor, piShellEnvironment, runtimeAdapters, runBackendAvailable, runtimeSettings,
-  gitRoot, managerApiKeys, openRuntime: openCliRuntime, projectFor: assistantProject,
+  gitRoot, managerApiKeys, acpProviders, openRuntime: openCliRuntime, projectFor: assistantProject,
   redactText: value => redact(String(value ?? ''), false),
 });
 async function reviewNativeWorkerQuestion(runId,request,signal){

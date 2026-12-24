@@ -15,6 +15,7 @@ test('owner-only project PTY validates access, environment, input, revocation an
     sockets.push(ws);
     return ws;
   }
+  assert.deepEqual(await h.request('/api/app-update-activity'),{tasks:false,terminals:false});
   const rejected=[connect({Authorization:''}),connect({Origin:'null'}),connect({Host:'localhost:1'}),connect({},'?cwd=other&command=echo')];
   await Promise.all(rejected.map(ws=>assert.rejects(once(ws,'open'),/403/)));
   assert.equal((await once(connect({},'','missing'),'close'))[0],4003);
@@ -32,6 +33,7 @@ test('owner-only project PTY validates access, environment, input, revocation an
   for(let n=0;n<150 && !/CHECK\d+!False!False/.test(text);n++) await delay(50);
   const pid=Number(text.match(/CHECK(\d+)!False!False/)?.[1]);
   assert.ok(pid,'真实 shell 应返回 PID 且不得继承所有者令牌或数据目录');
+  assert.equal((await h.request('/api/app-update-activity')).terminals,true);
   ws.terminate();
   for(let n=0;n<100;n++) {
     try {process.kill(pid,0);} catch {break;}

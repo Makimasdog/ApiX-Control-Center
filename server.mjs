@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  interactiveCommand, terminalDirectory, knowledgeBase, toolGovernance, toolProgress, invokeAgentTool, authenticateAgent, agentTeam,
+  hasUpdateBlockingWork, interactiveCommand, terminalDirectory, knowledgeBase, toolGovernance, toolProgress, invokeAgentTool, authenticateAgent, agentTeam,
   superviseWorkerMessage, receiveAgentMessages, sendAgentMessage, handleAgentMessage,
   closeAgentRuntimes, closeMcpConnections, assistantChannels, assistantGateway, botAutomations,
 } from './control-plane.mjs';
 import { createOwnerAccess } from './src/infrastructure/owner-access.mjs';
+import { get } from './src/infrastructure/route-definition.mjs';
 import { apiRoutes } from './src/infrastructure/api-routes.mjs';
 import { createHttpHandler } from './src/infrastructure/http-handler.mjs';
 
@@ -15,7 +16,10 @@ const root = dirname(fileURLToPath(import.meta.url));
 const port = Number.parseInt(process.env.PORT ?? "4173", 10);
 const ownerAccess = createOwnerAccess(port);
 const handler = createHttpHandler({
-  root, port, ownerAccess, apiRoutes,
+  root, port, ownerAccess, apiRoutes: [
+    get(/^\/api\/app-update-activity$/,()=>({tasks:hasUpdateBlockingWork(),terminals:stopTerminals.hasActiveSessions()})),
+    ...apiRoutes,
+  ],
   agent: { authenticateAgent, agentTeam, superviseWorkerMessage, receiveAgentMessages,
     sendAgentMessage, handleAgentMessage, invokeAgentTool },
   projectTools: { knowledgeBase, toolGovernance, toolProgress },

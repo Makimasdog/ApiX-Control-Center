@@ -26,7 +26,9 @@ type SearchFileResult = {
 
 export type ProjectFilesController = {
   openFile(path: string, restore?: boolean, jump?: { line?: number; column?: number; endColumn?: number }): Promise<void>;
-  setProject(projectId: string): void;
+  setProject(projectId: string, discard?: boolean): boolean;
+  dirtyPaths(): string[];
+  saveDirty(): Promise<boolean>;
   setOpen(open: boolean, persist?: boolean): void;
   setIde(enabled: boolean): void;
   isOpen(): boolean;
@@ -79,6 +81,7 @@ export function mountProjectFiles(
     onPreviewScroll?: (path: string, scrollTop: number) => void;
     getPreviewScroll?: (path: string) => number;
     onDirtyChange?: (path: string, dirty: boolean) => void;
+    prepareReference?: (project: string, kind: 'file' | 'directory', path: string) => () => void;
     onInsertDraft?: (snippet: string, actionLabel: string) => void;
     onSaved?: () => void;
     onStatus?: (message: string) => void;
@@ -234,6 +237,7 @@ export function mountProjectFiles(
   }
 
   function renderTree() {
+    menu.hidePopover();
     if (!projectId) {
       listEl.innerHTML = '<p class="file-tree-empty">选择项目后浏览文件</p>';
       return;
@@ -253,11 +257,7 @@ export function mountProjectFiles(
         const children = isDir ? dirCache.get(entry.path) : undefined;
         const matchesSelf = !query || entry.name.toLowerCase().includes(query) || entry.path.toLowerCase().includes(query);
         const dirtyDot = !isDir && editor.hasDirty(entry.path) ? '<span class="workspace-tab-dirty" title="未保存">●</span>' : '';
-        const actionBtns =
-          `<span class="file-tree-row-actions">` +
-          `<button type="button" class="file-tree-mini-btn" data-tree-rename="${escapeAttr(entry.path)}" title="重命名" aria-label="重命名 ${escapeAttr(entry.name)}">改</button>` +
-          `<button type="button" class="file-tree-mini-btn" data-tree-move="${escapeAttr(entry.path)}" title="移动" aria-label="移动 ${escapeAttr(entry.name)}">移</button>` +
-          `</span>`;
+        const actionBtns = `<button type="button" class="file-tree-more" aria-haspopup="menu" title="更多操作" aria-label="更多操作 ${escapeAttr(entry.name)}"><svg class="icon" aria-hidden="true"><use href="#icon-dots"/></svg></button>`;
 
         if (isDir) {
           const childRows: string[] = [];
@@ -493,18 +493,85 @@ export function mountProjectFiles(
     }
   }
 
+  const menu = document.createElement('div');
+  menu.popover = 'auto';
+  menu.className = 'file-tree-menu';
+  menu.setAttribute('role', 'menu');
+  host.append(menu);
+
+  function showMenu(event: MouseEvent | KeyboardEvent) {
+    const target = event.target as Element;
+    const row = target.closest('.file-tree-row');
+    const item = row?.querySelector<HTMLButtonElement>('.file-tree-item');
+    if (!item || !row) return;
+    event.preventDefault();
+    const path = item.dataset.treeFile ?? item.dataset.treeDir!;
+    const directory = item.dataset.treeDir !== undefined;
+    const reference = options.prepareReference?.(projectId, directory ? 'directory' : 'file', path);
+    const trigger = target.closest('button') ?? item;
+    const more = row.querySelector<HTMLButtonElement>('.file-tree-more')!;
+    menu.hidePopover();
+    menu.replaceChildren();
+    menu.setAttribute('aria-label', path);
+    function action(label: string, run: () => void) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'menuitem');
+      button.textContent = label;
+      button.onclick = () => {
+        menu.hidePopover();
+        if (!row?.isConnected) return;
+        trigger.focus();
+        run();
+      };
+      menu.append(button);
+    }
+    if (reference) action('添加到当前对话', reference);
+    action(directory ? (expanded.has(path) ? '折叠目录' : '展开目录') : '在编辑器中打开', () => item.click());
+    action('复制相对路径', async () => {
+      try {
+        await navigator.clipboard.writeText(path);
+        notify('已复制相对路径');
+      } catch { notify('复制失败，请检查剪贴板权限'); }
+    });
+    action('重命名', () => renameEntry(path));
+    action('移动', () => moveEntry(path));
+    menu.onbeforetoggle = e => more.setAttribute('aria-expanded', String(e.newState === 'open'));
+    menu.onkeydown = e => {
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        menu.hidePopover();
+        trigger.focus();
+        e.stopPropagation();
+        return;
+      }
+      const buttons = Array.from(menu.querySelectorAll('button'));
+      const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const keys: Record<string, number> = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: buttons.length - 1 };
+      const next = keys[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      buttons.at(next % buttons.length)?.focus();
+    };
+    const rect = trigger.getBoundingClientRect();
+    const mouse = event instanceof MouseEvent && event.type === 'contextmenu' && (event.clientX || event.clientY);
+    menu.showPopover();
+    menu.style.left = `${Math.max(4, Math.min(mouse ? event.clientX : rect.left, innerWidth - menu.offsetWidth - 4))}px`;
+    menu.style.top = `${Math.max(4, Math.min(mouse ? event.clientY : rect.bottom, innerHeight - menu.offsetHeight - 4))}px`;
+    menu.querySelector('button')!.focus();
+  }
+  listEl.oncontextmenu = showMenu;
+  listEl.onkeydown = event => {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event);
+  };
+  listEl.onclick = event => {
+    if ((event.target as Element).closest('.file-tree-more')) showMenu(event);
+  };
+  window.addEventListener('resize', () => menu.hidePopover());
+  document.addEventListener('apix:workspace-view', () => menu.hidePopover());
+  document.addEventListener('apix:thread-selected', () => menu.hidePopover());
+
   host.addEventListener('click', event => {
     const target = event.target as Element;
-    const renameBtn = target.closest<HTMLButtonElement>('[data-tree-rename]');
-    if (renameBtn) {
-      void renameEntry(renameBtn.dataset.treeRename ?? '');
-      return;
-    }
-    const moveBtn = target.closest<HTMLButtonElement>('[data-tree-move]');
-    if (moveBtn) {
-      void moveEntry(moveBtn.dataset.treeMove ?? '');
-      return;
-    }
     const jumpBtn = target.closest<HTMLButtonElement>('[data-ps-jump-path]');
     if (jumpBtn) {
       void openFile(jumpBtn.dataset.psJumpPath ?? '', false, {
@@ -624,12 +691,11 @@ export function mountProjectFiles(
 
   const controller: ProjectFilesController = {
     openFile,
-    setProject(nextProjectId: string) {
-      if (nextProjectId === projectId) return;
-      if (projectId && editor.hasDirty()) {
-        const keep = !window.confirm('当前项目有未保存的文件更改，确定切换项目并放弃这些更改吗？');
-        if (keep) return;
-      }
+    dirtyPaths: () => editor.getDirtyPaths(projectId),
+    saveDirty: () => editor.saveDirty(projectId),
+    setProject(nextProjectId: string, discard = false) {
+      if (nextProjectId === projectId) return true;
+      if (!discard && editor.hasDirty()) return false;
       if (projectId) editor.clearProject(projectId);
       projectId = nextProjectId;
       previewGeneration++;
@@ -649,6 +715,7 @@ export function mountProjectFiles(
       renderTree();
       syncVisibility();
       if ((ide || open) && projectId) refresh();
+      return true;
     },
     setOpen(nextOpen: boolean, persist = false) {
       open = nextOpen;

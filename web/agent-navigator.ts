@@ -77,7 +77,7 @@ function renderOptionMarkup(item:PaletteItem, flatIndex:number):string {
 export function mountAgentNavigator(
   snapshot:()=>Snapshot,
   labels:Record<string,string>,
-  jump:(entry:Entry)=>void,
+  jump:(entry:Entry)=>Promise<boolean>,
   handlers:NavigatorHandlers = {},
 ) {
   const trigger=document.querySelector<HTMLButtonElement>('#agent-navigator-open')!;
@@ -240,8 +240,7 @@ export function mountAgentNavigator(
   async function choose(item?:PaletteItem) {
     if(!item||!request)return;
     if(item.type==='project'){
-      dialog.close();
-      await handlers.selectProject?.(item.projectId);
+      if (await handlers.selectProject?.(item.projectId)) dialog.close();
       return;
     }
     if(item.type==='action'){
@@ -266,9 +265,10 @@ export function mountAgentNavigator(
       const rows=project && (entry.kind==='workspace'?conversations(snapshot()):await history(project,signal));
       if(signal.aborted||!dialog.open)return;
       if(rows?.some(r=>r.id===entry.id && r.kind===entry.kind && r.project_id===entry.project_id)) {
-        lastFocused=null;
-        dialog.close();
-        jump(entry);
+        if (await jump(entry)) {
+          lastFocused=null;
+          dialog.close();
+        }
         return;
       }
       sessions=sessions.filter(e=>!(e.id===entry.id&&e.kind===entry.kind&&e.project_id===entry.project_id));

@@ -96,14 +96,19 @@ for await (const line of createInterface({input: process.stdin})) {
       continue;
     }
     pendingPromptId = message.id;
-    if (echoLoad && resumed) {
+    if (process.env.APIX_DIRECT_CHAT === '1') {
+      if (activeSessionMd.length || (process.env.FAKE_ACP_FLAG !== 'configured' && (!process.argv.includes('--mode') || !process.argv.includes('acp')))) throw new Error('OMP 直聊启动配置错误');
+      update({sessionUpdate: 'agent_thought_chunk', content: {type: 'text', text: '隐藏推理'}});
+      if (!loadSession && prompt.includes('用户最新消息：')) update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '收到公开历史。'}});
+    }
+    if ((echoLoad || process.env.APIX_DIRECT_CHAT === '1') && resumed) {
       // 仅当测试显式要求时回显被加载的会话 ID，用于断言真的走了 session/load。
       update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '延续自 ' + resumed + '。'}});
     } else {
       update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '你好，'}});
       update({sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: '开始执行'}});
     }
-    update({sessionUpdate: 'tool_call', toolCallId: 't1', name: 'run_command', status: 'pending', title: 'node math.test.mjs'});
+    update({sessionUpdate: 'tool_call', toolCallId: 't1', name: 'run_command', locations: [{path: 'math.test.mjs'}], rawInput: {secret: '隐藏参数'}, status: 'pending', title: 'node math.test.mjs'});
     pendingPermissionId = 9000 + prompt.length;
     send({jsonrpc: '2.0', id: pendingPermissionId, method: 'session/request_permission', params: {sessionId, toolCall: {toolCallId: 't1', name: 'run_command', title: 'node math.test.mjs'}, options: [{optionId: 'allow', name: 'Allow', kind: 'allow_once'}, {optionId: 'deny', name: 'Deny', kind: 'reject_once'}]}});
   } else if (pendingPermissionId !== null && message.id === pendingPermissionId && message.result) {

@@ -39,8 +39,9 @@ export function isTrustedReleaseUrl(value) {
   return true;
 }
 
-function isTrustedDownloadUrl(value) {
-  return isTrustedReleaseUrl(value) && value.trim().startsWith(OFFICIAL_DOWNLOAD_PREFIX);
+export function isOfficialInstaller(asset, version) {
+  const name = `ApiX-Setup-${version}-x64.exe`;
+  return asset.name === name && asset.browser_download_url === `${OFFICIAL_DOWNLOAD_PREFIX}v${version}/${name}`;
 }
 
 export function parseSemver(value) {
@@ -135,13 +136,13 @@ function sourceNoticeForMode(mode) {
   return null;
 }
 
-function selectWindowsInstaller(assets) {
+function selectWindowsInstaller(assets, version) {
   if (!Array.isArray(assets)) return { installer: null, untrustedAssetBlocked: false };
   let untrustedAssetBlocked = false;
   for (const asset of assets) {
     if (!asset || typeof asset.name !== 'string') continue;
     if (!/-x64\.exe$/i.test(asset.name)) continue;
-    if (isTrustedDownloadUrl(asset.browser_download_url)) {
+    if (isOfficialInstaller(asset, version)) {
       return {
         installer: {
           name: asset.name,
@@ -156,7 +157,7 @@ function selectWindowsInstaller(assets) {
   return { installer: null, untrustedAssetBlocked };
 }
 
-function pickCandidate(releases, channel) {
+export function pickCandidate(releases, channel) {
   const candidates = [];
   for (const release of releases) {
     if (!release || release.draft === true) continue;
@@ -166,7 +167,7 @@ function pickCandidate(releases, channel) {
     const parsed = parseSemver(release.tag_name);
     if (!parsed) continue;
     if (channel === 'stable' && parsed.prerelease.length > 0) continue;
-    if (channel === 'beta' && parsed.prerelease.length === 0) continue;
+    if (channel === 'beta' && !/^beta\.(0|[1-9]\d*)$/.test(parsed.prerelease.join('.'))) continue;
     candidates.push({ release, parsed });
   }
   candidates.sort((a, b) => compareSemver(b.parsed, a.parsed));
@@ -257,7 +258,7 @@ function resolveGhBin(env, ghCommand) {
   return executableOnPath('gh', env);
 }
 
-function ghChildEnv(env) {
+export function ghChildEnv(env) {
   const clean = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
@@ -271,16 +272,6 @@ function ghChildEnv(env) {
   clean.NO_COLOR = '1';
   clean.GIT_TERMINAL_PROMPT = '0';
   return clean;
-}
-
-function sanitizeGhDetail(value) {
-  return String(value ?? '')
-    .replace(/\b(gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/g, '[已隐藏凭证]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[已隐藏]')
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+)@/g, '$1***@')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
 }
 
 async function fetchReleaseListViaGh(base, { env, ghCommand, timeoutMs }) {
@@ -358,7 +349,7 @@ async function fetchReleaseListViaGh(base, { env, ghCommand, timeoutMs }) {
     if (httpMatch) {
       const status = Number(httpMatch[1]);
       const result = classifyHttpFailure(base, status, { rateLimited: status === 403 && /rate limit/i.test(combined) });
-      return { ok: false, result: { ...result, detail: sanitizeGhDetail(rawStderr || rawStdout) } };
+      return { ok: false, result };
     }
     if (/auth login|not logged in|authentication|logged into any|bad credentials/i.test(combined)) {
       return {
@@ -375,7 +366,7 @@ async function fetchReleaseListViaGh(base, { env, ghCommand, timeoutMs }) {
       result: failureResult(base, {
         status: 'network_error',
         error: 'gh 查询官方 Release 失败，请检查网络连接后重试，或取消勾选改用手动获取路径。',
-        detail: sanitizeGhDetail(rawStderr || rawStdout || error?.message),
+        detail: 'gh 诊断输出未转发 [已隐藏凭证]',
       }),
     };
   }
@@ -456,7 +447,7 @@ function selectChannelResult(base, payload) {
 
   const { release, parsed } = candidate;
   const trustedReleaseUrl = isTrustedReleaseUrl(release.html_url) ? release.html_url.trim() : null;
-  const { installer, untrustedAssetBlocked } = selectWindowsInstaller(release.assets);
+  const { installer, untrustedAssetBlocked } = selectWindowsInstaller(release.assets, parsed.raw);
   const untrustedLinkBlocked = !trustedReleaseUrl || untrustedAssetBlocked;
   const comparison = compareSemver(parsed, currentVersion);
 

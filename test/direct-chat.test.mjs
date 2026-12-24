@@ -8,7 +8,7 @@ import { startDeliveryFixture } from './delivery-fixture.mjs';
 const piEntry = resolve('test/fake-direct-pi.mjs');
 const fixture = await startDeliveryFixture({
   name: '外部直聊隔离测试项目',
-  runtimeEntries: { APIX_PI_ENTRY: piEntry },
+  runtimeEntries: { APIX_PI_ENTRY: piEntry, APIX_OMP_ENTRY: resolve('test/fake-acp-agent.mjs') },
   startupMs: 45000,
   requestMs: 20000,
 });
@@ -57,6 +57,71 @@ function spawnLog(project = fixture.project) {
   const file = join(project, 'direct-pi-spawns.jsonl');
   return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
 }
+
+test('OMP 直聊走 ACP，流式正文、逐次审批、原生续接、拒绝与停止均不建任务', async () => {
+  const { projectId, request } = fixture;
+  const agentId = 'runtime:omp';
+  const before = await request('/api/snapshot');
+  const start = (content, threadId = null) => send(projectId, {agentId, content, threadId, requestId: crypto.randomUUID()});
+  const endpoint = turn => `/api/projects/${projectId}/direct-chat/turns/${turn.turnId}`;
+  const pending = turn => waitFor(() => getThread(projectId, turn.threadId), state => state.turns.at(-1).permission);
+  await setPolicy(agentId, 'ask_approval');
+  const first = await start('读取测试');
+  assert.equal(first.status, 'awaiting_approval');
+  await request(endpoint(first) + '/approval', {approved: true});
+  const live = await pending(first);
+  assert.equal(live.messages.at(-1).content, '你好，开始执行');
+  const tool = live.messages.at(-1).tools[0];
+  assert.deepEqual([tool.name, tool.path, tool.output], ['run_command', 'math.test.mjs', 'node math.test.mjs']);
+  assert.doesNotMatch(JSON.stringify(live), /隐藏推理|隐藏参数/);
+  const answer = {id: live.turns[0].permission.id, approved: true};
+  await request(endpoint(first).replace(projectId, 'other') + '/permission', answer, 404);
+  await request(endpoint(first) + '/permission', answer);
+  const done = await waitTurn(projectId, first.threadId, first.turnId, 'completed');
+  assert.equal(done.messages.at(-1).content, '你好，开始执行 通过');
+  await request(endpoint(first) + '/permission', answer, 409);
+  const next = await start('继续', first.threadId);
+  await request(endpoint(next) + '/approval', {approved: true});
+  const resumed = await pending(next);
+  await request(endpoint(next) + '/permission', {id: resumed.turns.at(-1).permission.id, approved: false});
+  const denied = await waitTurn(projectId, first.threadId, next.turnId, 'completed');
+  assert.equal(denied.messages.at(-1).content, '延续自 sess-fixture。 被拒绝');
+  const last = await start('停止');
+  await request(endpoint(last) + '/approval', {approved: true});
+  assert.equal((await pending(last)).messages.at(-1).content, '你好，开始执行');
+  await request(endpoint(last) + '/stop', {});
+  await waitTurn(projectId, last.threadId, last.turnId, 'cancelled');
+  await setPolicy(agentId, 'full_access');
+  const failed = await start('rpc-error');
+  await waitTurn(projectId, failed.threadId, failed.turnId, 'failed');
+  const after = await request('/api/snapshot');
+  assert.equal(after.tasks.length, before.tasks.length);
+  assert.equal(after.conversations.length, before.conversations.length);
+});
+
+test('配置型 ACP 使用登记的命令和环境，切换代理后不能误续接', async () => {
+  const h = await startDeliveryFixture({legacy: true, startupMs: 45000});
+  try {
+    const agentId = (await h.request('/api/employees', {name: 'ACP 员工', runtime: 'codex', role: '核查'})).id;
+    const base = `/api/employees/${agentId}`;
+    const provider = {name: '模拟代理', command: process.execPath, args: [resolve('test/fake-acp-agent.mjs')], env: {FAKE_ACP_FLAG: 'configured'}};
+    await h.request(base + '/acp-provider', provider);
+    await h.request(base + '/runtime-settings', {expectedVersion: 0, backend: 'acp', acknowledgeExperimental: true});
+    await h.request('/api/permissions', {projectId: h.projectId, subject: agentId, mode: 'full_access', version: 0});
+    const url = `/api/projects/${h.projectId}/direct-chat`;
+    const start = (threadId, code = 200) => h.request(url + '/messages', {agentId, threadId, content: '读取', requestId: crypto.randomUUID()}, code);
+    const first = await start(null);
+    const done = await waitFor(() => h.request(url + '/threads/' + first.threadId), state => state.turns[0].status === 'completed');
+    assert.equal(done.messages.at(-1).content, '你好，开始执行 通过');
+    await h.request(base + '/acp-provider', {...provider, args: [...provider.args, '--no-load']});
+    await start(first.threadId, 409);
+    assert.equal((await h.request(url + '/threads/' + first.threadId)).turns.length, 1);
+    const fresh = await start(null);
+    await start(fresh.threadId);
+    const fallback = await waitFor(() => h.request(url + '/threads/' + fresh.threadId), state => state.turns[1].status === 'completed');
+    assert.match(fallback.messages.at(-1).content, /^收到公开历史。/);
+  } finally { await h.close(); }
+});
 
 test('外部直聊不依赖任务表、连续 20 轮原生续接并跨重启持久化', async () => {
   await setPolicy('apix', 'full_access');
@@ -181,7 +246,8 @@ test('SSE 实时首段先于完成可见、思考与工具在消息流内且幂�
     assert.equal(toolMessage.tools[0].name, 'read');
     assert.equal(toolMessage.tools[0].status, 'done');
     assert(toolMessage.tools[0].output.includes('README 内容摘要'));
-    assert.doesNotMatch(JSON.stringify(toolMessage), /先理解用户意思|隐藏推理|隐藏输出|README\.md/);
+    assert.equal(toolMessage.tools[0].path, 'README.md');
+    assert.doesNotMatch(JSON.stringify(toolMessage), /先理解用户意思|隐藏推理|隐藏输出|"args"|"rawInput"/);
     assert(toolMessage.content.includes('chat-tool'), '正文保留且不混入工具原始 JSON');
   } finally {
     controller.abort();

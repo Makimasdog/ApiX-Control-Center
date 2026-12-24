@@ -19,6 +19,21 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
   const rail=element('workspace-rail');
   const switcher=document.querySelector<HTMLElement>('.workspace-view-switch')!;
 
+  const navigationToggle=element('ws-navigation-toggle');
+  const navigationKey='apix.navigationCollapsed';
+  function setCollapsed(collapsed:boolean){
+    document.body.toggleAttribute('data-navigation-collapsed',collapsed);
+    navigationToggle.setAttribute('aria-expanded',String(!collapsed));
+    navigationToggle.title=collapsed?'展开左侧导航':'收起左侧导航';
+    navigationToggle.setAttribute('aria-label',navigationToggle.title);
+  }
+  try{setCollapsed(localStorage.getItem(navigationKey)==='true');}catch{setCollapsed(false);}
+  navigationToggle.onclick=()=>{
+    const collapsed=!document.body.hasAttribute('data-navigation-collapsed');
+    setCollapsed(collapsed);
+    try{localStorage.setItem(navigationKey,String(collapsed));}catch{ /* 仅本页生效 */ }
+  };
+
   // 旧页面保持挂载。切换视图时不重新创建会话、编辑器或终端。
   function navigate(next:ShellView,keepPage=false){
     if(next==='IDE'&&!assistant.classList.contains('active-page'))go('assistant');
@@ -69,7 +84,7 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
     if(path.textContent!==project?.path)path.textContent=path.title=project?.path??'';
     const next=id||null;
     if(projectId!==next){projectId=next;sshWorkspace.setProjectId(next);views.show(view==='IDE'?'A':view,projectId);}
-  }) as EventListener);
+  }) as EventListener, {capture:true}); // 先更新视图的项目 ID，让看板能接收切换后的首份快照。
   element('ws-side-project-switch').onclick=()=>go('projects');
   element('ws-ssh-open').onclick=()=>sshWorkspace.open();
   rail.onclick=event=>{

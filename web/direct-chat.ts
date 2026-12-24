@@ -1,3 +1,4 @@
+import {supportsDirectChat} from './session-tools.js';
 import {html} from './html.js';
 
 type TurnStatus = 'awaiting_approval' | 'queued' | 'running' | 'stopping' | 'completed' | 'failed' | 'cancelled' | 'unknown';
@@ -12,7 +13,7 @@ interface DirectThread {
   createdAt: string;
   updatedAt: string;
 }
-interface ToolItem { id: string; name: string; status: string; args?: string; output?: string }
+interface ToolItem { id: string; name: string; status: string; path?: string; output?: string }
 interface DirectMessage {
   id: string;
   threadId: string;
@@ -36,6 +37,7 @@ interface DirectTurn {
   assistantMessageId: string | null;
   retryOf: string | null;
   status: TurnStatus;
+  permission?: {id: string; summary: string} | null;
   queueReason: string | null;
   permissionMode: string;
   exitCode: number | null;
@@ -319,6 +321,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   function permissionLabel(agentId: string) {
     const projectId = deps.state().projectId;
     if (!projectId || !agentId) return {enabled: false, label: agentId ? '请先选择项目' : '请选择外部 Agent', chatLabel: agentId ? '请先选择项目' : '请选择外部 Agent'};
+    const agent = deps.state().data.agentConnections.find((item: any) => item.id === agentId);
+    if (!agent || !supportsDirectChat(agent)) return {enabled: false, label: '无法直聊', chatLabel: '当前连接不支持直聊，请检查外部 Agent 设置'};
     const access = deps.sessionAccess(deps.state().data, projectId, agentId);
     const chatLabel = !access.enabled ? access.label
       : access.label.includes('需审批') ? '需审批启动 · 批准前不会执行'
@@ -330,7 +334,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     const projectId = deps.state().projectId;
     const boundAgentId = mode === 'direct' ? currentBoundAgentId() : null;
     if (mode === 'direct') {
-      agentSelect.disabled = !!selectedThreadId || !projectId || !candidates().length;
+      const list = deps.state().data.agentConnections.filter(supportsDirectChat);
+      agentSelect.disabled = !!selectedThreadId || !projectId || !list.length;
       if (boundAgentId) {
         const optionMarkup = `<option value="${esc(boundAgentId)}">${esc(agentName(boundAgentId))}</option>`;
         if (agentSelect.dataset.dcBound !== optionMarkup) {
@@ -340,7 +345,6 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
         agentSelect.value = boundAgentId;
       } else {
         delete agentSelect.dataset.dcBound;
-        const list = candidates();
         const markup = list.length ? list.map((a: any) => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('') : '<option value="">暂无可用外部 Agent</option>';
         const sameProject = agentSelect.dataset.dcDraftProject === projectId;
         if (agentSelect.innerHTML !== markup) {
@@ -354,6 +358,14 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
       const agentId = boundAgentId ?? agentSelect.value;
       const access = permissionLabel(agentId);
       statusEl.textContent = access.chatLabel;
+      if (!agentId || !access.enabled || candidates().some((agent: any) => !supportsDirectChat(agent))) {
+        const settings = document.createElement('button');
+        settings.type = 'button';
+        settings.className = 'text-action';
+        settings.textContent = '管理外部连接';
+        settings.onclick = () => $('#external-agents-open')?.click();
+        statusEl.append(settings);
+      }
       sendButton.disabled = !projectId || !agentId || !access.enabled || posting > 0;
       sendButton.setAttribute('aria-label', '发送消息');
       sendButton.title = '发送消息（Enter 发送，Shift+Enter 换行）';
@@ -519,7 +531,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
 
   function updateAssistantBubble(nodes: BubbleNodes, message: DirectMessage, turn: DirectTurn | undefined) {
     const statusLabel = turn ? statusText[turn.status] ?? turn.status : statusText[message.status] ?? message.status;
-    nodes.status.textContent = statusLabel;
+    nodes.status.textContent = turn?.permission ? '等待工具授权' : statusLabel;
     nodes.status.dataset.status = turn?.status ?? message.status;
     nodes.retryTag.textContent = turn?.retryOf ? '重试上一轮的回复' : '';
     nodes.retryTag.hidden = !turn?.retryOf;
@@ -543,7 +555,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
           details.dataset.toolId = tool.id;
           details.open = openTools.get(tool.id) ?? (tool.status === 'running');
           const summary = document.createElement('summary');
-          summary.textContent = `工具 · ${tool.name} · ${tool.status === 'running' ? '运行中' : tool.status === 'error' ? '出错' : '已完成'}`;
+          summary.textContent = `工具 · ${tool.name} · ${tool.status === 'running' ? '运行中' : tool.status === 'error' ? '出错' : '已完成'}${tool.path ? ' · ' + tool.path : ''}`;
           const pre = document.createElement('pre');
           pre.textContent = tool.output || (tool.status === 'running' ? '正在执行工具' : tool.status === 'error' ? '工具执行失败' : '工具执行结束');
           details.append(summary, pre);
@@ -573,6 +585,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     if (!turn) { nodes.footer.replaceChildren(); return; }
     if (turn.status === 'awaiting_approval') {
       nodes.footer.innerHTML = html`<button type="button" class="primary-button dc-btn" data-dc-approve="${turn.id}">批准并运行</button><button type="button" class="outline-button dc-btn" data-dc-reject="${turn.id}">拒绝</button><span class="dc-foot-note">未启动进程 · 批准前不会执行任何工具</span>`;
+    } else if (turn.permission && turn.status === 'running') {
+      nodes.footer.innerHTML = html`<span class="dc-foot-note">请求执行：${turn.permission.summary}</span><button type="button" class="primary-button dc-btn" data-dc-permission="${turn.id}" data-request="${turn.permission.id}" data-allow="yes">仅允许这次</button><button type="button" class="outline-button dc-btn" data-dc-permission="${turn.id}" data-request="${turn.permission.id}">拒绝这次</button><button type="button" class="outline-button dc-btn" data-dc-stop="${turn.id}">停止本轮</button>`;
     } else if (turn.status === 'running' || turn.status === 'stopping') {
       nodes.footer.innerHTML = html`<button type="button" class="outline-button dc-btn" data-dc-stop="${turn.id}" ${turn.status === 'stopping' ? 'disabled' : ''}>${turn.status === 'stopping' ? '等待退出确认…' : '停止本轮'}</button>`;
     } else if (turn.status === 'queued') {
@@ -849,8 +863,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
         projectId, conversationId: null, agentId: String(data.get('agent') ?? ''), prompt: String(data.get('prompt') ?? ''),
       });
       devTask.dialog.close();
+      if (projectId !== deps.state().projectId) return;
       mode = 'legacy';
-      beforeLegacySelect(created.conversationId);
       deps.selectLegacy(created.conversationId, projectId);
       await deps.refresh();
       deps.toast(created.status === 'awaiting_approval' ? '开发任务已创建，请在任务卡片批准启动' : '开发任务已进入执行队列');
@@ -878,7 +892,11 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
       const d = target.dataset;
       const projectId = deps.state().projectId;
       try {
-        if (d.dcApprove && projectId) {
+        if (d.dcPermission && projectId) {
+          target.disabled = true;
+          await deps.api(`/api/projects/${enc(projectId)}/direct-chat/turns/${enc(d.dcPermission)}/permission`, {id: d.request, approved: d.allow === 'yes'});
+          if (selectedThreadId) await loadThread(projectId, selectedThreadId, true);
+        } else if (d.dcApprove && projectId) {
           target.disabled = true;
           await deps.api(`/api/projects/${enc(projectId)}/direct-chat/turns/${enc(d.dcApprove)}/approval`, {approved: true});
           if (selectedThreadId) await loadThread(projectId, selectedThreadId, true);

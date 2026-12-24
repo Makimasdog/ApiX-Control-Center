@@ -4,8 +4,8 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 const contract=action('configure_verification',{checks:[{id:'unit',args:['check.cjs'],timeoutMs:5000}],writablePaths:['src']});
 async function code(h,...actions){writeFileSync(join(h.root,'src/a.cjs'),'// user pre-existing\nmodule.exports=1;');writeFileSync(join(h.root,'check.cjs'),"require('node:assert/strict').equal(require('./src/a.cjs'),2)");h.queue(contract);(await h.service.message(h.id,{content:'Fix source to 2'}));await h.idle();return h.approve(...actions,action('run_check',{checkId:'unit'}),finish);}
 async function decide(h,s,action='accept',requestId=randomUUID(),comment=''){const d=s.review.latestDelivery;return (await h.service.reviewDelivery(h.id,{version:s.version,deliveryId:d.id,deliveryVersion:d.version,action,requestId,comment}));}
-test('a new direct conversation exposes a stable task and a frozen readonly delivery',()=>codingFixture(async h=>{
- h.queue(finish);(await h.service.message(h.id,{content:'Explain this project'}));const s=await h.idle();assert(s.review.task.id);assert.equal(s.review.latestDelivery.taskId,s.review.task.id);assert.equal(s.review.latestDelivery.status,'awaiting_review');assert.equal(s.review.latestDelivery.requiresVerification,false);
+test('an explicit task exposes a stable task and a frozen readonly delivery',()=>codingFixture(async h=>{
+ h.queue(finish);(await h.service.message(h.id,{content:'新任务：Explain this project'}));const s=await h.idle();assert(s.review.task.id);assert.equal(s.review.latestDelivery.taskId,s.review.task.id);assert.equal(s.review.latestDelivery.status,'awaiting_review');assert.equal(s.review.latestDelivery.requiresVerification,false);
 }));
 for(const git of [false,true])test(`net changes merge edits, exclude user changes and freeze readable versions (${git?'Git':'non-Git'})`,{timeout:20000},()=>codingFixture(async h=>{
  if(git){execFileSync('git',['init',h.root],{stdio:'ignore'});writeFileSync(join(h.root,'src/user'),'not committed');}
@@ -25,7 +25,7 @@ test('stale contract/content, missing evidence, foreign session and failed accep
  writeFileSync(join(h.root,'check.cjs'),'process.exit(0)');(await assert.rejects(async ()=>(await decide(h,(await h.service.details(h.id)))),/契约|变化/));writeFileSync(join(h.root,'src/a.cjs'),'external');(await assert.rejects(async ()=>(await decide(h,(await h.service.details(h.id)))),/变化|契约/));
 }));
 test('unknown operations and archive prevent acceptance; readiness rejects links and metadata is honest',()=>codingFixture(async h=>{
- h.queue(finish);(await h.service.message(h.id,{content:'read only'}));let s=await h.idle();h.db.prepare("INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,'system','process_unknown','{}',?)").run(h.id,new Date().toISOString());(await assert.rejects(async ()=>(await decide(h,s)),/核对|执行/));h.db.prepare('UPDATE assistant_sessions SET archived_at=? WHERE id=?').run(new Date().toISOString(),h.id);(await assert.rejects(async ()=>(await h.service.delivery(h.id,s.review.latestDelivery.id)),/归档/));
+ h.queue(finish);(await h.service.message(h.id,{content:'新任务：read only'}));let s=await h.idle();h.db.prepare("INSERT INTO assistant_events(session_id,role,kind,body,created_at) VALUES (?,'system','process_unknown','{}',?)").run(h.id,new Date().toISOString());(await assert.rejects(async ()=>(await decide(h,s)),/核对|执行/));h.db.prepare('UPDATE assistant_sessions SET archived_at=? WHERE id=?').run(new Date().toISOString(),h.id);(await assert.rejects(async ()=>(await h.service.delivery(h.id,s.review.latestDelivery.id)),/归档/));
  writeFileSync(join(h.root,'src/binary'),Buffer.from([0,1]));const snapshot=reviewSnapshot(h.root);assert.equal(snapshot.files.find(f=>f.path==='src/binary').detail,'binary');symlinkSync(join(h.root,'src'),join(h.root,'link'),process.platform==='win32'?'junction':'dir');assert.throws(()=>reviewSnapshot(h.root),/链接/);const html=deliveryView({task:{id:'task',description:'<script>x</script>'},latestDelivery:null},false);assert(!html.includes('<script>'));assert(html.includes('&lt;script&gt;'));
 }));
 test('explicit next task separates a persistent conversation; ordinary clarification retains its task',()=>codingFixture(async h=>{
@@ -33,7 +33,7 @@ test('explicit next task separates a persistent conversation; ordinary clarifica
 }));
 
 test('session update failure rolls back acceptance and task creation; request identity cannot change action',()=>codingFixture(async h=>{
- h.queue(finish);(await h.service.message(h.id,{content:'explain'}));let s=await h.idle();const task=s.review.task.id;
+ h.queue(finish);(await h.service.message(h.id,{content:'新任务：explain'}));let s=await h.idle();const task=s.review.task.id;
  h.db.exec("CREATE TRIGGER ignore_review_update BEFORE UPDATE ON assistant_sessions BEGIN SELECT RAISE(IGNORE);END;");
  (await assert.rejects(async ()=>(await decide(h,s)),/未确认/));assert.equal((await h.service.details(h.id)).acceptanceStatus,'not_accepted');
  (await assert.rejects(async ()=>(await h.service.startTask(h.id,{version:s.version,description:'must roll back'})),/未确认/));assert.equal((await h.service.details(h.id)).review.task.id,task);

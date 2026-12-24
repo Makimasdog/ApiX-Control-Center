@@ -2002,15 +2002,13 @@ export function mountWorkspaceViews(options: WorkspaceViewsOptions): WorkspaceVi
       renderBoard();
     };
     if (event.detail?.projectId && state.projectId !== event.detail.projectId) {
-      // 跨项目先切项目，再在当前项目快照中定位任务
-      state.filter = 'all';
-      document.dispatchEvent(new CustomEvent('apix:select-project', {detail: event.detail.projectId}));
-      const tryLater = (attempt: number) => {
-        if (state.projectId === event.detail?.projectId && projectTasks().some(t => t.id === taskId)) applySelect();
-        else if (attempt < 20) window.setTimeout(() => tryLater(attempt + 1), 150);
+      const id = event.detail.projectId;
+      const resolve = (selected: boolean) => {
+        if (!selected) return;
+        navigate('B');
+        if (state.projectId === id && projectTasks().some(t => t.id === taskId)) applySelect();
       };
-      navigate('B');
-      window.setTimeout(() => tryLater(0), 100);
+      document.dispatchEvent(new CustomEvent('apix:select-project', {detail: {id, resolve}}));
       return;
     }
     navigate('B');

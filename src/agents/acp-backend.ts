@@ -61,7 +61,7 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
   }
   async function handleUpdate(params:Record<string,any>){
     if(stopping||done||loading)return;
-    if(sessionId&&params.sessionId&&params.sessionId!==sessionId)return;
+    if(!sessionId||params.sessionId!==sessionId)return;
     const update=params.update??{};
     if(update.sessionUpdate==='agent_message_chunk'){
       const text=textOf(update.content);if(!text)return;
@@ -72,14 +72,15 @@ export function openAcpRuntime(input:RuntimeInput,onProbe?:(summary:AcpProbeSumm
     if(update.sessionUpdate==='tool_call'||update.sessionUpdate==='tool_call_update'){
       const id=String(update.toolCallId??'');if(!id)return;
       const status=String(update.status??'pending'),terminal=status==='completed'||status==='failed';
-      const base={turnId,toolCallId:id,name:String(update.name??update.kind??'tool').slice(0,200),summary:String(update.title??update.kind??update.name??'').slice(0,1000)};
+      const path=update.locations?.[0]?.path??update.rawInput?.path??update.rawInput?.file_path;
+      const base={turnId,toolCallId:id,...(typeof path==='string'?{path}:{}),name:String(update.name??update.kind??'tool').slice(0,200),summary:String(update.title??update.kind??update.name??'').slice(0,1000)};
       if(terminal){startedTools.delete(id);channel.runtime('tool.finished',{...base,status:TOOL_STATUS[status]??status});}
       else if(!startedTools.has(id)){startedTools.add(id);channel.runtime('tool.started',{...base,status:TOOL_STATUS[status]??status});}
     }
   }
   async function handlePermission(id:number|string,params:Record<string,any>){
     if(stopping||done)return;
-    if(sessionId&&params.sessionId&&params.sessionId!==sessionId){transport.respond(id,{outcome:{outcome:'cancelled'}});return;}
+    if(loading||!sessionId||params.sessionId!==sessionId){transport.respond(id,{outcome:{outcome:'cancelled'}});return;}
     const options=(Array.isArray(params.options)?params.options:[]).filter((o:any)=>o&&typeof o.optionId==='string').map((o:any)=>({optionId:String(o.optionId),kind:String(o.kind??''),name:String(o.name??'').slice(0,300)}));
     const tool=params.toolCall??{},summary=String(tool.title??tool.name??tool.kind??'工具操作').slice(0,1000);
     let answer:Record<string,any>;

@@ -32,7 +32,7 @@ test('timeline escapes user, tool and model data and does not turn text into con
   const evidence=assistantTimeline([{id:3,role:'system',kind:'verification_evidence',body:{checkId:'<script>',verificationStatus:'failed',passed:false,outputRef:'evidence'}}]);assert(evidence.includes('! 可信检查'));assert(!evidence.includes('<script>'));assert(evidence.includes('data-output-reference="evidence"'));
 });
 
-test('timeline folds routine progress and protocol repair while keeping failures, user prompts and answers visible',()=>{
+test('timeline keeps public progress and hides protocol repair while keeping failures, user prompts and answers visible',()=>{
   let id=0;
   const event=(kind,role,body,created_at)=>({id:++id,kind,role,body,created_at});
   const markup=assistantTimeline([
@@ -52,7 +52,8 @@ test('timeline folds routine progress and protocol repair while keeping failures
   assert.equal((markup.match(/class="assistant-message/g)??[]).length,4);
   assert.equal((markup.match(/class="assistant-turn-head/g)??[]).length,1);
   assert(markup.indexOf('class="assistant-turn"')<markup.indexOf('data-execution-record='));
-  for(const text of ['2 次工具调用','read_file(app.py)','用时 2.1 秒','1 次格式纠正','定位入口','正在纠正格式','data-output-reference="source"','文件不存在','是否继续','完成检查'])assert(markup.includes(text),text);
+  for(const text of ['2 次工具调用','read_file(app.py)','用时 2.1 秒','定位入口','data-output-reference="source"','文件不存在','是否继续','完成检查'])assert(markup.includes(text),text);
+  assert.doesNotMatch(markup,/格式纠正|正在纠正格式/);
   assert(markup.indexOf('文件不存在')>markup.indexOf('data-output-reference="source"'));
 });
 
@@ -79,4 +80,38 @@ test('timeline only marks a settled, uninterrupted last turn as the conclusion b
   // 后面还有新一轮时，前一轮保持普通样式。
   const continued=assistantTimeline([...base,event('message','user',{content:'继续'}),(event('message','assistant',{content:'继续处理中'}),{id:99,kind:'message',role:'assistant',body:{content:'继续处理中'},created_at:'2026-11-26T12:01:00.000Z'})],[] ,'',{settled:true});
   assert.equal((continued.match(/assistant-turn-conclusion/g)??[]).length,1);
+});
+
+test('主助手只在当前用户消息后显示本轮公开操作，隐藏内部事件与工具私有数据',()=>{
+  const events=[];
+  const add=(role,kind,body)=>events.push({id:events.length+1,role,kind,body});
+  add('user','task_started',{description:'首次'});
+  add('user','message',{content:'第一问',requestId:'req1'});
+  add('assistant','answer',{content:'第一答'});
+  add('user','task_started',{});
+  const live={text:'第二答',summary:'公开概述'};
+  const optimistic=[{status:'sending',content:'第二问',requestId:'req2'}];
+  const check=html=>{
+    assert.match(html,/第一问.*第一答.*第二问.*公开概述.*第二答/s);
+    assert.equal(html.split('第二问').length,2);
+    assert.doesNotMatch(html,/任务已开始|上下文占用|task_baseline|internal_event|PRIVATE|可信验证|任务基线|reasoning|apiKey|password/);
+  };
+  check(assistantTimeline(events,[],'s',{live,optimistic}));
+  add('user','message',{content:'第二问',requestId:'req2'});
+  check(assistantTimeline(events,[],'s',{live,optimistic}));
+  add('system','task_baseline_limited',{});
+  add('system','context_budget',{});
+  add('system','internal_event',{content:'PRIVATE'});
+  add('assistant','activity',{content:'检查文件',reasoning:'PRIVATE'});
+  add('assistant','tool_started',{tool:'read_file',args:{path:'src/main.ts',startLine:7,apiKey:'PRIVATE'}});
+  add('assistant','tool_started',{tool:'run_command',args:{executable:'node',args:['slow.cjs'],env:{password:'PRIVATE'}}});
+  add('system','command_intent',{displayCommand:'node slow.cjs'});
+  add('tool','tool_result',{tool:'run_command',result:{output:'password=PRIVATE\n通过 <ok>',reasoning:'PRIVATE'}});
+  add('assistant','tool_started',{tool:'run_command',args:{executable:'node',args:['--password','PRIVATE']}});
+  add('system','completion_unobserved',{content:'任务基线'});
+  add('tool','completion_rejected',{error:'PRIVATE'});
+  add('assistant','answer',{content:'交付尚未通过可信验证，需要审查。请核对验收契约。'});
+  const html=assistantTimeline(events,[],'s',{live});
+  check(html);
+  assert.match(html,/第二问.*检查文件.*read_file src\/main.ts · startLine=7.*node slow.cjs.*通过 &lt;ok&gt;.*仍需核对.*第二答/s);
 });

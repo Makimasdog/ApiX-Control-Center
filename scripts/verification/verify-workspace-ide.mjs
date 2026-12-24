@@ -30,6 +30,13 @@ try {
   const input = loc('#assistant-input');
   const chat = loc(`[data-tab="chat:${session.id}"]`);
   await chat.waitFor();
+  const navigation=loc('#main-navigation');
+  const toggleNavigation=()=>click('#ws-navigation-toggle');
+  await toggleNavigation();
+  assert(await navigation.isHidden());
+  await page.reload();
+  await chat.waitFor();
+  assert(await navigation.isHidden());
   await input.fill('保留这段草稿');
   await page.keyboard.press('Alt+4');
   await loc('body[data-workspace-view="IDE"]').waitFor();
@@ -48,6 +55,10 @@ try {
   const terminal = loc('.terminal-pane');
   const preview = loc('[data-files-preview]');
   const original = await preview.elementHandle();
+  const expandedWidth=(await preview.boundingBox()).width;
+  await toggleNavigation();
+  assert(await navigation.isVisible() && await terminal.isVisible());
+  assert((await preview.boundingBox()).width<expandedWidth);
   await click('[data-tree-file="two.txt"]');
   await loc('[data-editor-path]').filter({hasText:'two.txt'}).waitFor();
   await click('[data-tab="file:one.ts"]');
@@ -99,9 +110,23 @@ try {
     assert(await input.isVisible() && await editor.isVisible() && await terminal.isVisible());
   }
   await page.keyboard.press('Escape');
+  await toggleNavigation();
   await page.setViewportSize({width:390,height:844});
+  await click('#navigation-toggle');
+  await loc('body[data-navigation-open]').waitFor();
+  await page.keyboard.press('Escape');
+  assert(await navigation.evaluate(el=>el.inert));
   for(const [name,selector] of [['files','#assistant-files-pane'],['chat','#assistant-input'],['editor','[data-files-preview]']]){
     await panel(name);
+    if(name==='files'){
+      await loc('[data-tree-file="two.txt"]').press('Shift+F10');
+      const menu=await bounds('.file-tree-menu');
+      assert(menu.x>=0 && menu.x+menu.width<=390 && menu.y>=0 && menu.y+menu.height<=844);
+      await page.keyboard.press('Enter');
+      assert.equal(await input.inputValue(),draft+' @file:two.txt ');
+      assert(await input.evaluate(el=>el===document.activeElement));
+      await panel('files');
+    }
     const box = await bounds(selector);
     assert(box.x>=0 && box.x+box.width<=391 && box.y+box.height<=845,JSON.stringify(box));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -109,6 +134,8 @@ try {
   assert.equal(sockets.length,1);
   assert(!sockets[0].isClosed());
   await page.setViewportSize({width:1366,height:900});
+  assert(await navigation.isHidden());
+  await toggleNavigation();
   await panel('chat');
   await loc('.ide-files').press('ArrowRight');
   await page.reload();

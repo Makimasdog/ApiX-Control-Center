@@ -304,7 +304,7 @@ function defaultFlow(defaultEmployeeId = ''): FlowDefinition {
 
 function initFlowBuilder(container: HTMLElement) {
   let projects: ProjectOption[] = [];
-  let projectId = localStorage.getItem('apix.selectedProject') ?? '';
+  let projectId = localStorage.getItem('apix.flowBuilder.project') ?? localStorage.getItem('apix.selectedProject') ?? '';
   let employees: EmployeeOption[] = [];
   let templates: FlowTemplate[] = [];
   let runs: FlowRun[] = [];
@@ -1007,7 +1007,7 @@ function initFlowBuilder(container: HTMLElement) {
     const el = event.target as HTMLInputElement | HTMLSelectElement;
     if (el.id === 'fb-project-select') {
       projectId = el.value;
-      localStorage.setItem('apix.selectedProject', projectId);
+      localStorage.setItem('apix.flowBuilder.project', projectId);
       void loadProjectData();
       return;
     }

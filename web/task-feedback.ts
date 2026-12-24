@@ -220,13 +220,13 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
   }
 
   async function navigateToItem(item: FeedbackItem): Promise<void> {
-    persist(markFeedbackRead(state, item.id));
-    renderInbox();
-    if (dialog.open) dialog.close();
     if (item.projectId && item.projectId !== options.getCurrentProjectId()) {
       const ok = await options.selectProject(item.projectId);
       if (!ok) return;
     }
+    persist(markFeedbackRead(state, item.id));
+    renderInbox();
+    if (dialog.open) dialog.close();
     if (item.runId && item.taskId && !item.conversationId) {
       options.go('assistant');
       document.dispatchEvent(new CustomEvent('apix:open-agent-run', {
@@ -384,7 +384,7 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
     }
   }) as EventListener);
 
-  document.addEventListener('apix:select-project', () => {
+  document.addEventListener('apix:project-selected', () => {
     if (dialog.open) renderInbox();
   });
 

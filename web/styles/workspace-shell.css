@@ -81,6 +81,13 @@ body[data-workspace-view="A"]:has(#page-assistant.active-page) .workspace-toolba
   backdrop-filter: none;
 }
 .topbar .navigation-toggle { display: none; }
+#ws-navigation-toggle { flex: none; }
+@media (min-width: 768px) {
+  body[data-navigation-collapsed] .workspace-body #main-navigation.sidebar { display: none; }
+}
+@media (max-width: 767px) {
+  #ws-navigation-toggle { display: none; }
+}
 .breadcrumb { min-width: 0; gap: 6px; }
 .breadcrumb .icon { color: var(--ws-text-3); }
 .breadcrumb strong { color: var(--ws-text); font-size: 12.5px; }
@@ -944,9 +951,6 @@ html[data-density="cozy"] .ws-terminal-dock { height: 36px; }
 /* IDE 与工作台共用标签、文件预览和终端，右侧对话独立滚动。 */
 .ide-bar, .ide-empty, .ide-split, #ide-chat { display: none; }
 body[data-workspace-view="IDE"] {
-  @media (min-width: 768px) {
-    & #main-navigation { display: none; }
-  }
   & #page-assistant {
     & .ide-bar {
       display: flex;

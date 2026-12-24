@@ -1,4 +1,4 @@
-import { assistantTimeline, optimisticBubbles, type LiveTurnPreview } from './assistant-view.js';
+import { publicProgress, assistantTimeline, optimisticBubbles, type LiveTurnPreview } from './assistant-view.js';
 import type { LocalSend } from './assistant-stream.js';
 import type { CollaborationSpeech } from './collaboration-scene.js';
 import { html } from './html.js';
@@ -31,12 +31,11 @@ export function mountTranscript(root: HTMLElement) {
   bindToggle();
 
   function applyOpenStates(box: HTMLElement, settled: boolean, fallbackOpen: Set<string>) {
-    const records = [...box.querySelectorAll<HTMLDetailsElement>('details[data-execution-record]')];
-    const lastRecordKey = records.length ? keyOf(records.at(-1)!) : '';
+    const activeTurn = !settled ? box.lastElementChild?.closest('.assistant-turn') : null;
     for (const node of box.querySelectorAll<HTMLDetailsElement>('details[data-execution-record],details[data-live-process]')) {
       const key = keyOf(node);
       const chosen = userOpen.get(key);
-      const open = chosen !== undefined ? chosen : node.dataset.liveProcess ? !settled : fallbackOpen.has(node.dataset.executionRecord!) || (!settled && key === lastRecordKey);
+      const open = chosen !== undefined ? chosen : node.dataset.liveProcess ? !settled : fallbackOpen.has(node.dataset.executionRecord!) || Boolean(activeTurn?.contains(node));
       node.open = open;
       appliedOpen.set(key, open);
     }
@@ -68,7 +67,7 @@ export function mountTranscript(root: HTMLElement) {
     const cursor = olderCursor === undefined ? s.previousEventId : olderCursor;
     const settled = !Boolean(s.busy || ['running', 'waiting_agents', 'waiting_user'].includes(s.status));
     const blocked = ['attention', 'stopped'].includes(s.status);
-    const live = extra.live && (!settled || extra.live.text || extra.live.note || extra.live.summary) ? { ...extra.live, busy: !settled } : null;
+    const live = extra.live && (!settled || extra.live.text || extra.live.note || extra.live.summary) ? { ...extra.live, note: publicProgress(extra.live.note), summary: publicProgress(extra.live.summary), busy: !settled } : null;
     const optimistic = extra.optimistic ?? [];
     const box = $('#assistant-transcript'), selection = window.getSelection();
     if (selection && !selection.isCollapsed && box.contains(selection.anchorNode)) return;

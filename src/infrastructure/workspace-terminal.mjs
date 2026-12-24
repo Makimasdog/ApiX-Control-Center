@@ -157,7 +157,7 @@ export function attachWorkspaceTerminal(server,port,ownerAccess,projectDirectory
       else if (s.valid()) { s.alive=false; ws.ping(); }
     }
   },10000).unref();
-  return ()=>{
+  const stop=()=>{
     shuttingDown=true;
     for (const ws of hub.clients) if (!sessions.has(ws)) ws.terminate();
     clearInterval(heartbeat);
@@ -165,4 +165,6 @@ export function attachWorkspaceTerminal(server,port,ownerAccess,projectDirectory
     hub.close();
     return Promise.all(pending);
   };
+  stop.hasActiveSessions=()=>sessions.size>0 || hub.clients.size>0;
+  return stop;
 }

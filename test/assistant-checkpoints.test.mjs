@@ -119,7 +119,24 @@ async function checkpointFixture(fn, {git = false} = {}) {
   }
 }
 
-test('主对话每轮自动生成轮前/轮后检查点，且不修改原 Git 索引历史', async () => {
+test('纯阅读不建自动检查点，阅读转写仍可恢复写前内容', () => checkpointFixture(async h => {
+  const path = 'src/a.txt';
+  const read = action('read_file', {path});
+  h.queue(read, finish);
+  await h.service.message(h.sessionA, {content: '请阅读项目文件，解释内容'});
+  assert.equal((await h.idle()).status, 'completed');
+  assert.deepEqual(h.checkpoints.list(h.sessionA, 'pA').checkpoints, []);
+  h.queue(read, action('write_file', {path, content: 'changed'}), finish);
+  await h.service.message(h.sessionA, {content: '再读一下'});
+  assert.equal((await h.idle()).status, 'attention');
+  const points = h.checkpoints.list(h.sessionA, 'pA').checkpoints;
+  assert.deepEqual(points.map(p => p.phase), ['before', 'after']);
+  assert.equal(readFileSync(join(h.rootA, path), 'utf8'), 'changed');
+  h.checkpoints.restore(h.sessionA, points[0].id, {confirm: true, projectId: 'pA'});
+  assert.equal(readFileSync(join(h.rootA, path), 'utf8'), 'alpha-0\n');
+}));
+
+test('主对话修改自动生成轮前/轮后检查点，且不修改原 Git 索引历史', async () => {
   await checkpointFixture(async h => {
     const indexPath = join(h.rootA, '.git/index');
     const headPath = join(h.rootA, '.git/HEAD');

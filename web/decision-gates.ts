@@ -394,7 +394,7 @@ function mount() {
   const anchor = root.querySelector('#coord-empty');
   if (anchor) anchor.before(panel); else root.prepend(panel);
   mounted = true;
-  document.addEventListener('apix:select-project', event => {
+  document.addEventListener('apix:project-selected', event => {
     const selected = String((event as CustomEvent).detail ?? '');
     if (!selected) return;
     projectId = selected;

@@ -88,7 +88,10 @@ await mkdir(outDir, { recursive: true });
 
 const fixture = await startDeliveryFixture({
   startupMs: 30000,
-  setup: async project => { await writeFile(join(project, 'note.txt'), 'STREAM_FIXTURE_NOTE\n', 'utf8'); },
+  setup: async project => {
+    await writeFile(join(project, 'slow.cjs'), "setTimeout(() => console.log('SLOW_COMMAND_OK'), 8000)");
+    await writeFile(join(project, 'note.txt'), 'STREAM_FIXTURE_NOTE\n', 'utf8');
+  },
 });
 let browser;
 const pageErrors = [];
@@ -162,6 +165,7 @@ try {
     return Boolean(node && node.closest('#assistant-transcript') && node.closest('.assistant-turn'));
   });
   assert(liveInTurn, '流式正文应渲染在上方消息流的助手回合内');
+  assert.equal(await page.locator('#assistant-transcript > article').first().evaluate(el => el.classList.contains('from-user')), true);
   await page.locator('.assistant-public-summary p').first().waitFor({ state: 'visible' });
   assert.match(await page.locator('.assistant-public-summary').first().textContent(), /先理解用户的问候/);
   checked.push('slow-body-visible-before-finish');
@@ -200,6 +204,7 @@ try {
     return Boolean(node && node.closest('#assistant-transcript') && node.closest('.assistant-turn'));
   });
   assert(noteInTurn, '公开进度说明应在消息流的助手消息内');
+  assert.match(await page.locator('#assistant-transcript').innerText(), /你好呀！.*帮我看看目录结构.*先查看项目目录/s);
   await page.getByText('看到项目里已有 note.txt，回答完毕。', { exact: true }).waitFor({ state: 'visible', timeout: 20000 });
   const lastRecords = page.locator('.assistant-turn .assistant-run-records').last();
   const beforeOpen = await lastRecords.evaluate(d => d.open);
@@ -209,6 +214,56 @@ try {
   assert.equal(await lastRecords.evaluate(d => d.open), true);
   assert.match(await lastRecords.textContent(), /list_files/);
   checked.push('tool-calls-and-progress-in-message');
+
+  // 本机真实进程运行期间刷新，延迟 POST 回执，覆盖轮询先看到正式消息的情况。
+  scripts.push(async ({ write }) => streamJson({ write }, {
+    action: 'tool', tool: 'run_command', args: { executable: 'node', args: ['slow.cjs'], timeoutMs: 20000 }, message: '执行本地慢检查'
+  }, { step: 20, delay: 10 }));
+  pushFastReply('慢检查结束。');
+  const transcript = page.locator('#assistant-transcript');
+  const checkOrder = async (...parts) => {
+    const text = await transcript.innerText();
+    let last = -1;
+    for (const part of parts) {
+      const index = text.indexOf(part);
+      assert(index > last, `${part} 顺序有误或不可见 ${text}`);
+      last = index;
+    }
+    assert.doesNotMatch(text, /task_baseline|context_budget|已记录本次上下文占用|任务已开始/);
+  };
+  const url = `**/api/assistant/sessions/${session.id}/channel-messages`;
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    await sleep(2400);
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await input.fill('运行本地慢检查');
+  await input.press('Enter');
+  await transcript.locator('.assistant-local-send').waitFor();
+  await checkOrder('看到项目里已有 note.txt', '运行本地慢检查');
+  await transcript.locator('.assistant-tool-start').filter({ hasText: 'slow.cjs' }).waitFor({ timeout: 10000 });
+  await transcript.getByText('命令已启动', { exact: true }).waitFor({ timeout: 15000 });
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await transcript.locator('.assistant-tool-start').filter({ hasText: 'slow.cjs' }).waitFor({ timeout: 5000 });
+    await checkOrder('看到项目里已有 note.txt', '运行本地慢检查', '执行本地慢检查', 'node slow.cjs');
+    assert.equal(await transcript.locator('.from-user').filter({ hasText: '运行本地慢检查' }).count(), 1);
+    const state = await fixture.request('/api/assistant/sessions/' + session.id);
+    assert(state.events.some(e => e.kind === 'command_identity'));
+    assert(!state.events.some(e => e.kind === 'command_finished'));
+  }
+  await page.getByText('慢检查结束。', { exact: true }).waitFor({ timeout: 25000 });
+  await checkOrder('运行本地慢检查', 'node slow.cjs', 'SLOW_COMMAND_OK', '慢检查结束。');
+  pushFastReply('第二轮已读。');
+  await input.fill('你好，第二轮');
+  await input.press('Enter');
+  await page.getByText('第二轮已读。', { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText('第二轮已读。', { exact: true }).waitFor();
+  const history = transcript.locator('details[data-execution-record]').filter({ hasText: 'slow.cjs' }).first();
+  if (!await history.evaluate(d => d.open)) await history.locator(':scope > summary').click();
+  await checkOrder('运行本地慢检查', 'node slow.cjs', 'SLOW_COMMAND_OK', '慢检查结束。', '你好，第二轮', '第二轮已读。');
+  checked.push('slow-command-late-ack-refresh-two-turns');
 
   // 3. 权限审批与风险提示可查回归（真实写入前必须批准，拒绝后不写文件）。
   await page.locator('#assistant-execution-mode').selectOption('ask_approval');
@@ -266,7 +321,8 @@ try {
   // 5. 防串会话：A 会话慢 POST 未完成时切到 B，A 的乐观气泡与草稿都不进入 B。
   const sessionB = await fixture.request('/api/assistant/sessions', { projectId: fixture.projectId });
   await page.evaluate(id => { document.dispatchEvent(new CustomEvent('apix:open-assistant', { detail: id })); }, session.id);
-  await sleep(400);
+  await page.getByText('收到失败恢复后的消息了。', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('#assistant-status-text')?.textContent === '本轮完成' && !document.querySelector('#assistant-form button[type="submit"]').disabled);
   let releaseDelayed;
   const delayed = new Promise(r => { releaseDelayed = r; });
   await page.route('**/api/assistant/sessions/*/channel-messages', async route => { await delayed; await route.continue(); }, { times: 1 });
