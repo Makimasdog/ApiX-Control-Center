@@ -217,8 +217,8 @@ const gitController=mountProjectGit($('#assistant-git-pane'),{
     tabs.diff(`${scope}:${path}`,path);
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'diff',id:`${scope}:${path}`,title:path});
   },
-  onCloseDiff:()=>{
-    tabs.closeDiff();
+  onCloseDiff:(id)=>{
+    tabs.closeDiff(id);
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
   },
   onDiffRestoreFailed:(_scope,path,message)=>{

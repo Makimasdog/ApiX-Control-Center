@@ -121,7 +121,7 @@ export function mountProjectGit(
     previewHost?: HTMLElement;
     onToggleChange?: (open: boolean) => void;
     onDiffOpen?: (scope: string, path: string) => void;
-    onCloseDiff?: () => void;
+    onCloseDiff?: (key?: string) => void;
     onCountChange?: (count: number) => void;
     onDiffRestoreFailed?: (scope: string, path: string, message: string) => void;
     onDiffScroll?: (scope: string, path: string, scrollTop: number) => void;
@@ -506,6 +506,47 @@ export function mountProjectGit(
     return data as T;
   }
 
+  function scopeEntries(s: GitStatusPayload, scope: GitDiffPayload['scope']): GitFileEntry[] {
+    if (scope === 'staged') return s.staged ?? [];
+    if (scope === 'unstaged') return s.changes ?? [];
+    if (scope === 'untracked') return s.untracked ?? [];
+    return s.conflicts ?? [];
+  }
+
+  function syncOpenDiff(prevToken?: string) {
+    if (!currentDiff || !status?.isRepo) return;
+    const {path, scope} = currentDiff;
+    if (scope === 'conflict') return;
+    if (scopeEntries(status, scope).some(item => item.path === path)) {
+      if (prevToken && prevToken !== status.stateToken) void loadDiff(path, scope);
+      return;
+    }
+    if (scope !== 'staged' && (status.staged ?? []).some(item => item.path === path)) {
+      const prevKey = selectedKey;
+      selectedKey = `staged:${path}`;
+      if (prevKey) options.onCloseDiff?.(prevKey);
+      options.onDiffOpen?.('staged', path);
+      void loadDiff(path, 'staged');
+      return;
+    }
+    if (scope === 'staged') {
+      const fallback = (status.changes ?? []).some(item => item.path === path)
+        ? 'unstaged'
+        : (status.untracked ?? []).some(item => item.path === path)
+          ? 'untracked'
+          : null;
+      if (fallback) {
+        const prevKey = selectedKey;
+        selectedKey = `${fallback}:${path}`;
+        if (prevKey) options.onCloseDiff?.(prevKey);
+        options.onDiffOpen?.(fallback, path);
+        void loadDiff(path, fallback);
+        return;
+      }
+    }
+    closeDiff();
+  }
+
   async function refresh() {
     if (!projectId) {
       status = null;
@@ -518,10 +559,12 @@ export function mountProjectGit(
     try {
       const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/status`);
       if (id !== projectId || gen !== statusGen) return;
+      const prevToken = status?.stateToken;
       status = next;
       commitMessage = draftStore.get('git-commit', id, 'default');
       updateBadge();
       renderBody();
+      syncOpenDiff(prevToken);
       void syncController.refresh();
       if (activeTab === 'history' && status.isRepo) {
         void loadHistory();
@@ -664,6 +707,7 @@ export function mountProjectGit(
   }
 
   function closeDiff() {
+    const closedKey = selectedKey;
     diffGen++;
     selectedKey = '';
     currentDiff = null;
@@ -678,7 +722,7 @@ export function mountProjectGit(
       }
     }
     renderBody();
-    options.onCloseDiff?.();
+    options.onCloseDiff?.(closedKey || undefined);
   }
 
   async function runWriteAction(fn: (ctx: {id: string; wGen: number}) => Promise<void>) {
@@ -710,9 +754,11 @@ export function mountProjectGit(
       latest = next;
     }
     if (latest) {
+      const prevToken = status?.stateToken;
       statusGen++;
       status = latest;
       updateBadge();
+      syncOpenDiff(prevToken);
     }
   }
 
@@ -820,9 +866,11 @@ export function mountProjectGit(
       void runWriteAction(async ({id, wGen}) => {
         const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/stage`, {paths: [filePath]});
         if (id !== projectId || wGen !== writeGen) return;
+        const prevToken = status?.stateToken;
         statusGen++;
         status = next;
         updateBadge();
+        syncOpenDiff(prevToken);
       });
       return;
     }
@@ -835,9 +883,11 @@ export function mountProjectGit(
       void runWriteAction(async ({id, wGen}) => {
         const next = await requestJson<GitStatusPayload>(`/api/projects/${encodeURIComponent(id)}/git/unstage`, {paths});
         if (id !== projectId || wGen !== writeGen) return;
+        const prevToken = status?.stateToken;
         statusGen++;
         status = next;
         updateBadge();
+        syncOpenDiff(prevToken);
       });
       return;
     }
@@ -1022,12 +1072,14 @@ export function mountProjectGit(
           {message: msg, expectedState},
         );
         if (id !== projectId || wGen !== writeGen) return;
+        const prevToken = status?.stateToken;
         statusGen++;
         status = result.status;
         if (draftStore.clear('git-commit', id, 'default', msg)) commitMessage = '';
         else commitMessage = draftStore.get('git-commit', id, 'default');
         commits = null;
         updateBadge();
+        syncOpenDiff(prevToken);
         setBanner('已提交已暂存更改', 'info');
         void syncController.refresh();
       });
@@ -1063,10 +1115,12 @@ export function mountProjectGit(
           {message: msg, includeUntracked: stashIncludeUntracked, expectedState},
         );
         if (id !== projectId || wGen !== writeGen) return;
+        const prevToken = status?.stateToken;
         statusGen++;
         status = result.status;
         stashMessage = '';
         updateBadge();
+        syncOpenDiff(prevToken);
         setBanner('已保存当前更改到储藏区', 'info');
       });
       return;

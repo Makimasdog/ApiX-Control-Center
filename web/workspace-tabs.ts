@@ -157,7 +157,7 @@ export function mountWorkspaceTabs(
     },
     closeFile() { const tab = ide ? latest('file') : tabs.get(active); if(tab?.kind==='file') close(key(tab)); },
     diff(id:string,title:string) { open({kind:'diff',id,title}); },
-    closeDiff() { const tab = ide ? latest('diff') : tabs.get(active); if(tab?.kind==='diff') close(key(tab)); },
+    closeDiff(id?:string) { const tab = id ? tabs.get('diff:' + id) : (ide ? latest('diff') : tabs.get(active)); if(tab?.kind==='diff') close(key(tab)); },
     forget(id:string) { remove('chat:'+id); render(); },
     returnToChat() {
       const id = recent.filter(item=>item.startsWith('chat:')).at(-1);

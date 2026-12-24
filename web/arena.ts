@@ -236,7 +236,12 @@ function currentArena(): ArenaPayload | null {
   return state.arenas.find((a) => a.arena.id === state.selectedArenaId) ?? null;
 }
 
-function setArenaOpen(open: boolean): void {
+let prevTitle = '';
+let prevBreadcrumb = '';
+let prevActiveNav: HTMLElement | null = null;
+
+function setArenaOpen(open: boolean, restoreChrome = true): void {
+  const wasOpen = state.open;
   state.open = open;
   if (!rootEl) return;
   rootEl.hidden = !open;
@@ -258,13 +263,36 @@ function setArenaOpen(open: boolean): void {
       }
     }
   }
+  const breadcrumb = document.getElementById('breadcrumb-page');
   if (open) {
-    const breadcrumb = document.getElementById('breadcrumb-page');
+    if (!wasOpen) {
+      prevTitle = document.title;
+      prevBreadcrumb = breadcrumb?.textContent ?? '';
+      prevActiveNav = document.querySelector<HTMLElement>('.nav-item.active');
+    }
+    if (prevActiveNav) {
+      prevActiveNav.classList.remove('active');
+      prevActiveNav.removeAttribute('aria-current');
+    }
+    if (document.body.hasAttribute('data-navigation-open')) {
+      document.getElementById('sidebar-close')?.click();
+    }
     if (breadcrumb) breadcrumb.textContent = 'Arena 方案比较';
     document.title = 'Arena 方案比较 · ApiX';
     void loadArenas();
   } else {
     stopPolling();
+    if (restoreChrome) {
+      if (breadcrumb) breadcrumb.textContent = prevBreadcrumb || '对话';
+      document.title = prevTitle || '对话 · ApiX';
+      if (prevActiveNav) {
+        prevActiveNav.classList.add('active');
+        prevActiveNav.setAttribute('aria-current', 'page');
+      }
+    }
+    prevTitle = '';
+    prevBreadcrumb = '';
+    prevActiveNav = null;
   }
   render();
 }
@@ -924,10 +952,10 @@ function mountArena(): void {
   });
 
   document.addEventListener('apix:page', () => {
-    if (state.open) setArenaOpen(false);
+    if (state.open) setArenaOpen(false, false);
   });
   document.addEventListener('apix:workspace-view', () => {
-    if (state.open) setArenaOpen(false);
+    if (state.open) setArenaOpen(false, false);
   });
   document.addEventListener('apix:snapshot', ((event: CustomEvent<Snapshot>) => {
     const { projectId, data } = event.detail ?? {};

@@ -33,7 +33,11 @@ try{
   await page.locator('#assistant-resume').click();
   await page.locator('[data-provider-template="custom"]').click();
   const form=page.locator('[data-provider-form]');
-  assert.equal(await form.locator('[name=applyTarget]').inputValue(),'');
+  assert.equal(await form.locator('[name=applyTarget]').inputValue(),'apix');
+  assert.equal(await form.locator('[data-provider-save-apply]').isDisabled(),false);
+  const targetBox=await form.locator('[name=applyTarget]').boundingBox();
+  assert(targetBox && targetBox.y + targetBox.height <= 800, '应用目标应在首屏可视区内，无需滚动');
+  await form.locator('[name=applyTarget]').selectOption('');
   assert.ok(await form.locator('[data-provider-save-apply]').isDisabled());
   await form.locator('[name=name]').fill('离线夹具');
   await form.locator('[name=baseUrl]').fill(app.modelUrl);
@@ -50,7 +54,11 @@ try{
   await page.locator('#assistant-retry-model').click();
   await page.locator('#assistant-transcript').getByText(/本地重试成功/).first().waitFor();
   assert.equal(app.calls.filter(c=>c.model==='fixture').length,1);
-  console.log('首次配置、仅保存、应用与原对话重试通过');
+  await page.waitForFunction(()=>{
+    const jumps=document.querySelectorAll('#assistant-transcript .assistant-message.from-user, #assistant-transcript .assistant-turn').length;
+    return jumps===2 && document.querySelector('#assistant-msg-count')?.textContent?.trim()==='2 条消息';
+  });
+  console.log('首次配置、仅保存、应用与原对话重试及消息计数通过');
 }catch(error){
   console.error((await page?.locator('body').innerText())?.slice(-1200));
   throw error;

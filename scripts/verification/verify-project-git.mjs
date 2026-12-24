@@ -113,12 +113,20 @@ async function runViewportFlow(width, nonRepoProject) {
     await gitPane.locator('[data-git-unstage="src/add.cjs"]').click();
     await gitPane.locator('[data-git-group="unstaged"] [data-git-diff-path="src/add.cjs"]').waitFor({ state: 'visible' });
 
-    // 批量暂存并仅提交已暂存
+    // 批量暂存并仅提交已暂存（同时验证打开的差异标签在暂存/提交后联动更新并关闭）
+    await gitPane.locator('[data-git-group="unstaged"] [data-git-diff-path="src/add.cjs"]').click();
+    await diffPreview.locator('.file-preview-path').filter({ hasText: 'src/add.cjs' }).waitFor({ state: 'visible' });
+    if (!(await gitPane.isVisible())) {
+      await page.locator('#assistant-git-toggle').click();
+      await gitPane.waitFor({ state: 'visible' });
+    }
     await gitPane.locator('[data-git-stage-all="unstaged"]').click();
     await gitPane.locator('[data-git-group="staged"] [data-git-diff-path="src/add.cjs"]').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => !!document.querySelector('[data-tab="diff:staged:src/add.cjs"]'));
     await gitPane.locator('[data-git-commit-message]').fill('浏览器提交已暂存改动');
     await gitPane.locator('[data-git-commit]').click();
     await gitPane.locator('[data-git-group="staged"]').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => !document.querySelector('[data-tab^="diff:"][data-tab$="src/add.cjs"]'));
     await gitPane.locator('[data-git-group="untracked"] [data-git-diff-path="notes.txt"]').waitFor({ state: 'visible' });
     assert.equal(await gitPane.locator('[data-git-group="staged"]').count(), 0);
 

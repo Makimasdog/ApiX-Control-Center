@@ -142,18 +142,21 @@ export function providerCenter(container:HTMLElement,options:Options){
               <label>默认模型 ID（可手填）<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
             </section>
             <section class="provider-advanced">
-              <h4>应用目标与高级参数</h4>
+              <h4>高级参数</h4>
               <p>应用到 ApiX 后可能自动验证连接，调用模型可能收费。</p>
-              <p>${editing?'保存会更新已绑定此供应商的配置。':'“保存供应商”只保存资料，不会切换 ApiX 模型。要用于主对话，请在下方选择 ApiX，点击“保存并应用”。'}</p>
+              <p>${editing?'保存会更新已绑定此供应商的配置。':'“保存供应商”只保存资料，不会切换 ApiX 模型。要用于主对话，请在下方确认应用目标后点击“保存并应用”。'}</p>
               <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
-              <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label><p data-provider-target-hint class="coord-muted" role="status"></p>
             </section>
             ` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p><label class="settings-toggle"><input type="checkbox" form="" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'') + html`
             <button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button>
           </div>
+          <div class="provider-apply-bar">
+            <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label>
+            <p data-provider-target-hint class="coord-muted" role="status"></p>
+          </div>
           <footer class="provider-actions">
             <p role="status" data-drawer-status></p>
-            <button class="primary-button">保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
+            <button class="primary-button" data-provider-save-only>保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
           </footer>
         </form>`;
       if(!drawer.open)drawer.showModal();
@@ -189,7 +192,9 @@ export function providerCenter(container:HTMLElement,options:Options){
       finally{envButton.disabled=false;}
     });
     for(const button of content.querySelectorAll<HTMLButtonElement>('[data-provider-template]'))button.addEventListener('click',()=>{
-      editorTrigger='';editingId='';applyTarget='';showCatalog=false;showEditor=true;
+      editorTrigger='';editingId='';
+      applyTarget=!apix.configured&&button.dataset.providerTemplate!=='codex-login'?'apix':'';
+      showCatalog=false;showEditor=true;
       // 选择具体模板视为重新开始；仅“自定义供应商”沿用上次未保存的新建草稿。
       if(button.dataset.providerTemplate!=='custom')drawerDrafts.delete('');
       render();
@@ -330,7 +335,7 @@ export function providerCenter(container:HTMLElement,options:Options){
     const restoreBase=restoreControls;
     restoreControls=()=>{restoreBase();auth();};
     editor.addEventListener('change',()=>{drawerDrafts.set(editingId,drawerFormValues(form));editingId=editor.value;render();drawer.querySelector<HTMLSelectElement>('[data-provider-editor]')?.focus();});
-    const syncTarget=()=>{applyTarget=field('applyTarget').value;const agent=data!.agents.find(a=>a.id===applyTarget),compatible=!!agent&&!!data!.protocols[agent.runtime]?.includes(field('apiType').value)&&(field('authHeader').value!=='bearer'||field('apiType').value!=='anthropic-messages'||agent.runtime==='claude');drawer.querySelector<HTMLButtonElement>('[data-provider-save-apply]')!.disabled=busy||!compatible;drawer.querySelector<HTMLElement>('[data-provider-target-hint]')!.textContent=agent?(compatible?'点击“保存并应用”才会绑定到 '+agent.name+'。':'当前接口或认证与 '+agent.name+' 不兼容；请使用该 CLI 支持的接口。'):'仅保存不会新增绑定。';};
+    const syncTarget=()=>{applyTarget=field('applyTarget').value;const agent=data!.agents.find(a=>a.id===applyTarget),compatible=!!agent&&!!data!.protocols[agent.runtime]?.includes(field('apiType').value)&&(field('authHeader').value!=='bearer'||field('apiType').value!=='anthropic-messages'||agent.runtime==='claude');const saveApply=drawer.querySelector<HTMLButtonElement>('[data-provider-save-apply]')!,saveOnly=drawer.querySelector<HTMLButtonElement>('[data-provider-save-only]')!;saveApply.disabled=busy||!compatible;saveApply.classList.toggle('primary-button',compatible);saveApply.classList.toggle('outline-button',!compatible);saveOnly.classList.toggle('primary-button',!compatible);saveOnly.classList.toggle('outline-button',compatible);drawer.querySelector<HTMLElement>('[data-provider-target-hint]')!.textContent=agent?(compatible?'点击“保存并应用”才会绑定到 '+agent.name+'。':'当前接口或认证与 '+agent.name+' 不兼容；请使用该 CLI 支持的接口。'):'仅保存不会新增绑定。';};
     field('applyTarget').addEventListener('change',syncTarget);field('apiType').addEventListener('change',syncTarget);field('authHeader').addEventListener('change',syncTarget);syncTarget();const restoreAuth=restoreControls;restoreControls=()=>{restoreAuth();syncTarget();};
     field('apiType').addEventListener('change',auth);field('baseUrl').addEventListener('input',()=>{key.value='';syncDiscovery();});auth();
     drawer.querySelector<HTMLSelectElement>('[data-provider-preset]')!.addEventListener('change',event=>{
