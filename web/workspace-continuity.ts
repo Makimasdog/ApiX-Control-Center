@@ -125,7 +125,16 @@ export function draftStorageKey(scope: DraftScope, projectId: string, sessionId 
   return `${DRAFT_PREFIX}${scope}:${project}:${session}`;
 }
 
+export function externalDraftId(agentId: string, target: string): string {
+  return JSON.stringify([agentId, target]);
+}
+
 export function createDraftStore(storage: Storage | null = defaultStorage()) {
+  const listeners = new Set<(project: string, id: string, value: string) => void>();
+  function onExternalChange(listener: (project: string, id: string, value: string) => void) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
   const memory = new Map<string, string>();
 
   function get(scope: DraftScope, projectId: string, sessionId = ''): string {
@@ -136,12 +145,20 @@ export function createDraftStore(storage: Storage | null = defaultStorage()) {
       memory.set(key, saved);
       return saved;
     }
-    if (saved !== null) safeRemove(storage, key);
+    if (saved !== null) {
+      safeRemove(storage, key);
+      // 旧版未识别的敏感外部草稿仍允许在本页核对恢复。
+      if (scope === 'external' && (sessionId === '' || sessionId === 'dc:new') && saved) {
+        memory.set(key, saved);
+        return saved;
+      }
+    }
     return '';
   }
 
   function set(scope: DraftScope, projectId: string, sessionId: string, value: string): DraftPersistResult {
     const key = draftStorageKey(scope, projectId, sessionId);
+    if (scope === 'external') for (const notify of listeners) notify(projectId, sessionId, value);
     if (!value) {
       memory.delete(key);
       safeRemove(storage, key);
@@ -167,12 +184,35 @@ export function createDraftStore(storage: Storage | null = defaultStorage()) {
       const current = memory.has(key) ? memory.get(key)! : safeRead(storage, key) ?? '';
       if (current !== expectedValue) return false;
     }
-    memory.delete(key);
-    safeRemove(storage, key);
+    set(scope, projectId, sessionId, '');
     return true;
   }
 
-  return {keyFor: draftStorageKey, get, set, clear};
+  return {keyFor: draftStorageKey, get, set, clear, onExternalChange};
+}
+
+// 旧版两个入口各自保存，且新建草稿没有接收方。只在用户核对后追加到当前输入框。
+export function showOldDrafts(container: HTMLElement, input: HTMLTextAreaElement, project: string, agentId: string, target: string, recipient: string) {
+  const keys = target.startsWith('thread:') ? [target, 'dc:' + target.slice(7)]
+    : target.startsWith('legacy:') ? [target, target.slice(7)] : ['', 'dc:new'];
+  keys.forEach((key, index) => {
+    const text = draftStore.get('external', project, key);
+    if (!text) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'text-action';
+    button.dataset.oldDraft = key;
+    button.textContent = '找回' + (index ? '直聊页' : '主入口') + '旧草稿';
+    button.onclick = () => {
+      if (!button.isConnected || !window.confirm('旧草稿的接收方未确认。追加到给 ' + recipient + ' 的输入框？不会自动发送。\n\n' + text)) return;
+      const value = input.value ? input.value + '\n' + text : text;
+      const saved = draftStore.set('external', project, externalDraftId(agentId, target), value);
+      if (saved.persisted) draftStore.clear('external', project, key, text);
+      button.remove();
+      input.focus();
+    };
+    container.append(button);
+  });
 }
 
 function emptyProjectState(): WorkspaceProjectState {

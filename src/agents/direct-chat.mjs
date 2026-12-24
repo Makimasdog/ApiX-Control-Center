@@ -61,6 +61,7 @@ export function createDirectChatService(deps) {
     return {
       id: r.id, projectId: r.project_id, agentId: r.agent_id, title: r.title,
       messageCount: Number(r.message_count ?? 0), latestTurnStatus: r.latest_turn_status ?? null,
+      waitingForPermission: Boolean(activeHandles.get(r.running_turn_id)?.pending.size),
       createdAt: r.created_at, updatedAt: r.updated_at,
     };
   }
@@ -130,7 +131,8 @@ export function createDirectChatService(deps) {
   }
 
   const threadSelect = `SELECT t.*,(SELECT COUNT(*) FROM external_chat_messages m WHERE m.thread_id=t.id AND m.role='user') AS message_count,
-    (SELECT tt.status FROM external_chat_turns tt WHERE tt.thread_id=t.id ORDER BY tt.rowid DESC LIMIT 1) AS latest_turn_status
+    (SELECT tt.status FROM external_chat_turns tt WHERE tt.thread_id=t.id ORDER BY tt.rowid DESC LIMIT 1) AS latest_turn_status,
+    (SELECT tt.id FROM external_chat_turns tt WHERE tt.thread_id=t.id AND tt.status='running' LIMIT 1) AS running_turn_id
     FROM external_chat_threads t`;
 
   function listThreads(projectId) {
@@ -801,8 +803,10 @@ export function createDirectChatService(deps) {
     const newTurnId = randomUUID(), assistantMessageId = randomUUID(), stamp = now();
     const status = decision === 'allow' ? 'queued' : 'awaiting_approval';
     const promptHash = createHash('sha256').update(`${projectFor(projectId).path}\n${turn.agent_id}\n${turn.prompt}`).digest('hex');
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
+      const latest = row('SELECT id FROM external_chat_turns WHERE thread_id=? AND user_message_id=? ORDER BY rowid DESC LIMIT 1', turn.thread_id, turn.user_message_id);
+      if (latest?.id !== turn.id) fail('本次尝试已被重试取代，请查看最新回复', 409);
       db.prepare("INSERT INTO external_chat_messages(id,thread_id,role,content,status,created_at,updated_at) VALUES (?,?,'assistant','',?,?,?)").run(assistantMessageId, turn.thread_id, status, stamp, stamp);
       db.prepare(`INSERT INTO external_chat_turns(id,thread_id,project_id,agent_id,runtime,prompt,user_message_id,assistant_message_id,retry_of,status,permission_mode,manager_version,employee_version,prompt_hash,approved_by,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(

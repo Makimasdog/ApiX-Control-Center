@@ -1,4 +1,4 @@
-import { projectActivity, projectMemoryState, assistantContext, assistantContextCandidates, listProjectContextRules, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges, listAssistantCheckpoints, diffAssistantCheckpoints } from '../../control-plane.mjs';
+import { projectActivity, projectMemoryState, assistantContext, assistantContextCandidates, projectContextCandidates, listProjectContextRules, projectFileTree, projectFileContent, assistantProjectDiagnosis, conversationModel, listAgentProviders, envProviderCandidates, mcpServers, assistantOutput, assistantLogOutput, assistantDelivery, assistantDeliveryFile, chatHistory, taskDetails, searchMemories, workflowPack, listMailboxes, receiveMessages, messageDetails, messageThread, listCoordinationSessions, coordinationSessionDetails, coordinationCollaborationActivity, coordinationTimeline, permissionPolicy, managerSettings, searchCoordinationMemory, workflowSettings, readiness, inspectTaskDelivery, autonomySettings, assistantSession, assistantSessions, desktopWorkerRequests, assistantEvents, assistantChanges, listAssistantCheckpoints, diffAssistantCheckpoints } from '../../control-plane.mjs';
 import { browseFolders } from '../projects/project-folders.mjs';
 import { readAppVersionInfo, checkForAppUpdates } from './app-updates.mjs';
 import { BUILTIN_PROVIDERS } from '../../dist/src/models/model-providers.js';
@@ -59,6 +59,7 @@ export const projectQueryRoutes = [
   get(/^\/api\/permissions$/,({query})=>permissionPolicy(query.get('projectId'),query.get('subject')??'apix')),
   // 项目记忆状态与助手上下文
   get(/^\/api\/projects\/([^/]+)\/memory-state$/,({m})=>projectMemoryState(m[1])),
+  get(/^\/api\/projects\/([^/]+)\/context\/candidates$/,({m,query})=>projectContextCandidates(m[1],query.get('kind')??'file',query.get('q')??'')),
   get(/^\/api\/projects\/([^/]+)\/context-rules$/,({m})=>listProjectContextRules(m[1])),
   get(/^\/api\/assistant\/sessions\/([^/]+)\/context$/,({m})=>assistantContext(m[1])),
   get(/^\/api\/assistant\/sessions\/([^/]+)\/context\/control$/,({m})=>assistantContext(m[1])),

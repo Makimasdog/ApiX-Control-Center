@@ -1176,6 +1176,9 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
   min-width: 24px; height: 24px; padding: 0 5px; border: 0; border-radius: var(--r-xs);
   background: transparent; color: var(--text-muted); font-size: var(--fs-micro); cursor: pointer;
 }
+.file-tree-tool:is([data-tree-new-file], [data-tree-new-dir]) {
+  gap: 3px; white-space: nowrap; color: var(--text-secondary); font-size: var(--fs-caption);
+}
 .file-tree-tool .icon { width: 13px; height: 13px; }
 .file-tree-tool:hover, .file-tree-tool[aria-pressed="true"] {
   background: var(--surface-hover); color: var(--text-primary);
@@ -1287,7 +1290,7 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
   margin-bottom: 6px; padding-left: 2px;
 }
 .popover-mode-group {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px;
   padding: 2px; border-radius: var(--r-control); background: var(--surface-inset);
 }
 .popover-mode-btn {

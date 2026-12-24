@@ -12,7 +12,7 @@ mkdirSync(outDir, { recursive: true });
 
 const fixture = await startDeliveryFixture({
   name: '外部直聊演示项目',
-  runtimeEntries: { APIX_PI_ENTRY: piEntry },
+  runtimeEntries: { APIX_PI_ENTRY: piEntry, APIX_OMP_ENTRY: resolve('test/fake-acp-agent.mjs') },
   startupMs: 45000,
   requestMs: 30000,
 });
@@ -171,7 +171,7 @@ try {
   assert.equal(await input.inputValue(), '用户新输入草稿C不覆盖', '失败恢复绝不覆盖新草稿');
   assert((await workspace.locator('.dc-recovery').innerText()).length > 0);
   await workspace.locator('[data-dc-recover]').click();
-  assert.equal(await input.inputValue(), '恢复条原文B');
+  assert.equal(await input.inputValue(), '用户新输入草稿C不覆盖\n恢复条原文B');
   await page.unroute('**/api/projects/**/direct-chat/messages');
 
   // 6) 停止、失败后重试（不重复用户气泡）、空正文回复不锁
@@ -222,7 +222,42 @@ try {
   await rejectRow.getByRole('button', { name: '拒绝', exact: true }).click();
   await rejectRow.locator('.dc-turn-status', { hasText: '已停止' }).waitFor();
   assert.equal(spawnsForThread(approvalThread.id).length, 1, '拒绝后未新增进程');
+  await rejectRow.locator('[data-dc-retry]').click();
+  const replaced = workspace.locator('.chat-row.assistant', { hasText: '已被重试取代' });
+  await replaced.waitFor();
+  assert.equal(await replaced.locator('[data-dc-retry]').count(), 0);
+  await approvalRow.locator('[data-dc-approve]').click();
+  await approvalRow.locator('.dc-assistant-text', { hasText: '这条会被用户拒绝' }).waitFor();
+  assert.equal(spawnsForThread(approvalThread.id).length, 2);
+  assert.equal(await workspace.locator('[data-dc-retry]').count(), 0);
   assert.equal((await fixture.request('/api/snapshot')).tasks.length, 0, '审批直聊也不产生看板任务');
+
+  await setPolicy('runtime:omp', 'ask_approval');
+  await page.locator('#new-conversation').click();
+  await page.locator('#session-agent').selectOption('runtime:omp');
+  await input.fill('跨会话工具确认');
+  await sendBtn.click();
+  await approvalRow.locator('[data-dc-approve]').click();
+  const heading = workspace.locator('.conversation-switcher-heading span', { hasText: '等待工具授权' });
+  const pending = workspace.locator('[data-select-thread]', { hasText: '等待工具授权' });
+  await heading.waitFor();
+  await workspace.locator(`[data-select-thread="${approvalThread.id}"]`).click();
+  await replaced.waitFor();
+  await heading.waitFor({state: 'hidden'});
+  await pending.waitFor();
+  await page.reload();
+  await page.locator('[data-mode-jump="workspace"]').click();
+  await replaced.waitFor();
+  assert.equal(await replaced.locator('[data-dc-retry]').count(), 0);
+  await pending.waitFor();
+  assert.doesNotMatch(await pending.innerText(), /run_command|math\.test|隐藏参数/);
+  await pending.click();
+  await heading.waitFor();
+  await workspace.locator('.dc-foot-note:focus').waitFor();
+  await workspace.locator('[data-dc-permission][data-allow="yes"]').click();
+  await approvalRow.locator('.dc-assistant-text', { hasText: '通过' }).waitFor();
+  await pending.waitFor({state: 'hidden'});
+  await heading.waitFor({state: 'hidden'});
 
   await setPolicy('apix', 'full_access');
   await setPolicy('runtime:pi', 'read_only');
@@ -248,8 +283,17 @@ try {
   await page.locator(`[data-select-conversation="${legacyTask.conversationId}"]`).click();
   await workspace.locator('.dc-unknown-banner').waitFor({ state: 'visible' });
   assert(await sendBtn.isDisabled(), '老 unknown 任务式提交有明确保护');
+  assert(await page.locator('#session-agent').isDisabled());
+  assert.match(await input.getAttribute('aria-label'), /Pi/i);
+  await input.fill('旧任务专用');
   await workspace.getByRole('button', { name: '开启新外部直聊' }).click();
   await page.locator('#session-agent').selectOption('runtime:pi');
+  assert.equal(await input.inputValue(), '');
+  await input.fill('新建直聊专用');
+  await page.reload();
+  await page.locator('[data-mode-jump="workspace"]').click();
+  await page.locator('#session-agent').selectOption('runtime:pi');
+  assert.equal(await input.inputValue(), '新建直聊专用');
   assert(!(await sendBtn.isDisabled()), '一键开启新直聊后立即可发送');
   await input.fill('老 unknown 之后的新对话消息');
   await sendBtn.click();

@@ -4,6 +4,7 @@ import {
   createDraftStore,
   createWorkspaceStateStore,
   externalTargetCandidates,
+  externalDraftId,
   looksLikeSecret,
   sanitizeRelativePath,
 } from '../dist/web/workspace-continuity.js';
@@ -17,6 +18,29 @@ function memoryStorage() {
     dump() { return Object.fromEntries(map); },
   };
 }
+
+test('外部草稿按接收方和目标隔离，旧无主草稿保留且不会自动填入', () => {
+  const storage = memoryStorage();
+  const store = createDraftStore(storage);
+  for (const key of ['', 'dc:new']) store.set('external', 'p', key, '旧稿' + key);
+  for (const agent of ['runtime:pi', 'runtime:omp']) {
+    for (const target of ['', 'thread:1', 'thread:2', 'legacy:1']) {
+      const key = externalDraftId(agent, target);
+      assert.equal(store.get('external', 'p', key), '');
+      store.set('external', 'p', key, agent + target);
+      assert.equal(store.get('external', 'q', key), '');
+    }
+  }
+  const reload = createDraftStore(storage);
+  assert.equal(reload.get('external', 'p', externalDraftId('runtime:pi', '')), 'runtime:pi');
+  for (const key of ['', 'dc:new']) assert.equal(reload.get('external', 'p', key), '旧稿' + key);
+  const oldKey = store.keyFor('external', 'q', 'dc:new');
+  const secret = 'sk-' + 'x'.repeat(24);
+  storage.setItem(oldKey, secret);
+  assert.equal(reload.get('external', 'q', 'dc:new'), secret);
+  assert.equal(storage.getItem(oldKey), null);
+  assert.equal(reload.get('external', 'q', externalDraftId('runtime:pi', '')), '');
+});
 
 test('draft store isolates scopes, projects, and sessions across reloads', () => {
   const storage = memoryStorage();

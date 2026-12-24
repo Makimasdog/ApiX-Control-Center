@@ -44,10 +44,15 @@ export function mountWorkspaceTabs(
   function render() {
     back.disabled = recent.length < 2;
     const focused = list.contains(document.activeElement);
-    list.innerHTML = [...tabs].map(([id,tab]) => html`<div class="workspace-tab">
-      <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${tab.title}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${(tab.kind==='file'||tab.kind==='diff')?tab.title.split('/').pop():tab.title}</span>` + (dirtyTabs.has(id)?'<span class="workspace-tab-dirty" title="未保存">●</span>':'') +
-      '</button>' + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${tab.title}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>').join('');
+    list.innerHTML = [...tabs].map(([id,tab]) => {
+      const prefix = tab.kind==='file' ? '编辑 ' : tab.kind==='diff' ? (tab.id.startsWith('staged:') ? '已暂存差异 ' : '差异 ') : '';
+      const label = prefix + tab.title;
+      const dirty = dirtyTabs.has(id);
+      return html`<div class="workspace-tab">
+        <button type="button" role="tab" data-tab="${id}" aria-selected="${active===id}" tabindex="${active===id?0:-1}" title="${label}" aria-label="${label}${dirty?' 未保存':''}">
+          <svg class="icon" aria-hidden="true"><use href="#icon-${tab.kind==='diff'?'git-branch':tab.kind}"/></svg><span>${prefix}${prefix?tab.title.split('/').pop():tab.title}</span>` + (dirty?'<span class="workspace-tab-dirty" title="未保存">●</span>':'') +
+        '</button>' + (tab.id ? html`<button type="button" data-dismiss="${id}" tabindex="-1" aria-label="关闭 ${label}" title="关闭标签 (Delete)"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>` : '') + '</div>';
+    }).join('');
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
     if(focused) current?.focus({preventScroll:true});
     revealActive();

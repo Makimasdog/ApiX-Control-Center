@@ -1,3 +1,4 @@
+import {externalDraftId, showOldDrafts, type draftStore} from './workspace-continuity.js';
 import {supportsDirectChat} from './session-tools.js';
 import {html} from './html.js';
 
@@ -10,6 +11,7 @@ interface DirectThread {
   title: string;
   messageCount: number;
   latestTurnStatus: string | null;
+  waitingForPermission: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -48,19 +50,13 @@ interface DirectTurn {
 }
 interface ThreadState { thread: DirectThread; messages: DirectMessage[]; turns: DirectTurn[] }
 
-interface DraftStoreLike {
-  get(scope: 'external', projectId: string, sessionId?: string): string;
-  set(scope: 'external', projectId: string, sessionId: string, value: string): unknown;
-  clear(scope: 'external', projectId: string, sessionId?: string, expectedValue?: string): boolean;
-}
-
 interface DirectDeps {
   api: (path: string, body?: unknown) => Promise<any>;
   state: () => { data: any; projectId: string | null; selectedConversationId: string | null; currentPage: string };
   labels: Record<string, string>;
   sessionAccess: (data: any, projectId: string, agentId: string) => { enabled: boolean; label: string };
   canStartSession: (agent: any) => boolean;
-  draftStore: DraftStoreLike;
+  draftStore: typeof draftStore;
   toast: (message: string) => void;
   openTask: (id: string, showDetails?: boolean) => Promise<void>;
   refresh: () => Promise<boolean>;
@@ -103,7 +99,7 @@ interface BubbleNodes {
 interface RecoveryItem {
   requestId: string;
   projectId: string;
-  threadId: string | null;
+  draftId: string;
   text: string;
   error: string;
 }
@@ -142,35 +138,35 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   let disposed = false;
   const bubbles = new Map<string, BubbleNodes>();
   const recovery: RecoveryItem[] = [];
-  const draftPreference = new Map<string, string>();
+  let draftId = '';
+  const unsubscribe = deps.draftStore.onExternalChange((project, id, value) => {
+    if (project === lastProjectId && id === draftId && inputEl.value !== value) inputEl.value = value;
+  });
 
   if (lastProjectId && mode === 'direct') {
     selectedThreadId = localStorage.getItem(`apix.directChatThread:${lastProjectId}`) || null;
   }
 
-  const draftKey = (threadId: string | null) => `dc:${threadId ?? 'new'}`;
   const persistThreadSelection = (projectId: string | null) => {
     if (!projectId) return;
     if (selectedThreadId) localStorage.setItem(`apix.directChatThread:${projectId}`, selectedThreadId);
     else localStorage.removeItem(`apix.directChatThread:${projectId}`);
   };
 
-  function storeDraft(projectId: string, threadId: string | null, value: string) {
-    const key = draftKey(threadId);
-    const saved = deps.draftStore.set('external', projectId, key, value) as {persisted?: boolean} | undefined;
-    const memoryKey = `${projectId}:${key}`;
-    if (value && !saved?.persisted) draftPreference.set(memoryKey, value);
-    else draftPreference.delete(memoryKey);
+  function bindDraft(agentId: string, target: string) {
+    const next = lastProjectId && agentId ? externalDraftId(agentId, target) : '';
+    inputEl.disabled = !next;
+    if (next !== draftId) {
+      draftId = next;
+      inputEl.value = next ? deps.draftStore.get('external', lastProjectId!, next) : '';
+    }
+    if (next) showOldDrafts(statusEl, inputEl, lastProjectId!, agentId, target, agentName(agentId));
   }
 
   function saveDraft() {
-    // 项目切换时全局项目 ID 可能已经更新，输入框仍属于上一次渲染的项目。
-    if (lastProjectId && mode === 'direct') storeDraft(lastProjectId, selectedThreadId, inputEl.value);
-  }
-
-  function readDraft(projectId: string, threadId: string | null) {
-    const memoryKey = `${projectId}:${draftKey(threadId)}`;
-    return draftPreference.has(memoryKey) ? draftPreference.get(memoryKey)! : deps.draftStore.get('external', projectId, draftKey(threadId));
+    if (!lastProjectId || !draftId) return;
+    const saved = deps.draftStore.set('external', lastProjectId, draftId, inputEl.value);
+    if (saved.reason === 'secret') deps.toast('检测到疑似密钥，草稿仅在当前页保留，不写入本地存储');
   }
 
   function closeStream() {
@@ -191,7 +187,9 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
 
   function applySnapshot(snapshot: ThreadState) {
     if (!snapshot?.thread || snapshot.thread.id !== selectedThreadId) return;
+    if (snapshot.thread.projectId !== deps.state().projectId) return;
     currentState = snapshot;
+    syncComposerControls();
     upsertThreadSummary(snapshot);
     scheduleRender();
   }
@@ -203,6 +201,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
       ...snapshot.thread,
       messageCount: snapshot.messages.filter(m => m.role === 'user').length,
       latestTurnStatus: latest?.status ?? null,
+      waitingForPermission: snapshot.turns.some(turn => turn.permission),
     };
     if (index >= 0) threads[index] = {...threads[index]!, ...next};
     else threads = [next, ...threads];
@@ -256,12 +255,12 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     };
   }
 
-  async function loadThreads(projectId: string, quiet = false) {
+  async function loadThreads(projectId: string) {
     try {
       const result = await deps.api(`/api/projects/${enc(projectId)}/direct-chat/threads`);
       if (deps.state().projectId !== projectId) return;
       threads = Array.isArray(result.threads) ? result.threads : [];
-      if (!quiet || mode === 'direct') renderThreadPillsOnly();
+      renderThreadPillsOnly();
     } catch { /* 临时网络失败由下一轮或快照恢复 */ }
   }
 
@@ -280,7 +279,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   function handleProjectContext() {
     const projectId = deps.state().projectId;
     if (projectId === lastProjectId) return;
-    saveDraft();
+    draftId = '';
+    inputEl.value = '';
     lastProjectId = projectId;
     loadGeneration++;
     closeStream();
@@ -291,7 +291,6 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     mode = state.selectedConversationId ? 'legacy' : 'direct';
     selectedThreadId = projectId && mode === 'direct' ? (localStorage.getItem(`apix.directChatThread:${projectId}`) || null) : null;
     if (projectId && mode === 'direct') {
-      inputEl.value = readDraft(projectId, selectedThreadId);
       void (async () => {
         await loadThreads(projectId);
         if (deps.state().projectId !== projectId || mode !== 'direct') return;
@@ -336,7 +335,10 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     if (mode === 'direct') {
       const list = deps.state().data.agentConnections.filter(supportsDirectChat);
       agentSelect.disabled = !!selectedThreadId || !projectId || !list.length;
-      if (boundAgentId) {
+      if (selectedThreadId && !boundAgentId) {
+        delete agentSelect.dataset.dcBound;
+        agentSelect.replaceChildren(new Option('正在确认接收方', ''));
+      } else if (boundAgentId) {
         const optionMarkup = `<option value="${esc(boundAgentId)}">${esc(agentName(boundAgentId))}</option>`;
         if (agentSelect.dataset.dcBound !== optionMarkup) {
           agentSelect.innerHTML = optionMarkup;
@@ -355,9 +357,10 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
           agentSelect.dataset.dcDraftProject = projectId ?? '';
         }
       }
-      const agentId = boundAgentId ?? agentSelect.value;
+      const agentId = selectedThreadId ? boundAgentId ?? '' : agentSelect.value;
       const access = permissionLabel(agentId);
-      statusEl.textContent = access.chatLabel;
+      statusEl.textContent = selectedThreadId ? '会话已绑定接收方，切换请新建直聊 · ' + access.chatLabel : access.chatLabel;
+      bindDraft(agentId, selectedThreadId ? 'thread:' + selectedThreadId : '');
       if (!agentId || !access.enabled || candidates().some((agent: any) => !supportsDirectChat(agent))) {
         const settings = document.createElement('button');
         settings.type = 'button';
@@ -367,15 +370,24 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
         statusEl.append(settings);
       }
       sendButton.disabled = !projectId || !agentId || !access.enabled || posting > 0;
-      sendButton.setAttribute('aria-label', '发送消息');
-      sendButton.title = '发送消息（Enter 发送，Shift+Enter 换行）';
-      inputEl.setAttribute('aria-label', '消息内容');
-      inputEl.placeholder = '输入消息，Enter 发送，Shift+Enter 换行…';
+      const recipient = agentId ? agentName(agentId) : '待确认的接收方';
+      sendButton.setAttribute('aria-label', '发送给 ' + recipient);
+      sendButton.title = '发送给 ' + recipient + '（Enter 发送，Shift+Enter 换行）';
+      inputEl.setAttribute('aria-label', '给 ' + recipient + ' 的消息');
+      inputEl.placeholder = '给 ' + recipient + ' 发消息，Enter 发送，Shift+Enter 换行…';
     } else {
       delete agentSelect.dataset.dcDraftProject;
-      inputEl.setAttribute('aria-label', '任务内容');
-      inputEl.placeholder = '输入要交给 外部 Agent 的任务…';
-      sendButton.setAttribute('aria-label', '提交本轮');
+      delete agentSelect.dataset.dcBound;
+      const conversation = deps.state().selectedConversationId;
+      const latest = deps.state().data.tasks.find((task: any) => task.project_id === projectId && task.conversation_id === conversation);
+      const agentId = conversation && latest?.employee_id === agentSelect.value ? agentSelect.value : '';
+      const recipient = agentId ? agentName(agentId) : '待确认的接收方';
+      statusEl.querySelectorAll('[data-old-draft]').forEach(node => node.remove());
+      bindDraft(agentId, 'legacy:' + conversation);
+      inputEl.setAttribute('aria-label', '给 ' + recipient + ' 的任务');
+      inputEl.placeholder = '旧会话绑定 ' + recipient + '，切换请新建直聊';
+      sendButton.title = '提交给 ' + recipient;
+      sendButton.setAttribute('aria-label', sendButton.title);
     }
   }
 
@@ -388,12 +400,14 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     return String(value).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]!));
   }
 
-  function threadStatusLabel(status: string | null) {
+  function threadStatusLabel(thread: DirectThread) {
+    if (thread.waitingForPermission) return '等待工具授权 · 去处理';
+    const status = thread.latestTurnStatus;
     return status ? (statusText[status] ?? status) : '新对话';
   }
 
   function directGroupHtml(pressed: boolean) {
-    const list = threads.map(t => html`<div class="conversation-pill ${pressed && t.id === selectedThreadId ? 'selected' : ''}" data-dc-thread-pill="${t.id}"><button type="button" data-select-thread="${t.id}" aria-pressed="${pressed && t.id === selectedThreadId}"><strong>${t.title}</strong><span data-dc-thread-meta="${t.id}">${threadStatusLabel(t.latestTurnStatus)} · ${t.messageCount} 轮</span></button></div>`);
+    const list = threads.map(t => html`<div class="conversation-pill ${pressed && t.id === selectedThreadId ? 'selected' : ''}" data-dc-thread-pill="${t.id}"><button type="button" data-select-thread="${t.id}" aria-pressed="${pressed && t.id === selectedThreadId}"><strong>${t.title}</strong><span data-dc-thread-meta="${t.id}">${threadStatusLabel(t)} · ${t.messageCount} 轮</span></button></div>`);
     const bodyMarkup = list.length ? list.join('') : '<div class="dc-group-empty">暂无消息直聊，直接输入第一句即可开始。</div>';
     return '<div class="dc-side-group" data-dc-side="direct"><div class="dc-group-label">消息直聊</div>' + bodyMarkup + '</div>';
   }
@@ -401,23 +415,23 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   function renderThreadPillsOnly() {
     const projectId = deps.state().projectId;
     if (!projectId) return;
+    for (const wrapper of listEl.querySelectorAll<HTMLElement>('[data-dc-thread-pill]')) {
+      const id = wrapper.dataset.dcThreadPill!;
+      const t = threads.find(item => item.id === id);
+      if (!t) continue;
+      const selected = mode === 'direct' && selectedThreadId === id;
+      wrapper.classList.toggle('selected', selected);
+      const btn = wrapper.querySelector('button');
+      btn?.setAttribute('aria-pressed', String(selected));
+      const meta = wrapper.querySelector(`[data-dc-thread-meta="${id}"]`);
+      if (meta && meta.textContent !== `${threadStatusLabel(t)} · ${t.messageCount} 轮`) meta.textContent = `${threadStatusLabel(t)} · ${t.messageCount} 轮`;
+    }
     if (mode === 'direct') {
-      for (const wrapper of listEl.querySelectorAll<HTMLElement>('[data-dc-thread-pill]')) {
-        const id = wrapper.dataset.dcThreadPill!;
-        const t = threads.find(item => item.id === id);
-        if (!t) continue;
-        const selected = selectedThreadId === id;
-        wrapper.classList.toggle('selected', selected);
-        const btn = wrapper.querySelector('button');
-        btn?.setAttribute('aria-pressed', String(selected));
-        const meta = wrapper.querySelector(`[data-dc-thread-meta="${id}"]`);
-        if (meta && meta.textContent !== `${threadStatusLabel(t.latestTurnStatus)} · ${t.messageCount} 轮`) meta.textContent = `${threadStatusLabel(t.latestTurnStatus)} · ${t.messageCount} 轮`;
-      }
       const nameEl = $('#conversation-name');
       const currentTitle = selectedThreadId ? (currentState?.thread.id === selectedThreadId ? currentState.thread.title : threads.find(t => t.id === selectedThreadId)?.title) : null;
       if (nameEl && currentTitle) nameEl.textContent = currentTitle;
       const sub = $('.conversation-switcher-heading span');
-      if (sub) sub.textContent = selectedThreadId ? (streamConnected ? '独立会话 · 实时连接' : '独立会话 · 重连恢复中') : '独立会话 · 尚未创建';
+      if (sub) sub.textContent = currentState?.turns.some(turn => turn.permission) ? '等待工具授权' : selectedThreadId ? (streamConnected ? '独立会话 · 实时连接' : '独立会话 · 重连恢复中') : '独立会话 · 尚未创建';
     }
   }
 
@@ -529,12 +543,12 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     return {row, status, retryTag, thinkingDetails, thinkingText, toolsWrap, body, placeholder, errorBox, footer, signature: '', actionSignature: ''};
   }
 
-  function updateAssistantBubble(nodes: BubbleNodes, message: DirectMessage, turn: DirectTurn | undefined) {
+  function updateAssistantBubble(nodes: BubbleNodes, message: DirectMessage, turn: DirectTurn | undefined, superseded: boolean) {
     const statusLabel = turn ? statusText[turn.status] ?? turn.status : statusText[message.status] ?? message.status;
     nodes.status.textContent = turn?.permission ? '等待工具授权' : statusLabel;
     nodes.status.dataset.status = turn?.status ?? message.status;
-    nodes.retryTag.textContent = turn?.retryOf ? '重试上一轮的回复' : '';
-    nodes.retryTag.hidden = !turn?.retryOf;
+    nodes.retryTag.textContent = superseded ? '已被重试取代' : turn?.retryOf ? '重试上一轮的回复' : '';
+    nodes.retryTag.hidden = !superseded && !turn?.retryOf;
 
     const live = turn?.status === 'running' || turn?.status === 'stopping';
     const progress = nodes.thinkingDetails;
@@ -545,7 +559,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     }
     const label = message.tools.length ? '工具调用 ' + message.tools.length + ' 次' : message.thinking || '正在等待回复';
     nodes.thinkingText.textContent = label;
-    const signature = JSON.stringify([message.version, turn?.status, turn?.version, turn?.queueReason, turn?.error, turn?.retryOf]);
+    const signature = JSON.stringify([message.version, turn?.status, turn?.version, turn?.queueReason, turn?.error, turn?.retryOf, superseded]);
     if (nodes.signature !== signature) {
       const openTools = new Map([...nodes.toolsWrap.querySelectorAll<HTMLDetailsElement>('details')].map(d => [d.dataset.toolId, d.open]));
       if (message.tools.length) {
@@ -574,19 +588,19 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
       else nodes.placeholder.textContent = turn?.status === 'completed' ? '本轮已结束（模型未返回文字），可以直接发送下一句。' : '';
 
       nodes.errorBox.hidden = !turn || !['failed', 'unknown'].includes(turn.status);
-      if (turn?.status === 'failed') nodes.errorBox.textContent = `运行失败：${turn.error || message.error || '未收到完整结果'}。可直接重试本轮，或在下方继续发送新消息。`;
-      else if (turn?.status === 'unknown') nodes.errorBox.textContent = `状态未知：${turn.error || '尚未确认进程最终状态'}。不会自动重放；可开启新对话继续聊，或在原进程退出后重试。`;
+      if (turn?.status === 'failed') nodes.errorBox.textContent = `运行失败：${turn.error || message.error || '未收到完整结果'}。${superseded ? '' : '可直接重试本轮，或在下方继续发送新消息。'}`;
+      else if (turn?.status === 'unknown') nodes.errorBox.textContent = `状态未知：${turn.error || '尚未确认进程最终状态'}。${superseded ? '' : '不会自动重放；可开启新对话继续聊，或在原进程退出后重试。'}`;
       nodes.signature = signature;
     }
 
-    const actionSignature = turn ? `${turn.id}:${turn.status}:${turn.version}:${posting}` : message.status;
+    const actionSignature = turn ? `${turn.id}:${turn.status}:${turn.version}:${posting}:${superseded}` : message.status;
     if (nodes.actionSignature === actionSignature) return;
     nodes.actionSignature = actionSignature;
-    if (!turn) { nodes.footer.replaceChildren(); return; }
+    if (!turn || (superseded && ['failed', 'cancelled', 'unknown'].includes(turn.status))) { nodes.footer.replaceChildren(); return; }
     if (turn.status === 'awaiting_approval') {
       nodes.footer.innerHTML = html`<button type="button" class="primary-button dc-btn" data-dc-approve="${turn.id}">批准并运行</button><button type="button" class="outline-button dc-btn" data-dc-reject="${turn.id}">拒绝</button><span class="dc-foot-note">未启动进程 · 批准前不会执行任何工具</span>`;
     } else if (turn.permission && turn.status === 'running') {
-      nodes.footer.innerHTML = html`<span class="dc-foot-note">请求执行：${turn.permission.summary}</span><button type="button" class="primary-button dc-btn" data-dc-permission="${turn.id}" data-request="${turn.permission.id}" data-allow="yes">仅允许这次</button><button type="button" class="outline-button dc-btn" data-dc-permission="${turn.id}" data-request="${turn.permission.id}">拒绝这次</button><button type="button" class="outline-button dc-btn" data-dc-stop="${turn.id}">停止本轮</button>`;
+      nodes.footer.innerHTML = html`<span class="dc-foot-note" tabindex="-1">请求执行：${turn.permission.summary}</span><button type="button" class="primary-button dc-btn" data-dc-permission="${turn.id}" data-request="${turn.permission.id}" data-allow="yes">仅允许这次</button><button type="button" class="outline-button dc-btn" data-dc-permission="${turn.id}" data-request="${turn.permission.id}">拒绝这次</button><button type="button" class="outline-button dc-btn" data-dc-stop="${turn.id}">停止本轮</button>`;
     } else if (turn.status === 'running' || turn.status === 'stopping') {
       nodes.footer.innerHTML = html`<button type="button" class="outline-button dc-btn" data-dc-stop="${turn.id}" ${turn.status === 'stopping' ? 'disabled' : ''}>${turn.status === 'stopping' ? '等待退出确认…' : '停止本轮'}</button>`;
     } else if (turn.status === 'queued') {
@@ -598,11 +612,11 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
 
   function renderRecoveryItems(desired: HTMLElement[]) {
     const projectId = deps.state().projectId;
-    for (const item of recovery.filter(r => r.projectId === projectId && r.threadId === selectedThreadId)) {
+    for (const item of recovery.filter(r => r.projectId === projectId && r.draftId === draftId)) {
       const node = document.createElement('div');
       node.className = 'dc-recovery';
       node.dataset.recoveryId = item.requestId;
-      node.innerHTML = html`<div><strong>上一条消息未能发出</strong><p>${item.error}</p></div><div class="dc-recovery-actions"><button type="button" class="outline-button dc-btn" data-dc-recover="${item.requestId}">恢复草稿到输入框</button><button type="button" class="text-action" data-dc-dismiss-recovery="${item.requestId}">忽略</button></div>`;
+      node.innerHTML = html`<div><strong>上一条消息未能发出</strong><p>${item.error}</p></div><div class="dc-recovery-actions"><button type="button" class="outline-button dc-btn" data-dc-recover="${item.requestId}">追加未发消息到输入框</button><button type="button" class="text-action" data-dc-dismiss-recovery="${item.requestId}">忽略</button></div>`;
       desired.push(node);
     }
   }
@@ -634,7 +648,11 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     const state = currentState && selectedThreadId && currentState.thread.id === selectedThreadId ? currentState : null;
     const messages = state?.messages ?? [];
     const turnsByAssistant = new Map<string, DirectTurn>();
-    for (const turn of state?.turns ?? []) if (turn.assistantMessageId) turnsByAssistant.set(turn.assistantMessageId, turn);
+    const latestByUser = new Map<string, string>();
+    for (const turn of state?.turns ?? []) {
+      if (turn.assistantMessageId) turnsByAssistant.set(turn.assistantMessageId, turn);
+      if (turn.userMessageId) latestByUser.set(turn.userMessageId, turn.id);
+    }
 
     const desired: HTMLElement[] = [];
     if (!projectId || !selectedThreadId || !messages.length) {
@@ -653,7 +671,11 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
           nodes = buildBubble(message);
           bubbles.set(message.id, nodes);
         }
-        if (message.role === 'assistant') updateAssistantBubble(nodes, message, turnsByAssistant.get(message.id));
+        if (message.role === 'assistant') {
+          const turn = turnsByAssistant.get(message.id);
+          const superseded = !!turn?.userMessageId && latestByUser.get(turn.userMessageId) !== turn.id;
+          updateAssistantBubble(nodes, message, turn, superseded);
+        }
         desired.push(nodes.row);
       }
       const alive = new Set(messages.map(m => m.id));
@@ -713,7 +735,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   }
 
   async function selectThread(id: string): Promise<void> {
-    saveDraft();
+    if (deps.state().selectedConversationId) deps.selectLegacy(null);
     mode = 'direct';
     selectedThreadId = id;
     bubbles.clear();
@@ -721,7 +743,6 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     lastSidebarMarkup = '';
     const projectId = deps.state().projectId;
     persistThreadSelection(projectId);
-    if (projectId) inputEl.value = readDraft(projectId, id);
     renderSidebar();
     renderMain();
     if (projectId) {
@@ -732,7 +753,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   }
 
   function newDraft() {
-    saveDraft();
+    if (deps.state().selectedConversationId) deps.selectLegacy(null);
     mode = 'direct';
     selectedThreadId = null;
     currentState = null;
@@ -740,15 +761,12 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     lastSidebarMarkup = '';
     closeStream();
     persistThreadSelection(deps.state().projectId);
-    const projectId = deps.state().projectId;
-    inputEl.value = projectId ? readDraft(projectId, null) : '';
     renderSidebar();
     renderMain();
     inputEl.focus();
   }
 
   function beforeLegacySelect(id: string | null) {
-    if (mode === 'direct') saveDraft();
     if (id != null) {
       mode = 'legacy';
       closeStream();
@@ -764,15 +782,16 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     const text = inputEl.value, content = text.trim();
     if (!content) return;
     const threadIdAtSend = selectedThreadId;
-    const agentId = currentBoundAgentId() ?? agentSelect.value;
+    const agentId = selectedThreadId ? currentBoundAgentId() : agentSelect.value;
+    const sentId = draftId;
+    if (!agentId || posting || sentId !== externalDraftId(agentId, threadIdAtSend ? 'thread:' + threadIdAtSend : '')) return;
     const access = permissionLabel(agentId);
     if (!access.enabled) { deps.toast(access.chatLabel); return; }
-    if (!agentId) { deps.toast('请选择外部 Agent'); return; }
 
     const requestId = crypto.randomUUID();
     // 乐观发送：点击/回车瞬间立即清空输入框与草稿，不等任何后端确认。
     inputEl.value = '';
-    storeDraft(projectId, threadIdAtSend, '');
+    deps.draftStore.clear('external', projectId, sentId, text);
     posting++;
     syncComposerControls();
 
@@ -780,13 +799,17 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
       const created = await deps.api(`/api/projects/${enc(projectId)}/direct-chat/messages`, {
         threadId: threadIdAtSend, agentId, content, requestId,
       });
-      await loadThreads(projectId, true);
-      if (deps.state().projectId === projectId && mode === 'direct' && selectedThreadId === threadIdAtSend) {
+      await loadThreads(projectId);
+      if (deps.state().projectId === projectId && mode === 'direct' && selectedThreadId === threadIdAtSend && draftId === sentId) {
         if (threadIdAtSend === null) {
-          storeDraft(projectId, created.threadId, inputEl.value);
-          storeDraft(projectId, null, '');
+          const next = externalDraftId(agentId, 'thread:' + created.threadId);
+          if (inputEl.value) deps.draftStore.set('external', projectId, next, inputEl.value);
+          deps.draftStore.clear('external', projectId, sentId);
+          draftId = next;
+          inputEl.value = deps.draftStore.get('external', projectId, next);
         }
         selectedThreadId = created.threadId;
+        syncComposerControls();
         persistThreadSelection(projectId);
         bubbles.clear();
         lastSidebarMarkup = '';
@@ -798,14 +821,12 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
       }
     } catch (error) {
       const message = (error as Error).message || '网络请求失败';
-      const sameContext = deps.state().projectId === projectId && mode === 'direct' && selectedThreadId === threadIdAtSend;
-      // 输入框仍为空白才自动回填；用户已输入新草稿时绝不覆盖，放入恢复卡片。
-      if (sameContext && inputEl.value === '') {
-        inputEl.value = text;
-        storeDraft(projectId, threadIdAtSend, text);
+      // 即便已切换接收方，也只回填发送时的空草稿。
+      if (!deps.draftStore.get('external', projectId, sentId)) {
+        deps.draftStore.set('external', projectId, sentId, text);
         deps.toast(`发送失败，草稿已回填：${message}`);
       } else {
-        recovery.push({requestId, projectId, threadId: threadIdAtSend, text, error: message});
+        recovery.push({requestId, projectId, draftId: sentId, text, error: message});
         renderMain();
         deps.toast('发送失败，原草稿已保留在恢复条中，未覆盖你的新草稿');
       }
@@ -882,7 +903,13 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     event.preventDefault();
     event.stopPropagation();
     const id = target.dataset.selectThread!;
-    void selectThread(id).then(() => deps.goWorkspace());
+    void selectThread(id).then(() => {
+      if (selectedThreadId !== id || mode !== 'direct') return;
+      deps.goWorkspace();
+      const request = chatList.querySelector<HTMLElement>('.dc-foot-note[tabindex]');
+      request?.focus();
+      request?.scrollIntoView({block: 'center'});
+    });
   });
 
   // 统一处理所有消息流内动作按钮
@@ -910,8 +937,11 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
           if (selectedThreadId) await loadThread(projectId, selectedThreadId, true);
         } else if (d.dcRetry && projectId) {
           target.disabled = true;
-          await deps.api(`/api/projects/${enc(projectId)}/direct-chat/turns/${enc(d.dcRetry)}/retry`, {});
-          if (selectedThreadId) await loadThread(projectId, selectedThreadId, true);
+          try {
+            await deps.api(`/api/projects/${enc(projectId)}/direct-chat/turns/${enc(d.dcRetry)}/retry`, {});
+          } finally {
+            if (selectedThreadId && deps.state().projectId === projectId) await loadThread(projectId, selectedThreadId, true);
+          }
         } else if (d.dcNewChat) {
           newDraft();
         } else if (d.dcViewLegacy) {
@@ -919,10 +949,9 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
         } else if (d.dcRecover) {
           const index = recovery.findIndex(r => r.requestId === d.dcRecover);
           const item = index >= 0 ? recovery[index] : undefined;
-          if (item) {
-            if (selectedThreadId !== item.threadId) await selectThreadOrDraft(item.threadId);
-            inputEl.value = item.text;
-            storeDraft(item.projectId, item.threadId, item.text);
+          if (item && item.projectId === deps.state().projectId && item.draftId === draftId) {
+            inputEl.value += (inputEl.value ? '\n' : '') + item.text;
+            saveDraft();
             recovery.splice(recovery.findIndex(r => r.requestId === item.requestId), 1);
             renderMain();
             inputEl.focus();
@@ -941,12 +970,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   const delegated = (event: MouseEvent) => { void actionHandler(event); };
   document.addEventListener('click', delegated);
 
-  async function selectThreadOrDraft(id: string | null) {
-    if (id) await selectThread(id); else newDraft();
-  }
-
-  agentSelect.addEventListener('change', () => { if (mode === 'direct') syncComposerControls(); });
-  inputEl.addEventListener('input', () => { if (mode === 'direct') saveDraft(); });
+  agentSelect.addEventListener('change', () => { if (mode === 'direct') renderMain(); });
+  inputEl.addEventListener('input', saveDraft);
 
   document.addEventListener('apix:snapshot', () => {
     if (disposed) return;
@@ -967,7 +992,7 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     if (disposed) return;
     const state = deps.state();
     if (!state.projectId) return;
-    void loadThreads(state.projectId, true);
+    void loadThreads(state.projectId);
     if (mode === 'direct' && selectedThreadId && state.currentPage === 'workspace') {
       if (!stream || stream.readyState !== EventSource.OPEN) {
         void loadThread(state.projectId, selectedThreadId, true);
@@ -979,9 +1004,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
   void (async () => {
     const projectId = deps.state().projectId;
     if (projectId) {
-      await loadThreads(projectId, true);
+      await loadThreads(projectId);
       if (mode === 'direct') {
-        inputEl.value = readDraft(projectId, selectedThreadId);
         if (selectedThreadId) await loadThread(projectId, selectedThreadId, true);
         openStream();
       }
@@ -997,6 +1021,8 @@ export function mountDirectChat(deps: DirectDeps): DirectChatController {
     beforeLegacySelect, saveDraft, submit, renderSidebar, renderMain,
     dispose() {
       disposed = true;
+      unsubscribe();
+      inputEl.removeEventListener('input', saveDraft);
       clearInterval(maintenance);
       closeStream();
       document.removeEventListener('click', delegated);

@@ -42,6 +42,7 @@ type EditorBuffer = {
   savedContent: string;
   version: string;
   dirty: boolean;
+  saveState?: 'saving' | 'saved';
   readOnly: boolean;
   readonlyReason: string;
   sensitive: boolean;
@@ -120,7 +121,7 @@ export function mountProjectEditor(
   options: {
     onClose?: () => void;
     onDirtyChange?: (path: string, dirty: boolean) => void;
-    onSaved?: (path: string, version: string) => void;
+    onSaved?: (path: string, version: string, projectId: string) => void;
     onInsertDraft?: (snippet: string, actionLabel: string) => void;
     onStatus?: (message: string) => void;
   } = {},
@@ -133,7 +134,7 @@ export function mountProjectEditor(
           <span class="editor-dirty-dot" data-editor-dirty hidden title="有未保存更改">●</span>
           <span class="editor-readonly-badge" data-editor-readonly hidden>只读</span>
         </div>
-        <small data-editor-meta></small>
+        <small data-editor-meta role="status"></small>
       </div>
       <div class="file-preview-actions editor-actions">
         <button type="button" class="file-tree-tool editor-action-btn" data-editor-md-toggle hidden title="切换 Markdown / SVG 预览与源码">预览</button>
@@ -265,12 +266,15 @@ export function mountProjectEditor(
     dirtyEl.hidden = !buf.dirty;
     readonlyEl.hidden = !buf.readOnly;
     const parts = [buf.language, formatSize(buf.size)];
-    if (buf.dirty) parts.push('未保存');
+    if (buf.saveState === 'saving') parts.push('保存中…');
+    else if (buf.dirty) parts.push('未保存');
+    else if (buf.saveState === 'saved') parts.push('已保存');
     if (buf.sensitive) parts.push('敏感文件已保护');
     else if (buf.binary) parts.push('二进制文件');
-    metaEl.textContent = parts.join(' · ');
-    saveBtn.disabled = buf.readOnly || !buf.dirty;
-    reloadBtn.disabled = false;
+    const meta = parts.join(' · ');
+    if (metaEl.textContent !== meta) metaEl.textContent = meta;
+    saveBtn.disabled = buf.readOnly || !buf.dirty || buf.saveState === 'saving';
+    reloadBtn.disabled = buf.saveState === 'saving';
     copyBtn.disabled = buf.binary || buf.sensitive;
     const kind = readerKindFromPath(buf.path);
     mdToggleBtn.hidden = Boolean(buf.sensitive || (kind !== 'markdown' && kind !== 'svg'));
@@ -530,7 +534,8 @@ export function mountProjectEditor(
     const existing = buffers.get(key);
     const readOnly = Boolean(payload.readOnly || payload.binary || payload.sensitive || payload.truncated);
     if (existing) {
-      if (!existing.dirty) {
+      if (!existing.dirty && existing.saveState !== 'saving') {
+        if (existing.version !== payload.version) existing.saveState = undefined;
         existing.savedContent = payload.content;
         existing.pendingContent = payload.content;
         existing.version = payload.version ?? '';
@@ -753,7 +758,11 @@ export function mountProjectEditor(
 
   async function saveBuffer(buf: EditorBuffer | undefined, force: boolean): Promise<boolean> {
     if (!buf || buf.readOnly || buf.sensitive || buf.binary || !buf.model) return false;
+    if (buf.saveState === 'saving') return false;
+    const key = bufferKey(buf.projectId, buf.path);
     const content = buf.model.getValue();
+    buf.saveState = 'saving';
+    updateHeader();
     try {
       const res = await fetch(`/api/projects/${encodeURIComponent(buf.projectId)}/files/save`, {
         method: 'POST',
@@ -766,6 +775,7 @@ export function mountProjectEditor(
         }),
       });
       const data = await res.json();
+      if (buffers.get(key) !== buf) return false;
       if (res.status === 409 && data.code === 'VERSION_CONFLICT') {
         buf.conflict = {
           message: data.error ?? '文件已在磁盘上被修改',
@@ -782,30 +792,38 @@ export function mountProjectEditor(
       buf.dirty = buf.model.getValue() !== content;
       buf.conflict = null;
       options.onDirtyChange?.(buf.path, buf.dirty);
-      options.onSaved?.(buf.path, data.version);
-      options.onStatus?.(`已保存：${buf.path}`);
-      updateHeader();
+      buf.saveState = 'saved';
+      options.onSaved?.(buf.path, data.version, buf.projectId);
+      options.onStatus?.(buf.dirty ? `已保存：${buf.path}，后续修改尚未保存` : `已保存：${buf.path}`);
       void refreshGitMarkers();
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       options.onStatus?.(`保存失败：${message}`);
       return false;
+    } finally {
+      if (buf.saveState === 'saving') buf.saveState = undefined;
+      if (getActiveBuffer() === buf) updateHeader();
     }
   }
 
   async function reloadActive(): Promise<void> {
     const buf = getActiveBuffer();
-    if (!buf) return;
+    if (!buf || buf.saveState === 'saving') return;
     if (buf.dirty && !window.confirm(`「${buf.path}」有未保存的更改，确定重新加载并放弃本地草稿吗？`)) {
       return;
     }
+    const version = buf.version;
+    const content = buf.model?.getValue();
     try {
       const res = await fetch(
         `/api/projects/${encodeURIComponent(buf.projectId)}/files/content?path=${encodeURIComponent(buf.path)}`,
       );
       const data = (await res.json()) as EditorFilePayload & { error?: string };
+      const active = getActiveBuffer();
+      if (active !== buf || active.saveState === 'saving' || buf.version !== version || buf.model?.getValue() !== content) return;
       if (!res.ok) throw new Error(data.error ?? '重新加载失败');
+      buf.saveState = undefined;
       buf.savedContent = data.content;
       buf.pendingContent = data.content;
       buf.version = data.version ?? '';

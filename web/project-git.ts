@@ -73,6 +73,7 @@ export type ProjectGitController = {
   isOpen(): boolean;
   toggle(): void;
   refresh(): Promise<void>;
+  fileSaved(id: string, path: string): void;
   openDiff(path: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict', restore?: boolean): Promise<void>;
   closeDiff(): void;
 };
@@ -470,16 +471,14 @@ export function mountProjectGit(
       diffEl.classList.add('has-file-reader');
       diffEl.innerHTML = headerMarkup;
       diffEl.append(gitReaderWrap);
-      const diffKey = `${d.scope}|${d.binary}|${d.diff.length}|${d.truncated}|${status?.stateToken ?? ''}`;
+      // 同路径等长改写时 Git 状态可能不变，每次接受的新差异都要刷新阅读器。
       gitReader.setTarget({
         source: { type: 'git', projectId, path: d.path, scope: d.scope },
         showDiff: true,
         defaultMode: 'preview',
-        cacheKey: status?.stateToken ?? '',
+        cacheKey: String(diffGen),
         renderDiff(container) {
-          if (container.dataset.diffKey === diffKey && container.childElementCount > 0) return;
           container.innerHTML = diffMarkupFor(d);
-          container.dataset.diffKey = diffKey;
         },
       });
       return;
@@ -612,8 +611,6 @@ export function mountProjectGit(
       return;
     }
     if (!projectId) return;
-    const id = projectId;
-    const gen = ++diffGen;
     selectedKey = `${scope}:${filePath}`;
     currentDiff = null;
     currentConflict = null;
@@ -625,6 +622,12 @@ export function mountProjectGit(
     }
     renderBody();
     diffEl.innerHTML = '<div class="file-preview-empty">正在读取差异…</div>';
+    await loadDiff(filePath, scope, restore);
+  }
+
+  async function loadDiff(filePath: string, scope: 'staged' | 'unstaged' | 'untracked', restore = false) {
+    const id = projectId;
+    const gen = ++diffGen;
     try {
       const data = await requestJson<GitDiffPayload>(
         `/api/projects/${encodeURIComponent(id)}/git/diff?path=${encodeURIComponent(filePath)}&scope=${encodeURIComponent(scope)}`,
@@ -1206,6 +1209,13 @@ export function mountProjectGit(
       controller.setOpen(!open);
     },
     refresh,
+    fileSaved(id, path) {
+      if (id !== projectId) return;
+      void refresh();
+      for (const scope of ['unstaged', 'untracked'] as const) {
+        if (selectedKey === `${scope}:${path}`) void loadDiff(path, scope);
+      }
+    },
     openDiff,
     closeDiff,
   };

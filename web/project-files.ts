@@ -83,7 +83,7 @@ export function mountProjectFiles(
     onDirtyChange?: (path: string, dirty: boolean) => void;
     prepareReference?: (project: string, kind: 'file' | 'directory', path: string) => () => void;
     onInsertDraft?: (snippet: string, actionLabel: string) => void;
-    onSaved?: () => void;
+    onSaved?: (projectId: string, path: string) => void;
     onStatus?: (message: string) => void;
     onFileRenamed?: (oldPath: string, newPath: string) => void;
   } = {},
@@ -116,8 +116,12 @@ export function mountProjectFiles(
         <header class="file-tree-head">
           <span class="file-tree-title">文件树</span>
           <div class="file-tree-actions">
-            <button type="button" class="file-tree-tool" data-tree-new-file aria-label="新建文件" title="新建文件">+文</button>
-            <button type="button" class="file-tree-tool" data-tree-new-dir aria-label="新建文件夹" title="新建文件夹">+夹</button>
+            <button type="button" class="file-tree-tool" data-tree-new-file aria-label="新建文件" title="新建文件">
+              <svg class="icon" aria-hidden="true"><use href="#icon-file"/></svg>新建文件
+            </button>
+            <button type="button" class="file-tree-tool" data-tree-new-dir aria-label="新建文件夹" title="新建文件夹">
+              <svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>新建文件夹
+            </button>
             <button type="button" class="file-tree-tool" data-tree-filter-toggle aria-label="筛选文件" title="筛选文件" aria-expanded="false">
               <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
             </button>
@@ -207,9 +211,10 @@ export function mountProjectFiles(
       options.onDirtyChange?.(path, dirty);
       renderTree();
     },
-    onSaved: () => {
+    onSaved: (path, _version, id) => {
+      if (id !== projectId) return;
       refresh();
-      options.onSaved?.();
+      options.onSaved?.(id, path);
     },
     onInsertDraft: (snippet, label) => {
       options.onInsertDraft?.(snippet, label);

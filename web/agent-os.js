@@ -12,7 +12,7 @@ import {html, escapeHtml} from './dist/web/html.js';
 import './dist/web/agent-run-view.js';
 import {showTaskEvents} from './dist/web/task-events.js';
 import {mountWorkspaceShell} from './dist/web/workspace-shell.js';
-import {draftStore, workspaceStateStore} from './dist/web/workspace-continuity.js';
+import {draftStore, externalDraftId, workspaceStateStore} from './dist/web/workspace-continuity.js';
 import {mountTaskFeedback} from './dist/web/task-feedback.js';
 import {mountDirectChat} from './dist/web/direct-chat.js';
 const $ = (selector) => document.querySelector(selector);
@@ -132,7 +132,11 @@ navigationToggle.addEventListener("click", () => {
   setNavigation(open);
   if (open) navigation.querySelector("button")?.focus();
 });
-$("#navigation-backdrop").addEventListener("click", () => setNavigation(false, true));
+function dismissNavigation() {
+  if (document.body.hasAttribute("data-navigation-open")) setNavigation(false, true);
+}
+$("#sidebar-close").addEventListener("click", dismissNavigation);
+$("#navigation-backdrop").addEventListener("click", dismissNavigation);
 document.addEventListener("keydown", event => {
   if (!document.body.hasAttribute("data-navigation-open")) return;
   if (document.querySelector("dialog[open]")) return;
@@ -269,7 +273,10 @@ function renderProjects() {
   if (countNode) countNode.textContent = data.projects.length ? String(data.projects.length) : "";
   $("#sidebar-quick-search").hidden = !selectedProjectId;
   const projects = $("#sidebar-projects");
-  const history = $("#sidebar-history");
+  const historyTitle = $("#sidebar-history .sidebar-group-title span");
+  const name = project()?.name;
+  historyTitle.textContent = name ? `对话 · ${name}` : "对话";
+  historyTitle.title = historyTitle.textContent;
   const projectRows = pinnedFirst(data.projects).map((item) => {
     return html`<button class="sidebar-project ${item.id === selectedProjectId ? "selected" : ""}" data-select-project="${item.id}" aria-pressed="${item.id === selectedProjectId}" title="${item.name}"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="sidebar-project-name">${item.name}</span></button>`;
   }).join("") || html`<div class="activity-empty">暂无项目</div>`;
@@ -278,9 +285,7 @@ function renderProjects() {
   if (projects.dataset.rows !== projectRows) {
     projects.dataset.rows = projectRows;
     projects.innerHTML = projectRows;
-    const selected = projects.querySelector(".selected");
-    if (selected && sidebarNav.dataset.sidebarMode !== "compact") selected.after(history);
-    else $("#sidebar-projects-section").after(history);
+    positionSidebarHistory();
   }
   const workspaceProject = $("#workspace-project");
   const projectOptions = data.projects.map(item=>html`<option value="${item.id}">${item.name}</option>`).join("");
@@ -630,10 +635,9 @@ onBusySubmit("#chat-form", async () => {
   if (!prompt) return;
   try {
     const created = await api("/api/agent-sessions/turns", {projectId, conversationId, agentId, prompt});
-    const cleared = draftStore.clear("external", projectId, conversationId ?? "", draft);
+    draftStore.clear("external", projectId, externalDraftId(agentId, "legacy:" + conversationId), draft);
     await refresh();
     if (selectedProjectId === projectId && selectedConversationId === conversationId) {
-      if (cleared && input.value === draft) input.value = "";
       selectedConversationId = created.conversationId;
       selectedTaskId = created.taskId;
       localStorage.setItem("apix.selectedConversation", selectedConversationId);
@@ -651,12 +655,6 @@ $("#director-form").addEventListener("submit", (event) => {
     if (!goal) return;
     try { await api("/api/director/plans", { projectId: selectedProjectId, goal }); $("#director-goal").value = ""; await refresh(); toast("Director 已生成计划，请逐项审查批准"); } catch (error) { toast(error.message); }
   });
-});
-$("#chat-input").addEventListener("input", (event) => {
-  if (directChat?.mode === "direct") return;
-  if (!selectedProjectId) return;
-  const result = draftStore.set("external", selectedProjectId, selectedConversationId ?? "", event.currentTarget.value);
-  if (result.reason === "secret") toast("检测到疑似密钥，草稿仅在当前页保留，不写入本地存储");
 });
 $("#chat-scroll").addEventListener("scroll", (event) => {
   if (selectedProjectId && selectedConversationId && externalScrollRestoredFor === `${selectedProjectId}:${selectedConversationId}`) {
@@ -911,18 +909,11 @@ setInterval(refresh, 1500);
 
 function selectConversation(id, projectId = selectedProjectId) {
   if (directChat) directChat.beforeLegacySelect(id);
-  const input = $("#chat-input");
-  if (selectedConversationId === id && selectedProjectId === projectId) {
-    if (projectId && !input.value) input.value = draftStore.get("external", projectId, id ?? "");
-    return;
-  }
-  if (selectedProjectId) draftStore.set("external", selectedProjectId, selectedConversationId ?? "", input.value);
   selectedProjectId = projectId;
   selectedConversationId = id;
   selectedTaskId = null;
   selectedDetails = null;
   externalScrollRestoredFor = null;
-  input.value = projectId ? draftStore.get("external", projectId, id ?? "") : "";
   if (id) localStorage.setItem("apix.selectedConversation", id);
   else localStorage.removeItem("apix.selectedConversation");
   if (projectId) workspaceStateStore.patch(projectId, {externalConversationId: id ?? ""});
@@ -953,7 +944,9 @@ mountSessionTools({
   submit: body => api('/api/agent-sessions/turns', body),
   select: selectConversation, toast
 });
-mountActivity(() => ({projects:data?.projects ?? [],selectedProjectId}), labels, openDestination);
+mountActivity(() => ({projects:data?.projects ?? [],selectedProjectId}), labels, openDestination, dismissNavigation);
+// 在 showModal 记录返回焦点前关闭抽屉，使关闭和 Esc 均返回可见入口。
+$('#agent-center-open').addEventListener('click', dismissNavigation, {capture: true});
 mountTeamRoles({api, refresh, state:()=>({project:project(),runtimes:data.runtimes})});
 mountExternalAgents({
   api, scanAgents, canStartSession,
@@ -1079,7 +1072,11 @@ document.addEventListener("apix:bind-agent-project", (event) => {
       go("assistant");
       if (typeof prompt === "string" && prompt) {
         const input = $("#assistant-input");
-        if (input) { input.value = prompt; input.dispatchEvent(new Event("input", { bubbles: true })); }
+        const recipient = $("#assistant-agent-select");
+        if (recipient.disabled) return toast("请等待当前提交完成");
+        recipient.value = "builtin";
+        recipient.dispatchEvent(new Event("change"));
+        if (input) { input.value += (input.value ? "\n" : "") + prompt; input.dispatchEvent(new Event("input", { bubbles: true })); }
       }
       return;
     }
@@ -1090,11 +1087,12 @@ document.addEventListener("apix:bind-agent-project", (event) => {
     go("workspace");
     $("#new-conversation").click();
     $("#session-agent").value = agentId;
+    renderConversations();
+    if ($("#session-agent").value !== agentId) return toast("目标接收方不可用，请重新选择");
     if (typeof prompt === "string" && prompt) {
       const input = $("#chat-input") || $("#task-prompt");
-      if (input) { input.value = prompt; input.dispatchEvent(new Event("input", { bubbles: true })); }
+      if (input) { input.value += (input.value ? "\n" : "") + prompt; input.dispatchEvent(new Event("input", { bubbles: true })); }
     }
-    renderConversations();
   })();
 });
 window.apixDesktop?.onWorkerRequest(async ({projectId, sessionId, interactionId}) => {
@@ -1137,13 +1135,19 @@ for (const btn of $$("[data-mode-jump]")) {
 
 // 左下角「...」气泡菜单与「已归档」气泡菜单：侧边栏模式切换、互斥打开、外部点击/Esc 关闭
 const sidebarNav = $("#main-navigation");
+const sidebarHistory = $("#sidebar-history");
 const sidebarPopover = $("#sidebar-more-popover");
 const archivedPopover = $("#sidebar-archived-popover");
-function applySidebarMode(mode) {
-  const normalized = ["compact", "projects", "all"].includes(mode) ? mode : "projects";
-  if (sidebarNav) sidebarNav.dataset.sidebarMode = normalized;
+function positionSidebarHistory() {
+  const mode = sidebarNav.dataset.sidebarMode;
   const selected = $("#sidebar-projects .selected");
-  if (selected) (normalized === "compact" ? $("#sidebar-projects-section") : selected).after($("#sidebar-history"));
+  const anchor = selected && (mode === "inline" || mode === "all") ? selected : $("#sidebar-projects-section");
+  if (anchor.nextElementSibling !== sidebarHistory) anchor.after(sidebarHistory);
+}
+function applySidebarMode(mode) {
+  const normalized = ["compact", "projects", "inline", "all"].includes(mode) ? mode : "projects";
+  sidebarNav.dataset.sidebarMode = normalized;
+  positionSidebarHistory();
   for (const btn of $$("button[data-sidebar-mode]")) {
     const active = btn.dataset.sidebarMode === normalized;
     btn.classList.toggle("is-active", active);

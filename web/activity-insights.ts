@@ -72,7 +72,7 @@ function traceLabel(e:Report['events'][number]){
   return e.sessionId?'查看对话':'';
 }
 
-export function mountActivity(state:()=>State,labels:Record<string,string>,open:(project:string,target:Target)=>Promise<void>){
+export function mountActivity(state:()=>State,labels:Record<string,string>,open:(project:string,target:Target)=>Promise<void>,closeNavigation:()=>void){
   const dialog=document.createElement('dialog');
   dialog.id='activity-insights';
   dialog.setAttribute('aria-labelledby','activity-title');
@@ -700,6 +700,7 @@ export function mountActivity(state:()=>State,labels:Record<string,string>,open:
   document.addEventListener('apix:open-activity-locate',locateHandler);
 
   document.querySelector('#activity-open')!.addEventListener('click',()=>{
+    closeNavigation();
     populateProjects();
     preset='30';
     applyPreset('30',false);

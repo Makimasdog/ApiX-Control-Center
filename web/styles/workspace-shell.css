@@ -338,6 +338,7 @@ body:has(#page-assistant.active-page) .sidebar {
 .sidebar .sidebar-group-title .icon { width: 12px; height: 12px; }
 .sidebar #sidebar-projects .sidebar-project,
 .sidebar #assistant-thread-list .assistant-thread {
+  transition-property: background-color, color;
   border-radius: var(--ws-r-md);
   min-height: 30px;
   padding: 4px 7px;
@@ -350,6 +351,7 @@ body:has(#page-assistant.active-page) .sidebar {
   color: var(--ws-accent-ink);
   font-weight: 600;
 }
+.sidebar #sidebar-history .sidebar-group-title { text-transform: none; }
 .sidebar #sidebar-history { margin-left: 4px; padding-left: 5px; border-left-color: var(--ws-border); }
 .sidebar .sidebar-bottom { margin-top: auto; padding: 8px 8px 2px; border-top: 1px solid var(--ws-border); background: var(--ws-panel); }
 .sidebar .module-nav { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -819,7 +821,11 @@ body:is([data-workspace-view="B"],[data-workspace-view="C"]) .main-shell > .page
     padding: 0 0 6px;
   }
 }
+#sidebar-close { display: none; }
 @media (max-width: 767px) {
+  #sidebar-close { display: grid; width: 40px; height: 40px; place-items: center; }
+  #main-navigation.sidebar { justify-content: flex-start; scroll-padding-top: 52px; }
+  #main-navigation .sidebar-top-tools { position: sticky; top: 0; z-index: 2; flex: none; background: var(--ws-panel); }
   .navigation-toggle { display: grid; flex: none; }
   .sidebar,
   body:has(#page-assistant.active-page) .sidebar {
