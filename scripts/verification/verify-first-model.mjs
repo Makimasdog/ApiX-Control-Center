@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import {isAbsolute} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+
+const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
+const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
+const app=await startDeliveryFixture({fresh:true,startupMs:30000,decide:()=>({action:'finish',outcome:'completed',message:'本地重试成功'})});
+let browser,page;
+try{
+  browser=await chromium.launch({headless:true});
+  page=await browser.newPage({viewport:{width:1280,height:800}});
+  page.setDefaultTimeout(10000);
+  await page.route('**/*',route=>new URL(route.request().url()).origin===app.origin?route.continue():route.abort());
+  await page.route('**/api/agent-providers/preview',route=>route.fulfill({status:400,json:{error:'离线手填模型'}}));
+  await app.authorize(page);
+  await page.goto(app.origin);
+  const setup=page.locator('[data-model-setup]');
+  await setup.waitFor();
+  assert.match(await setup.innerText(),/只读.*收费/);
+  await setup.locator('button').click();
+  await page.locator('[data-provider-template="custom"]').waitFor();
+  await page.locator('[data-settings-tab="scheduling"]').click();
+  await page.getByText(/USD 用美分/).waitFor();
+  await page.locator('[data-settings-tab="providers"]').click();
+  await page.locator('.provider-center [data-back-chat]').click();
+  await page.locator('#assistant-execution-mode').selectOption('read_only');
+  assert.match(await page.locator('#assistant-mode-hint').innerText(),/禁止写入项目.*收费/);
+  await page.locator('#assistant-input').fill('介绍一下项目');
+  await page.locator('#assistant-input').press('Enter');
+  await page.locator('#assistant-retry-model').waitFor();
+  assert.doesNotMatch(await page.locator('#assistant-transcript').innerText(),/推理底座/);
+  await page.locator('#assistant-resume').click();
+  await page.locator('[data-provider-template="custom"]').click();
+  const form=page.locator('[data-provider-form]');
+  assert.equal(await form.locator('[name=applyTarget]').inputValue(),'');
+  assert.ok(await form.locator('[data-provider-save-apply]').isDisabled());
+  await form.locator('[name=name]').fill('离线夹具');
+  await form.locator('[name=baseUrl]').fill(app.modelUrl);
+  await form.locator('[name=model]').fill('fixture');
+  await form.locator('[name=applyTarget]').selectOption('apix');
+  await form.getByText('保存供应商',{exact:true}).click();
+  await form.locator('[data-drawer-status]').filter({hasText:'未绑定新目标'}).waitFor();
+  assert.equal((await app.request('/api/agent-providers')).agents.find(a=>a.id==='apix').configured,false);
+  assert.deepEqual(app.calls,[]);
+  await form.locator('[data-provider-save-apply]').click();
+  await form.locator('[data-drawer-status]').filter({hasText:'已保存并应用到 ApiX'}).waitFor();
+  await page.locator('[data-provider-close-editor]').click();
+  await page.locator('.provider-center [data-back-chat]').click();
+  await page.locator('#assistant-retry-model').click();
+  await page.locator('#assistant-transcript').getByText(/本地重试成功/).first().waitFor();
+  assert.equal(app.calls.filter(c=>c.model==='fixture').length,1);
+  console.log('首次配置、仅保存、应用与原对话重试通过');
+}catch(error){
+  console.error((await page?.locator('body').innerText())?.slice(-1200));
+  throw error;
+}finally{await browser?.close();await app.close();}

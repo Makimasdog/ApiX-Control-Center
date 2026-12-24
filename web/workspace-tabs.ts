@@ -1,5 +1,6 @@
 import {mountTerminals} from './workspace-terminal.js';
 import {html} from './html.js';
+import {createProjectHistory} from './workspace-continuity.js';
 
 type Tab = {kind:'chat'|'file'|'terminal'|'diff'; id:string; title:string};
 const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
@@ -13,6 +14,7 @@ export function mountWorkspaceTabs(
   const back = root.querySelector<HTMLButtonElement>('#workspace-back')!;
   const tabs = new Map<string,Tab>();
   const dirtyTabs = new Set<string>();
+  const switchDocuments = createProjectHistory<Tab>();
   let recent:string[] = [];
   let project = '';
   let active = '';
@@ -115,12 +117,20 @@ export function mountWorkspaceTabs(
       else syncPanes();
     },
     chat(projectId:string,id:string,title?:string) {
-      if(project!==projectId) {
+      const changed = project!==projectId;
+      const chat:Tab = {kind:'chat',id,title:title||(!changed && tabs.get('chat:'+id)?.title)||'主对话'};
+      if(changed) {
+        const documents = [...tabs.values()].filter(tab=>tab.kind==='file'||tab.kind==='diff');
         terminals.clear();
-        tabs.clear(); recent=[]; project=projectId;
+        dirtyTabs.clear();
+        tabs.clear(); recent=[];
+        tabs.set(key(chat),chat);
+        // recent 决定 IDE 展示的文档，后台标签在点击加载前不能进入它。
+        for(const tab of switchDocuments(project,documents,projectId)) tabs.set(key(tab),tab);
+        project=projectId;
       }
       if(id) remove('chat:');
-      open({kind:'chat',id,title:title||tabs.get('chat:'+id)?.title||'主对话'});
+      open(chat);
     },
     update(id:string,title:string) {
       const tab = tabs.get('chat:'+id);

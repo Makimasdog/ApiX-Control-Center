@@ -9,7 +9,7 @@ const configurationError=(message:string)=>new FaultError(message,{schema:1,cate
 export function directModelSettings(saved:ModelSettings):ModelSettings {
   const preset=!saved.baseUrl?getProviderConfig(saved.provider):undefined;
   const settings=preset?{...saved,baseUrl:preset.baseUrl,apiType:preset.apiType,apiKeyEnv:saved.apiKeyEnv||preset.defaultApiKeyEnv||''}:saved;
-  if(!settings.baseUrl||!settings.model)throw configurationError('请先配置 ApiX 的模型 API 地址与模型 ID；Pi、Codex、Claude 是可选执行 Agent，不是推理底座。');
+  if(!settings.baseUrl||!settings.model)throw configurationError('请先配置 ApiX 的对话模型。选择供应商，核对服务地址和模型 ID，再将模型应用到 ApiX。');
   const check=validateModelConfig(settings);if(!check.valid)throw configurationError(check.error??'模型配置无效');
   if(settings.apiKeyEnv&&!process.env[settings.apiKeyEnv])throw configurationError('模型密钥环境变量未设置，请配置后重启 ApiX');
   if(!settings.apiKeyEnv&&!isLoopbackModelUrl(settings.baseUrl))throw configurationError('远程模型必须配置 API Key 环境变量');

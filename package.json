@@ -29,7 +29,7 @@
     "test:ui:html": "node scripts/verification/verify-html-views.mjs",
     "test:ui:knowledge": "node scripts/verification/verify-tool-knowledge.mjs",
     "test:ui:recovery": "node scripts/verification/verify-recovery.mjs",
-    "test:ui:providers": "node scripts/verification/verify-provider-center.mjs && node scripts/verification/verify-provider-discovery.mjs && node scripts/verification/verify-conversation-model-picker.mjs && node scripts/verification/verify-provider-appearance.mjs",
+    "test:ui:providers": "node scripts/verification/verify-first-model.mjs && node scripts/verification/verify-provider-center.mjs && node scripts/verification/verify-provider-discovery.mjs && node scripts/verification/verify-conversation-model-picker.mjs && node scripts/verification/verify-provider-appearance.mjs",
     "pretest:ui:tokens": "npm run build",
     "test:ui:tokens": "node scripts/verification/verify-token-usage.mjs",
     "pretest:ui:compaction": "npm run build",

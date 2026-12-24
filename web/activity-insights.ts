@@ -130,6 +130,7 @@ export function mountActivity(state:()=>State,labels:Record<string,string>,open:
           <summary><span>费用与自定义单价估算</span><span class="au-pill au-pill-actual" data-cost-brief>已结算未知</span></summary>
           <div class="au-cost-body">
             <div data-costs></div>
+            <p class="au-note">API 次数包含在本机配置检查时失败的尝试。仅凭次数或本地估算的 Token 无法判断是否扣费，请以供应商账单为准。</p>
             <p class="au-note">已关联运行 <span data-priced>0</span> 次，另含未关联结算 <span data-unlinked>0</span> 笔。按启动时间计量，缓存不另加，缺失不补零。</p>
             <div class="au-estimate-box">
               <div class="au-estimate-head"><strong>自定义单价估算（可选）</strong><span class="au-pill au-pill-est">估算值</span></div>

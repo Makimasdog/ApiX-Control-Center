@@ -90,6 +90,7 @@ test('OMP 直聊走 ACP，流式正文、逐次审批、原生续接、拒绝与
   await request(endpoint(next) + '/permission', {id: resumed.turns.at(-1).permission.id, approved: false});
   const denied = await waitTurn(projectId, first.threadId, next.turnId, 'completed');
   assert.equal(denied.messages.at(-1).content, '延续自 sess-fixture。 被拒绝');
+  assert.equal(denied.messages.at(-1).tools[0].status, 'error');
   const last = await start('停止');
   await request(endpoint(last) + '/approval', {approved: true});
   assert.equal((await pending(last)).messages.at(-1).content, '你好，开始执行');

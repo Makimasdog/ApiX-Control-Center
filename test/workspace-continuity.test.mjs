@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   createDraftStore,
+  createFailedDraftStore,
   createWorkspaceStateStore,
   externalTargetCandidates,
   externalDraftId,
@@ -18,6 +19,31 @@ function memoryStorage() {
     dump() { return Object.fromEntries(map); },
   };
 }
+
+test('未发队列仅在原标签页按项目、接收方和目标取回一次，敏感及超长文本只留内存', () => {
+  const storage = memoryStorage();
+  const queue = createFailedDraftStore(storage);
+  const item = {agentId: 'runtime:pi', target: 'thread:1', requestId: 'one', text: '第一条'};
+  assert(queue.add('A', item));
+  for (const text of ['password=abcdefgh', 'API_TOKEN=abc', 'Bearer abc', 'x'.repeat(20001)]) {
+    assert.equal(queue.add('A', {...item, requestId: 'unsafe', text}), false);
+    assert(!JSON.stringify(storage.dump()).includes(text));
+  }
+  const unavailable = createFailedDraftStore({setItem() { throw new Error('quota'); }});
+  assert.equal(unavailable.add('A', item), false);
+  assert.deepEqual(unavailable.list('A'), [item]);
+  const restored = createFailedDraftStore(storage);
+  assert.deepEqual(restored.list('A'), [item]);
+  assert.deepEqual(restored.list('B'), []);
+  assert.deepEqual(createFailedDraftStore(memoryStorage()).list('A'), []);
+  for (const id of [externalDraftId('runtime:omp', item.target), externalDraftId(item.agentId, ''), externalDraftId(item.agentId, 'legacy:1')]) {
+    assert.equal(restored.take('A', id, 'one'), undefined);
+  }
+  const id = externalDraftId(item.agentId, item.target);
+  assert.equal(restored.take('A', id, 'one'), item.text);
+  assert.equal(restored.take('A', id, 'one'), undefined);
+  assert.deepEqual(createFailedDraftStore(storage).list('A'), []);
+});
 
 test('外部草稿按接收方和目标隔离，旧无主草稿保留且不会自动填入', () => {
   const storage = memoryStorage();

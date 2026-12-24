@@ -99,6 +99,15 @@ try {
     assert(box && box.x >= -1 && box.x + box.width <= page.viewportSize().width + 1, JSON.stringify(box));
   };
   await page.setViewportSize({ width: 390, height: 844 });
+  await input.fill('找资料 @计划');
+  await picker.getByText(/没有匹配的 Agent.*文件.*目录.*搜索词会保留/).waitFor();
+  await tab('file').click();
+  await option(plan).waitFor();
+  assert.equal(await option('README.md').count(), 0, '切换文件后沿用搜索词过滤');
+  assert.equal(await input.inputValue(), '找资料 @计划');
+  await input.press('Escape');
+  assert.equal(created.length, 0);
+  assert.equal(pins.length, 0);
   await input.fill('目录 @');
   await tab('file').click();
   await option('README.md').waitFor();

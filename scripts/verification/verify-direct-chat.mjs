@@ -171,7 +171,7 @@ try {
   assert.equal(await input.inputValue(), '用户新输入草稿C不覆盖', '失败恢复绝不覆盖新草稿');
   assert((await workspace.locator('.dc-recovery').innerText()).length > 0);
   await workspace.locator('[data-dc-recover]').click();
-  assert.equal(await input.inputValue(), '用户新输入草稿C不覆盖\n恢复条原文B');
+  assert.equal(await input.inputValue(), '恢复条原文B\n用户新输入草稿C不覆盖', '先恢复未发原文，再保留后续草稿');
   await page.unroute('**/api/projects/**/direct-chat/messages');
 
   // 6) 停止、失败后重试（不重复用户气泡）、空正文回复不锁

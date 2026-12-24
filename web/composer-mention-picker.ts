@@ -271,7 +271,7 @@ export function mountComposerMentionPicker(
             label: item.name,
             detail: `${item.runtime} · ${MODE_LABELS[item.mode]}`,
           }));
-        renderItems(filtered, '无匹配 Agent');
+        renderItems(filtered, query ? '没有匹配的 Agent。查找项目资料时，请切换到「文件」或「目录」，搜索词会保留。' : '暂无可用的 Agent。可切换到「文件」或「目录」引用项目资料。');
         return;
       }
 

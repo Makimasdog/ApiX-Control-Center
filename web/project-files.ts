@@ -1,4 +1,5 @@
 import { html } from './html.js';
+import { createProjectHistory } from './workspace-continuity.js';
 import { mountProjectEditor, type EditorFilePayload } from './project-editor.js';
 
 type FileEntry = {
@@ -191,7 +192,8 @@ export function mountProjectFiles(
   let filterText = '';
   let loadGeneration = 0;
   let previewGeneration = 0;
-  const expanded = new Set<string>();
+  const switchFolders = createProjectHistory<string>(32);
+  let expanded = new Set<string>();
   const dirCache = new Map<string, FileEntry[]>();
   let lastSearchResults: SearchFileResult[] = [];
   let lastSearchParams: { query: string; isRegex: boolean; caseSensitive: boolean; wholeWord: boolean } | null = null;
@@ -702,6 +704,7 @@ export function mountProjectFiles(
       if (nextProjectId === projectId) return true;
       if (!discard && editor.hasDirty()) return false;
       if (projectId) editor.clearProject(projectId);
+      expanded = new Set(switchFolders(projectId, [...expanded], nextProjectId));
       projectId = nextProjectId;
       previewGeneration++;
       loadGeneration++;
@@ -714,7 +717,6 @@ export function mountProjectFiles(
       psStatus.textContent = '';
       lastSearchResults = [];
       lastSearchParams = null;
-      expanded.clear();
       dirCache.clear();
       selectedPath = '';
       renderTree();
