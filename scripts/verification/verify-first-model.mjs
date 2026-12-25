@@ -49,8 +49,7 @@ try{
   assert.deepEqual(app.calls,[]);
   await form.locator('[data-provider-save-apply]').click();
   await form.locator('[data-drawer-status]').filter({hasText:'已保存并应用到 ApiX'}).waitFor();
-  await page.locator('[data-provider-close-editor]').click();
-  await page.locator('.provider-center [data-back-chat]').click();
+  await form.locator('[data-drawer-back-chat]').click();
   await page.locator('#assistant-retry-model').click();
   await page.locator('#assistant-transcript').getByText(/本地重试成功/).first().waitFor();
   assert.equal(app.calls.filter(c=>c.model==='fixture').length,1);
@@ -58,7 +57,13 @@ try{
     const jumps=document.querySelectorAll('#assistant-transcript .assistant-message.from-user, #assistant-transcript .assistant-turn').length;
     return jumps===2 && document.querySelector('#assistant-msg-count')?.textContent?.trim()==='2 条消息';
   });
-  console.log('首次配置、仅保存、应用与原对话重试及消息计数通过');
+  // 390px 窄屏下侧栏「更多」弹出菜单的导航项文字不能被隐藏
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#assistant-menu, #navigation-toggle').locator('visible=true').first().click();
+  await page.locator('#sidebar-more-popover > summary').click();
+  const hiddenPopoverLabels=await page.evaluate(()=>[...document.querySelectorAll('.sidebar-popover-panel .nav-item.popover-item span')].filter(el=>getComputedStyle(el).display==='none'||el.getBoundingClientRect().width<=0).length);
+  assert.equal(hiddenPopoverLabels,0,'390px 更多菜单导航项文字不应隐藏');
+  console.log('首次配置、仅保存、应用、一键返回重试、消息计数与390px更多菜单通过');
 }catch(error){
   console.error((await page?.locator('body').innerText())?.slice(-1200));
   throw error;

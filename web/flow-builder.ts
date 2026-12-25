@@ -399,7 +399,7 @@ function initFlowBuilder(container: HTMLElement) {
               <button type="button" data-fb-zoom="out" aria-label="缩小画布">−</button>
               <output data-fb-scale>100%</output>
               <button type="button" data-fb-zoom="in" aria-label="放大画布">＋</button>
-              <button type="button" data-fb-zoom="reset">100%</button>
+              <button type="button" data-fb-zoom="reset" title="重置缩放为 100%">重置</button>
             </div>
           </div>
           <div class="fb-viewport" data-fb-viewport tabindex="0" role="region" aria-label="可拖拽工作流画布">
@@ -630,10 +630,10 @@ function initFlowBuilder(container: HTMLElement) {
       </label>`
       + promptField
       + html`<div class="fb-row">
-        <label class="fb-field"><span class="fb-field-label">成本上限 (最小单位)</span><input type="number" min="0" step="1" data-fb-prop="costLimitMinor" value="${node.costLimitMinor ?? ''}" placeholder="如 500" /></label>
+        <label class="fb-field"><span class="fb-field-label">成本上限（最小单位：分/美分）</span><input type="number" min="0" step="1" data-fb-prop="costLimitMinor" value="${node.costLimitMinor ?? ''}" placeholder="如 500" /></label>
         <label class="fb-field"><span class="fb-field-label">币种 (三位大写)</span><input data-fb-prop="currency" maxlength="3" value="${node.currency}" placeholder="CNY / USD" /></label>
       </div>
-      <label class="fb-field"><span class="fb-field-label">失败重试上限 (0–2)</span><input type="number" min="0" max="2" step="1" data-fb-prop="retryMaxAttempts" value="${node.retryMaxAttempts}" /><small>与 workflow-recovery.mjs 的真实上限 2 次一致。</small></label>
+      <label class="fb-field"><span class="fb-field-label">失败重试上限 (0–2)</span><input type="number" min="0" max="2" step="1" data-fb-prop="retryMaxAttempts" value="${node.retryMaxAttempts}" /><small>最多自动重试 2 次，与系统恢复策略上限一致。</small></label>
       <label class="fb-field"><span class="fb-field-label">验收条件</span><textarea data-fb-prop="acceptance" maxlength="2000" placeholder="写入任务提示并在审批门展示">${node.acceptance}</textarea></label>
       <label class="fb-checkbox"><input type="checkbox" data-fb-prop="humanGate" ${node.humanGate || node.type === 'gate' ? 'checked' : ''} ${node.type === 'gate' ? 'disabled' : ''} /><span>启用人工审批门（阻塞直到批准）</span></label>
       <hr style="border:0;border-top:1px solid var(--border);margin:4px 0;" />

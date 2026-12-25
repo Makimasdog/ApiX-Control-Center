@@ -234,7 +234,7 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
  // 用容器持有待定的一轮，避免闭包赋值被 TS 收窄成 never。
  const pendingTurn:{current:{markup:string;eligible:boolean}|null}={current:null};
  // 一轮 = 用户消息之后的所有 ApiX 事件；同一轮共享一个 ApiX 头像与时间线，失败/审批/引用不入折叠。
- let turn:string[]|null=null,turnTime='',turnStartMs=Number.NaN,turnEndMs=Number.NaN,turnTail='',turnInterrupted=false;
+ let turn:string[]|null=null,turnTime='',turnStartMs=Number.NaN,turnEndMs=Number.NaN,turnTail='',turnInterrupted=false,turnHadError=false;
  const foldable=new Set(['activity','tool_started','tool_result','command_intent','command_identity','command_started','command_finished','file_edit_intent','file_edit_result']);
  function formatTurnElapsed(start:number,end:number){
    if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return '';
@@ -269,7 +269,11 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
  function beginTurn(event:TimelineEvent){
    const ts=Date.parse(String(event.created_at??''));
    if(!turn){turn=[];turnTime=formatClock(event.created_at);turnStartMs=ts;turnEndMs=ts;}
-   else if(Number.isFinite(ts)){turnEndMs=ts;if(!turnTime)turnTime=formatClock(event.created_at);}
+   else if(Number.isFinite(ts)){
+     if(turnHadError&&event.kind!=='error'&&event.kind!=='stopped'){turnStartMs=ts;turnHadError=false;}
+     turnEndMs=ts;if(!turnTime)turnTime=formatClock(event.created_at);
+   }
+   if(event.kind==='error'||event.kind==='stopped')turnHadError=true;
  }
  function closeTurn(){
    flush();
@@ -279,7 +283,7 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
      const foot=html`<footer class="assistant-turn-foot"><span class="turn-meta-spark" aria-hidden="true">✦</span>`+(elapsed?html`<span class="turn-meta-elapsed">耗时 ${elapsed}</span>`:'')+html`<button type="button" class="turn-action-btn" data-copy-turn aria-label="复制本轮回复" title="复制本轮回复">复制</button>`+(turnTime?html`<span class="turn-meta-time">${turnTime}</span>`:'')+html`</footer>`;
      pendingTurn.current={markup:html`<article class="assistant-turn"><header class="assistant-turn-head"><span class="collaboration-avatar chat-avatar" aria-hidden="true">✦</span><small>ApiX${turnTime?' · '+turnTime:''}</small></header>`+turn.join('')+foot+'</article>',eligible:turnTail==='message'&&!turnInterrupted};
    }
-   turn=null;turnTime='';turnStartMs=Number.NaN;turnEndMs=Number.NaN;turnTail='';turnInterrupted=false;
+   turn=null;turnTime='';turnStartMs=Number.NaN;turnEndMs=Number.NaN;turnTail='';turnInterrupted=false;turnHadError=false;
  }
  // 只有本轮末尾是助手消息、没有失败工具或待答问题，且会话已静止时，才把它标成收口块。
  // 措辞固定为"本轮收口"，不写"已完成"——前端无法证明任务真的完成。

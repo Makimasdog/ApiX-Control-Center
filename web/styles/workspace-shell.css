@@ -930,8 +930,9 @@ body[data-navigation-open] .app-shell > .workspace-toolbar { z-index: 0; }
   #page-assistant .assistant-header-actions { width: 100%; justify-content: space-between; }
   #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-mode { max-width: 100%; }
   #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-actions { margin-left: auto; }
-  #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-toolbar { gap: 4px !important; }
+  #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-toolbar { flex-wrap: wrap; gap: 4px !important; }
   #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-mode { gap: 4px; }
+  #page-assistant #assistant-model { flex: 1 1 132px; min-width: 120px; }
 }
 /* 320px 下为七个 44px 入口留足一行，避免换行后被消息区遮住。 */
 @media (max-width: 359px) {
