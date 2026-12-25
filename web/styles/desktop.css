@@ -209,7 +209,11 @@ body:has(#page-coordinator.active-page) .main-shell { min-height:0; }
   #page-coordinator .coord-header{gap:6px}
 }
 /* Settings sections: four partitions with tab navigation, shared unsaved bar and right drawer. */
-.settings-shell { display:grid; }
+.settings-shell { display:grid; grid-template-columns:minmax(0,1fr); }
+@media (max-width: 600px) {
+  .settings-shell .settings-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .settings-shell .settings-tabs [role="tab"] { justify-content:center; padding-inline:4px; white-space:normal; }
+}
 .settings-tabs { display:flex; gap:2px; border-bottom:1px solid var(--border); overflow-x:auto; scrollbar-width:thin; }
 .settings-tabs [role="tab"] { appearance:none; background:transparent; border:0; border-bottom:2px solid transparent; border-radius:0; color:var(--text-secondary); font-size:var(--fs-body); font-weight:500; padding:9px 14px; min-height:40px; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:6px; }
 .settings-tabs [role="tab"]:hover { color:var(--text-primary); background:var(--surface-hover); }

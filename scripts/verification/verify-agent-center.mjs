@@ -28,6 +28,20 @@ try {
   const center=page.locator('#agent-center'),open=page.locator('#agent-center-open');
   const click=name=>center.getByRole('button',{name}).click();
   await page.getByText('任务中心 · 待处理 1',{exact:true}).waitFor();
+  for(const [selector,route] of [['[data-mode-jump=coordinator]','coordinator'],['#sidebar-overview-open','overview']]){
+    await open.click();
+    await center.waitFor();
+    const rect=await page.locator(selector).boundingBox();
+    assert(rect);
+    await page.mouse.click(rect.x+rect.width/2,rect.y+rect.height/2);
+    await center.waitFor({state:'hidden'});
+    await page.locator('#page-'+route+'.active-page').waitFor();
+  }
+  await page.locator('[data-mode-jump=assistant]').click();
+  await open.click();
+  await page.locator('#sidebar-overview-open').evaluate(button=>button.click());
+  await center.waitFor({state:'hidden'});
+  await page.locator('[data-mode-jump=assistant]').click();
   await open.click();
   await h.request('/api/agent-sessions/turns',{projectId:beta.id,conversationId:agent.id,agentId:'runtime:codex',prompt:'跨项目测试'});
   await center.getByText('跨项目测试').waitFor();

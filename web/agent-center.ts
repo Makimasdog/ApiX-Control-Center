@@ -190,6 +190,22 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   window.addEventListener('storage',event=>{if(event.key?.startsWith('apix.agentRead.'))render();});
   document.addEventListener('apix:snapshot-error',()=>{version++;snapshot=undefined;scope='';inboxes.clear();render();});
   trigger.onclick=()=>{readNotice='';dialog.showModal();render();void refresh();void load();};
+  const dismissCenter=()=>{if(dialog.open)dialog.close();};
+  document.addEventListener('apix:page',dismissCenter);
+  document.addEventListener('apix:workspace-view',dismissCenter);
+  // 原生模态遮罩接收外部点击。只转交可见的一级导航，绝不穿透到写操作。
+  dialog.addEventListener('click',event=>{
+    if(event.target!==dialog||!dialog.open||!event.isTrusted||!event.detail)return;
+    const {clientX:x,clientY:y}=event;
+    const hit=(el:Element)=>{const r=el.getBoundingClientRect();return x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;};
+    if(hit(dialog))return;
+    for(const link of document.querySelectorAll<HTMLButtonElement>('#main-navigation [data-mode-jump], #sidebar-overview-open')){
+      if(link.disabled||!hit(link))continue;
+      dismissCenter();
+      if(link.contains(document.elementFromPoint(x,y)))link.click();
+      return;
+    }
+  });
   dialog.addEventListener('click',async event=>{
     const button=(event.target as Element).closest('button');
     if(!button)return;

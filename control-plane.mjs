@@ -1658,6 +1658,7 @@ const assistant=createAssistantLoop({...store,checkpoints:assistantCheckpoints,d
   assertBot:id=>{const saved=botRegistry.get(id);if(saved.status!=='active')throw new Error('Bot 已归档，不能创建或切换对话');return saved.id;},
   botInfo:id=>{const saved=id?botRegistry.get(id):botRegistry.ensureDefault();return {id:saved.id,name:saved.name,purpose:saved.purpose,template:saved.template,status:saved.status};},
   botContext:s=>botRegistry.contextForSession(s),
+  modelConfig:id=>{const config=conversationModels.get('assistant',id);return {model:config.settings.model,followsManager:config.followsManager};},
   skillTools:projectId=>agentSkills.tools(projectId),
   callSkill:(s,name,args,version,signal)=>agentSkills.call(s.project_id,name,version,args,signal,(tool,values,abort)=>assistantCoding.execute(s,tool,values,abort)),
   taskRepair:(projectId,id)=>repairEmployee(projectId,id),

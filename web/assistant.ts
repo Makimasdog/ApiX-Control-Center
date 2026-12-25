@@ -1,4 +1,4 @@
-import {sessionAccess,supportsDirectChat} from './session-tools.js';
+import {projectExecutionMode,sessionAccess,supportsDirectChat} from './session-tools.js';
 import {mountSessionHandoff} from './session-handoff.js';
 import {mountWorkspaceIde} from './workspace-ide.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
@@ -31,7 +31,7 @@ type Bot={id:string;name:string;purpose:string;template:string;status:string;hom
 type BotCatalog={bots:Bot[];templates:{id:string;label:string;description:string}[];defaultBotId:string};
 const workModes={solo:'ApiX 独立完成，不委派',manager:'ApiX 拆分任务，团队执行',hybrid:'ApiX 按需独立完成或委派'};
 type WorkMode=keyof typeof workModes;
-type Session={liveAnswer?:string;todos?:SessionTodo[];workMode?:WorkMode;bot_id?:string|null;bot?:{id:string;name:string;purpose?:string;template?:string;status?:string}|null;completionReview?:string|null;modelConfigurationBlocked?:boolean;childAttention?:ChildAttention|null;promptStrategy?:'legacy'|'stable-prefix-v1';promptSettingsVersion?:number;generation?:string|null;message_channel?:'wechat'|'telegram'|'discord'|null;optimizationMode?:'standard'|'saving';task_id?:string|null;limits?:{maxCalls:number};review?:any;capabilities?:{managedCommands:{available:boolean;reason:string|null}};verificationStatus?:string;acceptanceStatus?:string;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;child_session_id:string|null;busy:boolean;pending:Pending|null;workerInteractions?:RuntimeInteraction[];previousEventId:number|null;events:{id:number;role:string;kind:string;body:Record<string,unknown>}[];notes:{title:string;content:string;source:string;version:number;kind:string;status:string}[];policy:{mode:string;version:number};policySource?:{source:string;at?:string|null;actor?:string|null;previousMode?:string|null;note?:string}|null};
+type Session={liveAnswer?:string;todos?:SessionTodo[];workMode?:WorkMode;bot_id?:string|null;bot?:{id:string;name:string;purpose?:string;template?:string;status?:string}|null;completionReview?:string|null;modelConfigurationBlocked?:boolean;modelConfigurationDetail?:{status:number|null;failedModel:string|null;model:string;followsManager:boolean;category:string};streamRetryAvailable?:boolean;childAttention?:ChildAttention|null;promptStrategy?:'legacy'|'stable-prefix-v1';promptSettingsVersion?:number;generation?:string|null;message_channel?:'wechat'|'telegram'|'discord'|null;optimizationMode?:'standard'|'saving';task_id?:string|null;limits?:{maxCalls:number};review?:any;capabilities?:{managedCommands:{available:boolean;reason:string|null}};verificationStatus?:string;acceptanceStatus?:string;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;child_session_id:string|null;busy:boolean;pending:Pending|null;workerInteractions?:RuntimeInteraction[];previousEventId:number|null;events:{id:number;role:string;kind:string;body:Record<string,unknown>}[];notes:{title:string;content:string;source:string;version:number;kind:string;status:string}[];policy:{mode:string;version:number};policySource?:{source:string;at?:string|null;actor?:string|null;previousMode?:string|null;note?:string}|null};
 const root=document.querySelector<HTMLElement>('#page-assistant')!;
 root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-main"><header class="assistant-header"><div class="assistant-header-context"><button id="assistant-menu" type="button" class="icon-button" aria-label="打开导航" aria-expanded="false" aria-controls="main-navigation"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button><button id="workspace-back" type="button" aria-label="返回上一个标签" title="返回上一个标签"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button><div id="workspace-tabs" role="tablist" aria-label="打开的会话和文件、终端"></div><button id="assistant-new" type="button" aria-label="新对话" title="新对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button></div><div class="assistant-header-actions"><button id="workspace-terminal" type="button" aria-label="新建本机终端" title="新建本机终端 (Ctrl+&#96;)" aria-keyshortcuts="Control+&#96;"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg></button><button id="assistant-bot" type="button" class="text-action" aria-controls="bot-quick" aria-expanded="false" aria-label="智能体 · ApiX 助手" title="当前智能体"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg><span class="action-label">智能体 · ApiX 助手</span></button>
   <div id="bot-quick" popover="auto" role="group" aria-label="智能体快捷操作">
@@ -428,7 +428,7 @@ let modeProject='',modeDirty=false,contextGeneration=0,contextPillGeneration=-1;
 const executionMode=$<HTMLSelectElement>('#assistant-execution-mode');
 // 风险等级只由执行方式决定，随下拉框实时更新；颜色在 CSS 里按 data-risk 取值。
 const executionRisks:Record<string,[string,string,string]>={
-  read_only:['low','只读 · 禁止写入项目，模型调用仍可能收费','只读限制项目写入。发送问题仍会调用模型，可能消耗订阅额度或产生 API 费用。'],
+  read_only:['low','只读 · 禁止写入项目，调用收费模型仍会产生费用','只读限制项目写入。发送问题仍会调用模型，可能消耗订阅额度或产生 API 费用。'],
   ask_approval:['medium','逐次确认 · 模型可能产生费用','逐次确认模式下，请在批准前检查操作范围。模型调用可能产生费用。'],
   full_access:['high','自动执行（可修改文件、运行命令）· 可能产生费用','自动执行可修改文件、运行命令和测试，可能产生模型费用。'],
 };
@@ -466,11 +466,20 @@ const starters=[
   ['search','检查改动','请审查当前工作区的改动，按影响列出潜在问题和缺少的测试，先不要修改文件。'],
   ['check','规划任务','请先澄清需求，列出实现步骤和验收标准，等我确认后再实施。目标是：'],
 ] as const;
-const needsModel=()=>!!document.querySelector('.provider-center[data-needs-model]');
-document.addEventListener('apix:model-default-changed',()=>{
+const defaultModel=()=>document.querySelector<HTMLElement>('.provider-center')?.dataset.defaultModel;
+const modelRequired='请先配置模型并应用到 ApiX，再发送。草稿已保留。';
+function syncBlankModel(){
+  const model=defaultModel();
+  const button=root.querySelector<HTMLButtonElement>('[data-choose-conversation-model]');
+  if(button){
+    button.textContent=model?`${model} · 模型与思考强度`:'模型与思考强度';
+    button.title=button.textContent;
+  }
   const hint=root.querySelector<HTMLElement>('[data-model-setup]');
-  if(hint)hint.hidden=!needsModel();
-});
+  if(hint)hint.hidden=!!model;
+  if(model&&$('#assistant-error').textContent===modelRequired)$('#assistant-error').textContent='';
+}
+document.addEventListener('apix:model-default-changed',syncBlankModel);
 function showWelcome(){
   const box=$('#assistant-transcript');
   if(box.childElementCount || current?.message_channel)return;
@@ -479,10 +488,11 @@ function showWelcome(){
     ? '<div class="assistant-welcome"><h1>从哪里开始？</h1><p>描述任务，或选择一个起点填入草稿。确认后再发送。</p><div class="starter-actions">'+options+'</div><p role="status"></p></div>'
     : '<div class="assistant-welcome"><h1>添加第一个项目</h1><p>选择本地目录或创建新目录，让智能体在指定位置工作。也可以直接开始通用对话。</p><button class="primary-button" type="button" data-create-project>添加项目</button></div>';
   const hint=document.createElement('p');
-  hint.dataset.modelSetup='';hint.hidden=!needsModel();
+  hint.dataset.modelSetup='';
   hint.innerHTML='首次提问前，请先为 ApiX 选择供应商并应用模型。只读限制项目写入，模型调用仍可能收费。 <button type="button" class="outline-button">配置模型</button>';
   hint.querySelector('button')!.addEventListener('click',openConfiguration);
   box.querySelector('.assistant-welcome')!.append(hint);
+  syncBlankModel();
 }
 $('#assistant-transcript').addEventListener('click',event=>{
   const target=event.target as Element;
@@ -1111,13 +1121,23 @@ function render(s:Session){
       .catch(value=>error(value));
   }else if(!attention)lastChildAttention='';
   const pendingBox=$('#assistant-pending');
-  const pendingId=s.pending?.id??(s.modelConfigurationBlocked?'model-config':s.childAttention?`child:${s.childAttention.childSessionId}`:'');
+  const modelDetail=s.modelConfigurationDetail,modelStatus=modelDetail?.status??null,modelName=modelDetail?.failedModel&&modelDetail.failedModel!==modelDetail.model
+    ?`上次请求 ${modelDetail.failedModel}，当前模型 ${modelDetail.model}`:`当前模型 ${modelDetail?.model||'未获取模型'}`;
+  const modelAuth=modelDetail?.category==='authentication'||modelStatus===401||modelStatus===403;
+  const overrideHint=modelDetail?.followsManager===false?'本对话使用单会话模型覆盖，修改全局配置不会自动同步到本对话；可点“改用默认模型”切换。':'';
+  const modelReason=s.modelConfigurationBlocked
+    ?modelStatus===401?`HTTP 401 认证失败：密钥无效、已过期或不匹配（${modelName}）`
+    :modelStatus===403?`HTTP 403 访问被拒绝：密钥权限不足或未开通该模型（${modelName}）`
+    :modelAuth?`模型认证失败${modelStatus?`（HTTP ${modelStatus}）`:''}（${modelName}）`
+    :`模型配置不可用${modelStatus?`（HTTP ${modelStatus}）`:''}（${modelName}）`:'';
+  const pendingId=s.pending?.id??(s.modelConfigurationBlocked?`model-config:${modelReason}:${overrideHint}`:s.childAttention?`child:${s.childAttention.childSessionId}`:'');
   if((pendingBox.dataset.request??'')!==pendingId||(pendingId&&!pendingBox.childElementCount)){
     pendingBox.dataset.request=pendingId;
-    pendingBox.innerHTML=s.pending?html`<button id="assistant-open-request" type="button" class="outline-button">${s.pending.kind==='approval'?'操作待批准 · 查看详情':s.pending.kind==='intent'?'查看候选答案':'需要你的决定 · 查看并回答'}</button>`:s.childAttention?html`<button id="assistant-open-child-attention" type="button" class="outline-button">${s.childAttention.unlinked?'协作流程等待确认':'角色流程需要确认'} · 查看原因</button>`:s.modelConfigurationBlocked?'<span>问题已保留。点“配置模型”，应用到 ApiX 后返回主对话，点“重试本轮”。重试可能收费。 </span><button id="assistant-retry-model" type="button" class="outline-button">重试本轮</button>':'';
+    pendingBox.innerHTML=s.pending?html`<button id="assistant-open-request" type="button" class="outline-button">${s.pending.kind==='approval'?'操作待批准 · 查看详情':s.pending.kind==='intent'?'查看候选答案':'需要你的决定 · 查看并回答'}</button>`:s.childAttention?html`<button id="assistant-open-child-attention" type="button" class="outline-button">${s.childAttention.unlinked?'协作流程等待确认':'角色流程需要确认'} · 查看原因</button>`:s.modelConfigurationBlocked?(modelDetail?.followsManager===false?html`<span>${modelReason}。${overrideHint}处理后可重试本轮，重试可能收费。</span><button id="assistant-retry-model" type="button" class="outline-button">重试本轮</button><button id="assistant-use-default-model" type="button" class="text-action">改用默认模型</button>`:html`<span>${modelReason}。处理后可重试本轮，重试可能收费。</span><button id="assistant-retry-model" type="button" class="outline-button">重试本轮</button>`):'';
   }
   $<HTMLTextAreaElement>('#assistant-input').placeholder=s.pending?.kind==='intent'?'直接回复上方的问题，ApiX 会继续处理…':'向 ApiX 描述任务，也可以在执行中补充要求…';
   if(s.modelConfigurationBlocked)setStatus('模型连接需要配置','attention');
+  else if(s.streamRetryAvailable)setStatus('模型响应中断，可直接重试','attention');
   else if(s.completionReview)setStatus('交付待核对','attention');
   const paused=['attention','stopped'].includes(s.status);
   $('#assistant-resume-bar').hidden=!paused;
@@ -1126,9 +1146,9 @@ function render(s:Session){
     if(resumeStatus.querySelector('details div')?.textContent!==s.completionReview){
       resumeStatus.innerHTML=html`<details><summary>需要检查 · 技术详情</summary><div>${s.completionReview}</div></details>`;
     }
-  }else resumeStatus.textContent=s.modelConfigurationBlocked?'模型连接需要配置':s.status==='stopped'?'任务已停止':'任务需要检查';
+  }else resumeStatus.textContent=s.modelConfigurationBlocked?modelReason+'。'+overrideHint:s.streamRetryAvailable?'模型响应中断且本轮未执行工具，可直接重试（可能收费）':s.status==='stopped'?'任务已停止':'任务需要检查';
   $('#assistant-resume').hidden=Boolean(s.completionReview);
-  $('#assistant-resume').textContent=s.modelConfigurationBlocked?'配置模型':'检查并继续';
+  $('#assistant-resume').textContent=s.modelConfigurationBlocked?'配置模型':s.streamRetryAvailable?'直接重试本轮':'检查并继续';
   $('#assistant-stop').hidden=!['running','waiting_agents','waiting_user'].includes(s.status);
   updateStopButton();
   renderChanges(s);
@@ -1197,7 +1217,7 @@ async function newSession(startFresh=false,pendingSend?:LocalSend){
   if(version!==generation)throw new Error('对话已切换，请重试');
   if(startFresh)selectSession(s.id,s.project_id);
   if(needsProject){projectId=s.project_id;document.dispatchEvent(new CustomEvent('apix:select-project',{detail:projectId}));}
-  if(pendingSend)pendingSend.sessionId=s.id;
+  if(pendingSend){pendingSend.sessionId=s.id;if(needsProject)pendingSend.projectId=s.project_id;}
   render(s);
   sessionStorage.removeItem(key);
   return mode===(s.workMode??'hybrid')?s:saveWorkMode(s,mode);
@@ -1474,6 +1494,11 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
   const input=$<HTMLTextAreaElement>('#assistant-input'),rawDraft=input.value,content=rawDraft.trim();
   const fileInput=$<HTMLInputElement>('#assistant-attachments'),files=[...pendingFiles];
   if(!content&&!files.length)return;
+  if(!threadId&&!defaultModel()){
+    error(new Error(modelRequired));
+    input.focus();
+    return;
+  }
   const targetProject=projectId,targetSession=threadId;
   const version=generation,mode=workMode.value,intentReply=current?.pending?.kind==='intent';
   const format=$<HTMLInputElement>('#assistant-markdown').checked?'markdown':'plain';
@@ -1522,8 +1547,16 @@ $('#assistant-stop').addEventListener('click',()=>{
     updateStopButton();
   });
 });
-$('#assistant-resume').addEventListener('click',()=>{if(current?.completionReview)return;if(current?.modelConfigurationBlocked){openConfiguration();return;}if(current&&window.confirm('请确认已检查工具、角色和验证结果，原命令已停止；继续不会重放未确认的操作。'))void api<Session>('/api/assistant/sessions/'+current.id+'/resume',{version:current.version,confirmed:true}).then(applyCurrent).catch(error);});
+$('#assistant-resume').addEventListener('click',()=>{if(current?.completionReview||posting)return;if(current?.modelConfigurationBlocked){openModelConfiguration();return;}if(current?.streamRetryAvailable){const s=current;setPosting(true);void api<Session>('/api/assistant/sessions/'+s.id+'/resume',{version:s.version,retryStream:true}).then(applyCurrent).catch(error).finally(()=>setPosting(false));return;}if(current&&window.confirm('请确认已检查工具、角色和验证结果，原命令已停止；继续不会重放未确认的操作。'))void api<Session>('/api/assistant/sessions/'+current.id+'/resume',{version:current.version,confirmed:true}).then(applyCurrent).catch(error);});
 function openConfiguration(){document.dispatchEvent(new Event('apix:manager-settings'));}
+function openModelConfiguration(){
+  document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click();
+  document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:'providers'}));
+  const notice=document.querySelector<HTMLElement>('[data-provider-status]');
+  if(notice&&current?.modelConfigurationDetail?.followsManager===false){
+    notice.textContent='本对话单独指定了模型。修改全局配置后，请返回主对话选择“改用默认模型”，再重试本轮。';
+  }
+}
 $('#assistant-details').addEventListener('click',()=>{document.dispatchEvent(new Event('apix:close-agent-run'));const open=root.classList.toggle('show-inspector');$('#assistant-details').setAttribute('aria-expanded',String(open));if(open){filesController.setOpen(false);gitController.setOpen(false);checkpointsController.setOpen(false);changesKey='';void showChanges();}});
 $('#assistant-config').addEventListener('click',openConfiguration);
 $('#assistant-advanced').addEventListener('click',()=>{
@@ -1579,6 +1612,7 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
   if(target.closest('#assistant-open-child-attention')&&current?.childAttention){const attention=current.childAttention,s=current;void api<Record<string,unknown>>('/api/coordination/sessions/'+encodeURIComponent(attention.childSessionId)).then(child=>openChildAttention(s,attention,child)).catch(error);}
   if(target.closest('[data-open-child-attention]')&&current?.childAttention){const attention=current.childAttention,s=current;void api<Record<string,unknown>>('/api/coordination/sessions/'+encodeURIComponent(attention.childSessionId)).then(child=>openChildAttention(s,attention,child)).catch(error);}
   if(target.closest('#assistant-retry-model')&&current?.modelConfigurationBlocked&&!posting){setPosting(true);void api<Session>('/api/assistant/sessions/'+current.id+'/resume',{version:current.version,retryModel:true}).then(applyCurrent).catch(error).finally(()=>setPosting(false));}
+  if(target.closest('#assistant-use-default-model')&&current?.modelConfigurationBlocked&&!posting){const s=current;setPosting(true);void api<{version:number}>('/api/conversation-models/assistant/'+encodeURIComponent(s.id)).then(config=>api<unknown>('/api/conversation-models/assistant/'+encodeURIComponent(s.id),{useGlobal:true,version:config.version})).then(()=>api<Session>('/api/assistant/sessions/'+s.id)).then(next=>{if(current?.id!==s.id)return;applyCurrent(next);updateModel('assistant','');updateModel('assistant',next.id,next.busy||next.status==='running');}).catch(error).finally(()=>setPosting(false));}
   const log=target.closest<HTMLButtonElement>('[data-command-log]');if(log&&current){const session=current.id,version=generation,operation=log.dataset.commandLog!,channel=log.dataset.logChannel??'stdout',mode=log.dataset.logMode??'head',offset=log.dataset.logOffset??'0';log.disabled=true;void api<{text:string;nextOffset:number|null;complete:boolean;status:string;reason?:string}>('/api/assistant/sessions/'+session+'/logs/'+encodeURIComponent(operation)+'?channel='+channel+'&mode='+mode+'&offset='+offset).then(page=>{if(generation!==version||current?.id!==session)return;const viewer=document.createElement('section'),label=document.createElement('p'),pre=document.createElement('pre');viewer.className='assistant-log-page';label.textContent=page.status==='recording'?'日志正在采集':page.complete?'已保存日志片段':'日志不完整 / 已过期：'+(page.reason??page.status);pre.textContent=page.text;viewer.append(label,pre);if(page.nextOffset!==null){const next=document.createElement('button');next.type='button';next.className='text-action';next.textContent='继续读取下一页';next.dataset.commandLog=operation;next.dataset.logChannel=channel;next.dataset.logMode=mode;next.dataset.logOffset=String(page.nextOffset);viewer.append(next);}log.after(viewer);}).catch(error).finally(()=>log.disabled=false);}
   const output=target.closest<HTMLButtonElement>('[data-output-reference]');if(output&&current){const id=current.id,offset=output.dataset.outputOffset??'0';output.disabled=true;void api<{text:string;nextOffset:number|null}>('/api/assistant/sessions/'+id+'/outputs/'+encodeURIComponent(output.dataset.outputReference!)+'?offset='+offset).then(page=>{const viewer=document.createElement('div'),pre=document.createElement('pre');pre.textContent=page.text;viewer.append(pre);if(page.nextOffset!==null){const next=document.createElement('button');next.type='button';next.className='text-action';next.textContent='继续读取下一段';next.dataset.outputReference=output.dataset.outputReference;next.dataset.outputOffset=String(page.nextOffset);viewer.append(next);}output.after(viewer);output.hidden=true;}).catch(error).finally(()=>{output.disabled=false;});}
   const child=target.closest<HTMLElement>('[data-child-goal]');if(child)document.dispatchEvent(new CustomEvent('apix:open-goal',{detail:child.dataset.childGoal}));
@@ -1716,7 +1750,7 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
   if(name!==projectName)setProjectName(name);
   $('#assistant-compose-project').hidden=!id;
   if(id!==projectId){
-    modeProject=id;modeDirty=false;executionMode.value='full_access';showExecutionRisk();
+    modeProject=id;modeDirty=false;
     const savedState=workspaceStateStore.get(id);
     const savedSession=savedState.assistantSessionId||localStorage.getItem('apix.assistant.'+id)||'';
     restoringProjectState=true;
@@ -1740,6 +1774,10 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
     }finally{
       restoringProjectState=false;
     }
+  }
+  if(!current&&!modeDirty){
+    executionMode.value=projectExecutionMode(agentData.sessionPolicies,id);
+    showExecutionRisk();
   }
   syncAgentChoice();
   void refresh();

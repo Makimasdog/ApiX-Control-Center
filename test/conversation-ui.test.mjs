@@ -3,6 +3,16 @@ import { test } from 'node:test';
 import { ConversationParser, readConversation } from '../dist/web/conversation-stream.js';
 import { saveBrief } from '../dist/web/requirements-form.js';
 
+import {projectExecutionMode} from '../dist/web/session-tools.js';
+
+test('blank conversation uses the selected project ApiX policy and server default',()=>{
+  const policies=[{project_id:'a',subject:'role-1',mode:'full_access'},
+    {project_id:'b',subject:'apix',mode:'read_only'},{project_id:'a',subject:'apix',mode:'ask_approval'}];
+  assert.equal(projectExecutionMode(policies,'a'),'ask_approval');
+  assert.equal(projectExecutionMode(policies,'b'),'read_only');
+  assert.equal(projectExecutionMode(policies,'c'),'full_access');
+});
+
 const encoder=new TextEncoder();
 const frame=(type,data)=>`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
 const complete={id:'s1',revision:3,turns:[{role:'user',content:'问题'},{role:'apix',content:'正式回复'}]};

@@ -5,7 +5,7 @@ import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
 
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
-const app=await startDeliveryFixture({fresh:true,startupMs:30000,decide:()=>({action:'finish',outcome:'completed',message:'本地重试成功'})});
+const app=await startDeliveryFixture({fresh:'empty',startupMs:30000,decide:()=>({action:'finish',outcome:'completed',message:'本地重试成功'})});
 let browser,page;
 try{
   browser=await chromium.launch({headless:true});
@@ -20,17 +20,21 @@ try{
   assert.match(await setup.innerText(),/只读.*收费/);
   await setup.locator('button').click();
   await page.locator('[data-provider-template="custom"]').waitFor();
-  await page.locator('[data-settings-tab="scheduling"]').click();
-  await page.getByText(/USD 用美分/).waitFor();
-  await page.locator('[data-settings-tab="providers"]').click();
+
   await page.locator('.provider-center [data-back-chat]').click();
   await page.locator('#assistant-execution-mode').selectOption('read_only');
   assert.match(await page.locator('#assistant-mode-hint').innerText(),/禁止写入项目.*收费/);
-  await page.locator('#assistant-input').fill('介绍一下项目');
-  await page.locator('#assistant-input').press('Enter');
-  await page.locator('#assistant-retry-model').waitFor();
-  assert.doesNotMatch(await page.locator('#assistant-transcript').innerText(),/推理底座/);
-  await page.locator('#assistant-resume').click();
+  const input=page.locator('#assistant-input'),writes=[];
+  page.on('request',req=>{if(req.method()==='POST')writes.push(new URL(req.url()).pathname);});
+  await input.fill('  你好  ');
+  await page.locator('#assistant-form .send-button').click();
+  await input.press('Enter');
+  await page.locator('#assistant-error').filter({hasText:'请先配置模型'}).waitFor();
+  assert.equal(await input.inputValue(),'  你好  ');
+  assert(await page.locator('[data-create-project]').isVisible());
+  assert.deepEqual(writes,[]);
+  await setup.locator('button').click();
+  assert.equal(await page.locator('[data-provider-add]').evaluate(el=>el.classList.contains('primary-button')),false);
   await page.locator('[data-provider-template="custom"]').click();
   const form=page.locator('[data-provider-form]');
   assert.equal(await form.locator('[name=applyTarget]').inputValue(),'apix');
@@ -48,9 +52,13 @@ try{
   assert.equal((await app.request('/api/agent-providers')).agents.find(a=>a.id==='apix').configured,false);
   assert.deepEqual(app.calls,[]);
   await form.locator('[data-provider-save-apply]').click();
-  await form.locator('[data-drawer-status]').filter({hasText:'已保存并应用到 ApiX'}).waitFor();
-  await form.locator('[data-drawer-back-chat]').click();
-  await page.locator('#assistant-retry-model').click();
+  await page.locator('[data-provider-drawer]').waitFor({state:'hidden'});
+  await page.locator('.provider-center [data-back-chat]').click();
+  await page.locator('[data-choose-conversation-model]').filter({hasText:'fixture'}).waitFor();
+  assert.equal(await input.inputValue(),'  你好  ');
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(),'read_only');
+  assert(!writes.includes('/api/assistant/sessions'));
+  await input.press('Enter');
   await page.locator('#assistant-transcript').getByText(/本地重试成功/).first().waitFor();
   assert.equal(app.calls.filter(c=>c.model==='fixture').length,1);
   await page.waitForFunction(()=>{
@@ -63,7 +71,7 @@ try{
   await page.locator('#sidebar-more-popover > summary').click();
   const hiddenPopoverLabels=await page.evaluate(()=>[...document.querySelectorAll('.sidebar-popover-panel .nav-item.popover-item span')].filter(el=>getComputedStyle(el).display==='none'||el.getBoundingClientRect().width<=0).length);
   assert.equal(hiddenPopoverLabels,0,'390px 更多菜单导航项文字不应隐藏');
-  console.log('首次配置、仅保存、应用、一键返回重试、消息计数与390px更多菜单通过');
+  console.log('空白首发零写入、草稿保留、仅保存、应用关抽屉、返回手动发送、消息计数与390px更多菜单通过');
 }catch(error){
   console.error((await page?.locator('body').innerText())?.slice(-1200));
   throw error;
