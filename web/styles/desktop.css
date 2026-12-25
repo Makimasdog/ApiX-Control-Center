@@ -285,9 +285,11 @@ body:has(#page-coordinator.active-page) .main-shell { min-height:0; }
   & [data-provider-model]:hover { background:var(--surface-hover); }
   & [data-provider-model][aria-pressed=true] { background:var(--accent-subtle); box-shadow:inset 3px 0 var(--accent); }
   & .provider-apply-bar {
-    flex:none; display:grid; grid-template-columns:minmax(0,1fr); gap:6px;
-    padding:10px var(--drawer-pad) 0; border-top:1px solid var(--border);
+    flex:none; display:grid; grid-template-columns:minmax(0,1fr); gap:4px;
+    padding:8px var(--drawer-pad) 2px; border-top:1px solid var(--border);
   }
+  & .provider-apply-bar > label { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  & .provider-apply-bar select { flex:1 1 180px; min-height:34px; padding:5px 8px; }
   & .provider-actions { padding-bottom:max(10px,env(safe-area-inset-bottom)); }
   & [data-drawer-status] { order:-2; flex:1 0 100%; max-height:15dvh; overflow:auto; }
   & [data-provider-discard] { margin-right:auto; order:-1; }

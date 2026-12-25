@@ -156,7 +156,7 @@ export function providerCenter(container:HTMLElement,options:Options){
           </div>
           <footer class="provider-actions">
             <p role="status" data-drawer-status></p>
-            <button class="primary-button" data-provider-save-only>保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button><button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
+            <button class="primary-button" data-provider-save-only>保存供应商</button><button type="button" class="text-action" data-provider-discard>放弃修改</button>` + (editing&&bound?.id===editing.id?'<button type="button" class="text-action" data-drawer-back-chat>返回主对话</button>':'') + html`<button type="submit" class="outline-button" data-provider-save-apply>保存并应用</button>
           </footer>
         </form>`;
       if(!drawer.open)drawer.showModal();
@@ -220,6 +220,7 @@ export function providerCenter(container:HTMLElement,options:Options){
     if(drawer.querySelector('[data-test-connection]'))wireConnectionTest(drawer,apix,apix.providerId??undefined);
     const form=drawer.querySelector<HTMLFormElement>('[data-provider-form]')!,editor=drawer.querySelector<HTMLSelectElement>('[data-provider-editor]')!;
     drawer.querySelector('[data-provider-close-editor]')!.addEventListener('click',closeEditor);
+    drawer.querySelector('[data-drawer-back-chat]')?.addEventListener('click',()=>{closeEditor();backToChat();});
     drawer.querySelector('[data-provider-discard]')!.addEventListener('click',()=>{
       drawerDrafts.delete(editingId);applyTarget='';render();
       drawer.querySelector<HTMLInputElement>('[name="name"]')?.focus();

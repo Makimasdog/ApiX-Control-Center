@@ -966,7 +966,7 @@
 @media(max-width:720px){ .wv-layer .wv-btn-sm, .wv-q-act, .wv-seg button { min-height: 34px; } .wv-col-cards:has(.wv-col-empty){ min-height: 0; } .wv-dock-head .wv-ellipsis { flex:1; } }
 
 /* ===== 异常恢复与六列看板增强（仅用语义主题变量） ===== */
-.wv-board-grid-six { grid-auto-columns: minmax(208px, 1fr); }
+.wv-board-grid-six { grid-auto-columns: minmax(172px, 1fr); }
 .wv-needs-pill {
   display: inline-flex; align-items: center; gap: 6px; flex: none;
   min-height: 28px; padding: 2px 10px; border-radius: 999px;
