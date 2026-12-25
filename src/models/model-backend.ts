@@ -185,10 +185,14 @@ async function inferAttempt(prepared:PreparedModelRequest,onDelta:((delta:string
       if(named&&named!==type)throw new Error('模型流事件类型不一致');
       if(api==='openai-completions'){
         const c=data.choices?.[0];if(!c||c.index!==undefined&&c.index!==0)return false;
-        // 兼容网关在正文帧上附带的非正文元数据。只读取 content，独立工具帧与工具结束原因均拒绝。
-        const toolOnly=(c.delta?.tool_calls?.length||c.delta?.function_call)&&!c.delta?.content;
-        if(complete||toolOnly||c.finish_reason!=null&&c.finish_reason!=='stop')throw new Error('模型流被截断或包含未提供的工具');
+        // 兼容网关在正文帧上附带的非正文元数据；同时允许结束帧后附带的空尾部 usage 占位帧。
+        const hasContent=c.delta?.content!=null&&c.delta.content!=='';
+        const hasTool=Boolean(c.delta?.tool_calls?.length||c.delta?.function_call);
+        const toolOnly=hasTool&&!hasContent;
+        const badFinish=c.finish_reason!=null&&c.finish_reason!=='stop';
+        if(toolOnly||badFinish||complete&&(hasContent||hasTool))throw new Error('模型流被截断或包含未提供的工具');
         if(c.delta?.role!=null&&c.delta.role!=='assistant')throw new Error('模型流角色无效');
+        if(complete)return false;
         append(c.delta?.content);complete=c.finish_reason==='stop';
       }else if(api==='openai-responses'){
         if(type==='response.output_item.added'){

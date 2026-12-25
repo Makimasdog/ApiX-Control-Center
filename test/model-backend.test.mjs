@@ -34,7 +34,25 @@ test('mixed CR, split CRLF, multiline data, comments, UTF-8 and coalesced usage'
  res.end('\n'+chat('文','stop')+frame({choices:[],usage:{prompt_tokens:3,completion_tokens:4}})+'data: [DONE]\r\r');
 }));
 
+test('trailing usage frame with empty duplicate stop choice succeeds and settles usage',async()=>fixture(async settings=>{
+ const parts=[];let attempt;
+ assert.equal(await inferModel(settings,'test',p=>parts.push(p),{onAttempt:a=>attempt=a}),'你好');
+ assert.deepEqual(parts,['你好']);
+ assert.equal(attempt.usageComplete,true);
+ assert.equal(attempt.usage.inputTokens,512);
+ assert.equal(attempt.usage.outputTokens,447);
+ assert.equal(attempt.usage.reasoningTokens,410);
+ assert.equal(attempt.transportObservation.terminal,true);
+},stream(
+ frame({choices:[{index:0,finish_reason:null,delta:{role:'assistant',content:'你好'}}]})
+ +frame({choices:[{index:0,finish_reason:'stop',delta:{role:'assistant',content:'',reasoning:null}}]})
+ +frame({choices:[{index:0,finish_reason:'stop',delta:{role:'assistant',content:''}}],usage:{prompt_tokens:512,completion_tokens:447,completion_tokens_details:{reasoning_tokens:410}}})
+ +done
+)));
+
 for(const [name,apiType,body,expected] of [
+ ['late bad finish','openai-completions',chat('ok','stop')+frame({choices:[{index:0,delta:{content:''},finish_reason:'length'}]})+done,'ok'],
+ ['late tool call','openai-completions',chat('ok','stop')+frame({choices:[{index:0,delta:{tool_calls:[{arguments:'PRIVATE'}]},finish_reason:null}]})+done,'ok'],
  ['named error','openai-completions',chat('ok')+'event: error\n'+frame({message:'PRIVATE'})+chat('','stop')+done,'ok'],
  ['late content','openai-completions',chat('ok','stop')+chat('PRIVATE')+done,'ok'],
  ['tool finish','openai-completions',chat('PRIVATE','tool_calls')+done,''],
