@@ -79,6 +79,8 @@ try{
   const modelConfig=await request('/api/conversation-models/assistant/'+session.id);
   await request('/api/conversation-models/assistant/'+session.id,{version:modelConfig.version,model:'session-override-401',reasoningEffort:''});
   await page.evaluate(id=>document.dispatchEvent(new CustomEvent('apix:open-assistant',{detail:id})),session.id);
+  // 输入框在切换会话期间也可见，等实际覆盖模型就绪后再发送。
+  await page.waitForFunction(()=>document.querySelector('#assistant-model input')?.value==='session-override-401');
   await page.locator('#assistant-input').fill('概括一下项目入口文档');
   await page.locator('#assistant-input').press('Enter');
   await page.locator('#assistant-retry-model').waitFor();
