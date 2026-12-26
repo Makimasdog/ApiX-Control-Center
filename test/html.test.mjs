@@ -185,3 +185,67 @@ test('assistant timeline renders fenced code blocks and blockquotes while escapi
   assert(!output.includes('<script>'));
   assert(!output.includes('<img'));
 });
+
+test('ISS-006 assistant answers render markdown by default without a stored textFormat',()=>{
+  const content=[
+    '**先确认现状**，再运行 `npm test`。',
+    '',
+    '## 结论',
+    '',
+    '- 列表项 <img src=x onerror="p9()">',
+    '- **加粗列表**',
+    '',
+    '```text',
+    '<script>alert(1)</script>',
+    '```',
+  ].join('\n');
+  // 助手 answer 事件只写 {content}，不依赖前端 checkbox，也不要求事件自带 textFormat。
+  const output=assistantTimeline([{id:1,role:'assistant',kind:'answer',body:{content}}]);
+  assert(output.includes('<strong>先确认现状</strong>'));
+  assert(output.includes('<code class="inline-code">npm test</code>'));
+  assert(output.includes('<h4 class="md-heading">结论</h4>'));
+  assert(output.includes('<ul class="md-list"><li>列表项 &lt;img src=x onerror=&quot;p9()&quot;&gt;</li><li><strong>加粗列表</strong></li></ul>'));
+  assert(output.includes('<div class="md-code-block">'));
+  assert(output.includes('<span class="md-code-lang">text</span>'));
+  assert(output.includes('<pre class="md-code-pre"><code>&lt;script&gt;alert(1)&lt;/script&gt;</code></pre>'));
+  // 裸露的 Markdown 语法不再原样出现，危险标签一个都不落地。
+  assert(!output.includes('**先确认现状**'));
+  assert(!output.includes('<script'));
+  assert(!output.includes('<img'));
+  assert(!output.includes('&amp;lt;'));
+});
+
+test('ISS-006 markdown mode keeps escaping hostile input in every block type',()=>{
+  const payload='<img src=x onerror="window.p9=1">';
+  const content=[
+    '# 标题 '+payload,
+    '段落 **加粗 '+payload+'** 与 `内联 '+payload+'`',
+    '- 列表 '+payload,
+    '1. 有序 '+payload,
+    '> 引用 '+payload,
+    '```html',
+    payload+'<script>window.p9=2</script>',
+    '```',
+  ].join('\n');
+  const output=assistantTimeline([{id:1,role:'assistant',kind:'answer',body:{content}}]);
+  for(const tag of ['<img','<script','<svg','onerror="'])assert(!output.includes(tag),tag);
+  assert(output.includes('&lt;img src=x onerror=&quot;window.p9=1&quot;&gt;'));
+  assert(output.includes('&lt;script&gt;window.p9=2&lt;/script&gt;'));
+  assert(!output.includes('&amp;lt;'));
+});
+
+test('ISS-006 user message format, streaming draft and explicit plain text keep original behavior',()=>{
+  // 用户消息默认仍是纯文本，勾选 Markdown 才解析（#assistant-markdown 只管用户消息）。
+  const plain=assistantTimeline([{id:1,role:'user',kind:'message',body:{content:'**粗体**'}}]);
+  assert(plain.includes('<div class="chat-content">**粗体**</div>'));
+  const markdown=assistantTimeline([{id:1,role:'user',kind:'message',body:{content:'**粗体**',textFormat:'markdown'}}]);
+  assert(markdown.includes('<strong>粗体</strong>'));
+  assert(!markdown.includes('**粗体**'));
+  // 流式草稿保持纯文本，不在增量阶段解析 Markdown。
+  const live=assistantTimeline([],[],'',{live:{text:'**正在流式输出**',busy:true}});
+  assert(live.includes('**正在流式输出**'));
+  assert(!live.includes('<strong>'));
+  // 事件显式声明纯文本时以事件为准。
+  const explicit=assistantTimeline([{id:1,role:'assistant',kind:'answer',body:{content:'**保持原文**',textFormat:'plain'}}]);
+  assert(explicit.includes('**保持原文**'));
+});

@@ -635,7 +635,7 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 }
 .assistant-composer .assistant-media-controls label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-micro); font-weight: 400; }
 .assistant-composer .assistant-media-controls input[type="checkbox"] { width: 13px; height: 13px; }
-.attach-control { position: relative; max-width: 55%; cursor: pointer; min-height: 30px; }
+.attach-control { position: relative; max-width: 55%; cursor: pointer; min-height: 30px; overflow: hidden; }
 .attach-control .icon { width: 16px; height: 16px; }
 .attach-control:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .attach-control:hover { color: var(--accent); }
@@ -698,10 +698,11 @@ body:has(#page-assistant.active-page) .topbar { display: none; }
 #assistant-model .conversation-model-picker .conversation-model-inline { position:relative; }
 #assistant-model .conversation-model-inline .icon { position:absolute; inset:50% auto auto 8px; width:13px; height:13px; transform:translateY(-50%); color:var(--text-muted); pointer-events:none; }
 #assistant-model .conversation-model-inline :is(input,select) { margin-top: 0; padding-inline-start:26px; border-radius:var(--r-pill); }
+/* 状态胶囊独占一行，不再浮在上方盖住「自动执行/逐次确认/只读」按钮。 */
 #assistant-model .conversation-model-feedback {
-  position: absolute; z-index: var(--z-tooltip); right: 0; bottom: calc(100% + var(--s-2)); width: max-content; max-width: 100%;
+  grid-column: 1 / -1; justify-self: end; max-width: 100%;
   padding: var(--s-1) var(--s-2); border: 1px solid var(--border); border-radius: var(--r-xs);
-  background: var(--surface); box-shadow: var(--shadow-2); color: var(--text-secondary); font-size: var(--fs-micro); overflow-wrap: anywhere;
+  background: var(--surface); color: var(--text-secondary); font-size: var(--fs-micro); overflow-wrap: anywhere;
 }
 #assistant-model .conversation-model-feedback:empty { display: none; }
 .conversation-model-options { position: relative; }

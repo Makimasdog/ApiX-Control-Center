@@ -8,6 +8,7 @@
  * - 选中后同步派发 input 事件更新草稿存储，并保持原有交接预览与固定引用链路
  */
 import { html } from './html.js';
+import { permissionShortLabels } from './permission-labels.js';
 
 export type MentionTab = 'agent' | 'file' | 'directory' | 'git_commit';
 
@@ -56,11 +57,8 @@ const TAB_LABELS: Record<MentionTab, string> = {
   git_commit: 'Git 提交',
 };
 
-const MODE_LABELS: Record<AuthorizationMode, string> = {
-  full_access: '自动执行',
-  ask_approval: '需审批',
-  read_only: '只读',
-};
+// ISS-011：授权档位的紧凑中文来自集中映射，不再在这里另写一份。
+const MODE_LABELS: Record<AuthorizationMode, string> = permissionShortLabels;
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException

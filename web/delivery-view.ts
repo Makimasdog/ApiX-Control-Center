@@ -13,16 +13,28 @@ export function diffStat(diff:any){
  }
  return {added,removed};
 }
+// 长哈希（指纹、快照 manifest、文件 sha256）对普通用户没有信息量，统一收成前 8 位；非哈希文本保持原样。
+function hashText(value:unknown){
+ const raw=typeof value==='string'?value.trim():value===null||value===undefined?'':String(value);
+ if(!raw)return '';
+ return /^[0-9a-f]{16,}$/i.test(raw)?raw.slice(0,8)+'…':raw;
+}
 export function deliveryView(review:any,busy:boolean, historical=false){
  if(!review?.task)return '<p>旧会话缺少任务基线。在对话中发送「下一任务：」和新目标即可开始记录交付。</p>';
  const d=review.latestDelivery;let output=html`<p><strong>${review.task.description}</strong></p><small>任务 ${review.task.id}</small>`;
  if(review.history?.length)output+='<details><summary>任务与交付历史</summary>'+review.history.map((h:any)=>html`<button class="text-action" data-delivery-history="${h.id}">${h.description} · v${h.version}</button>`).join('')+'</details><div id="delivery-history-view"></div>';
  if(!d)return output+'<p>尚未生成冻结交付；代码与检查就绪后会显示审阅版本。</p>';
  const status=({awaiting_review:'待审阅',changes_requested:'已请求修改',accepted:'已验收',stale:'版本过期'} as Record<string,string>)[d.status]??d.status;
- output+=html`<article data-reviewed-delivery="${d.id}"><h4>交付 v${d.version} · ${status}</h4><code>${d.id}</code><p>${d.staleReason??(d.requiresVerification?'代码交付 · '+d.verification.verificationStatus:'只读说明 · 无需代码检查')}</p><p>范围：${d.scope?.included}；排除 ${d.scope?.excluded?.join('、')??'未冻结代码'}</p><p>基线 ${d.baselineVersion??'不适用'} → ${d.manifest??'只读说明'}</p>`;
- for(const f of d.netChanges){const stat=diffStat(f.diff);output+=html`<details><summary>${f.path} · ${f.kind} · ${f.source==='agent_file_operations'?'文件工具已知操作':'未归属 / 外部变化'}${stat?` · +${stat.added} −${stat.removed}`:''}</summary><p>${f.beforeSha256??'不存在'} → ${f.afterSha256??'不存在'}</p>`+diffBlock(f.diff) + (f.diffComplete?'':'<p>差异不完整，请读取冻结内容或核对元数据。</p>') + (['before','after'].filter(side=>side==='before'?f.beforeSha256:f.afterSha256).map(side=>html`<button class="text-action" data-delivery-file="${f.path}" data-delivery-id="${d.id}" data-delivery-version="${d.version}" data-side="${side}">${side==='before'?'读取冻结修改前':'读取冻结修改后'}</button>`).join('')) + html`</details>`;}
- if(!d.netChanges.length)output+='<p>没有任务净文件变更；操作历史仍可在 get_diff 中核对。</p>';
- for(const c of d.verification.checks??[])if(c)output+=html`<details><summary>可信检查 ${c.checkId} · ${c.passed?'通过':'未通过'}</summary><p>代码 ${c.projectFingerprint} · 契约 ${c.checkContractVersion}</p><p>执行完整 ${c.executionComplete} · 证据保存 ${c.evidencePersisted} · 日志${c.log?.complete?'完整':'不完整'}</p>` + (c.operationId?html`<button class="text-action" data-command-log="${c.operationId}" data-log-channel="stderr" data-log-mode="tail">检查 stderr 尾部</button><button class="text-action" data-command-log="${c.operationId}" data-log-channel="stdout" data-log-mode="tail">检查 stdout 尾部</button>`:'') + html`</details>`;
+ // 基线与冻结快照都用短哈希，并直接说明两者是否一致——避免"哈希看起来一样却说没有变更"的表述矛盾。
+ const baselineText=hashText(d.baselineVersion)||'不适用',frozenText=hashText(d.manifest)||'只读说明';
+ const verificationLabel=({verified:'可信检查通过',needs_review:'待核对',unverified:'尚缺可信检查',failed:'可信检查未通过',unknown:'检查结果未知',not_required:'无需代码检查'} as Record<string,string>)[String(d.verification?.verificationStatus??'')]??String(d.verification?.verificationStatus??'');
+ output+=html`<article data-reviewed-delivery="${d.id}"><h4>交付 v${d.version} · ${status}</h4><code>${d.id}</code><p>${d.staleReason??(d.requiresVerification?'代码交付 · '+(verificationLabel||'待核对'):'只读说明 · 无需代码检查')}</p><p>范围：${d.scope?.included}；排除 ${d.scope?.excluded?.join('、')??'未冻结代码'}</p><p>基线快照 ${baselineText} → 冻结快照 ${frozenText}${baselineText===frozenText&&hashText(d.manifest)?'（两者一致，此版本冻结时没有新的文件变化）':''}</p>`;
+ for(const f of d.netChanges){const stat=diffStat(f.diff);output+=html`<details><summary>${f.path} · ${f.kind} · ${f.source==='agent_file_operations'?'文件工具已知操作':'未归属 / 外部变化'}${stat?` · +${stat.added} −${stat.removed}`:''}</summary><p>${hashText(f.beforeSha256)||'不存在'} → ${hashText(f.afterSha256)||'不存在'}</p>`+diffBlock(f.diff) + (f.diffComplete?'':'<p>差异不完整，请读取冻结内容或核对元数据。</p>') + (['before','after'].filter(side=>side==='before'?f.beforeSha256:f.afterSha256).map(side=>html`<button class="text-action" data-delivery-file="${f.path}" data-delivery-id="${d.id}" data-delivery-version="${d.version}" data-side="${side}">${side==='before'?'读取冻结修改前':'读取冻结修改后'}</button>`).join('')) + html`</details>`;}
+ // 净变更为空只说明"这个冻结版本相对它的基线没有差异"，不等于本会话没有改动。
+ if(!d.netChanges.length)output+=d.status==='stale'
+  ?'<p>这个冻结版本相对它的基线没有文件差异；此后工作区又发生了变化，这些变化不计入该版本，请在下方「本会话文件改动」中核对。</p>'
+  :'<p>这个冻结版本相对它的基线没有文件差异；冻结之后的新改动不计入该版本，请在下方「本会话文件改动」中核对，历史操作可在「差异记录」中查看。</p>';
+ for(const c of d.verification.checks??[])if(c)output+=html`<details><summary>可信检查 ${c.checkId} · ${c.passed?'通过':'未通过'}</summary><p>代码 ${hashText(c.projectFingerprint)||'未记录'} · 契约 ${hashText(c.checkContractVersion)||'未记录'}</p><p>执行完整 ${c.executionComplete} · 证据保存 ${c.evidencePersisted} · 日志${c.log?.complete?'完整':'不完整'}</p>` + (c.operationId?html`<button class="text-action" data-command-log="${c.operationId}" data-log-channel="stderr" data-log-mode="tail">检查 stderr 尾部</button><button class="text-action" data-command-log="${c.operationId}" data-log-channel="stdout" data-log-mode="tail">检查 stdout 尾部</button>`:'') + html`</details>`;
  for(const c of d.verification.checks??[])if(c?.npmValidation)output+=html`<details><summary>源码快照、依赖准备与本次产物</summary><pre>${JSON.stringify(c.npmValidation,null,2)}</pre></details>`;
  if(d.historicalAcceptance)output+=d.historicalAcceptance.source==='apix'?'<p>该版本由 ApiX 依据项目批准的检查验收；当前状态以上方重新核对结果为准。</p>':'<p>该版本有历史验收记录；当前版本状态以上方重新核对结果为准。</p>';
  for(const f of d.feedback)output+=html`<blockquote>${f.comment}</blockquote>`;

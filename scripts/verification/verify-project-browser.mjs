@@ -21,6 +21,9 @@ try{
    },{project:h.projectId,id:session.id});await h.authorize(page);await page.goto(h.origin);
    await page.locator('#assistant-input').waitFor();
    await page.waitForFunction(()=>document.querySelector('#assistant-status')?.textContent==='等待消息');
+   // 提升到「自动执行」会弹一次确认：只接受文案正确的那个弹窗，其余一律拒绝。
+   const {watchEscalationConfirm}=await import('./escalation-dialog.mjs');
+   watchEscalationConfirm(page);
    await page.locator('#assistant-execution-mode').selectOption('full_access');
    await page.locator('#assistant-details').click();
    if(kind==='npm'){

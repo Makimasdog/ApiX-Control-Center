@@ -15,6 +15,7 @@ import {mountWorkspaceShell} from './dist/web/workspace-shell.js';
 import {draftStore, externalDraftId, workspaceStateStore} from './dist/web/workspace-continuity.js';
 import {mountTaskFeedback} from './dist/web/task-feedback.js';
 import {mountDirectChat} from './dist/web/direct-chat.js';
+import {mountAboutDialog} from './dist/web/about-dialog.js';
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const icon = (name) => html`<svg class="icon" aria-hidden="true"><use href="#icon-${name}"/></svg>`;
@@ -787,7 +788,15 @@ $("#new-conversation").addEventListener("click", () => {
   renderConversations();
   $("#chat-input").focus();
 });
-$("#open-about").addEventListener("click", () => toast("ApiX Agent OS · 本地任务与运行数据保存在 SQLite"));
+mountAboutDialog({
+  openButton: $("#open-about"),
+  onOpenUpdates: () => {
+    go("settings");
+    const updates = $("#settings-app-updates");
+    updates?.scrollIntoView?.({block: "center"});
+    updates?.querySelector("button:not([disabled])")?.focus();
+  },
+});
 $("#director-chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1132,6 +1141,9 @@ for (const btn of $$("[data-mode-jump]")) {
     if (target) go(target);
   });
 }
+// 侧栏常显「设置」入口：不复用 [data-page-target]，避免与「更多」气泡内的同名入口重复命中，
+// 也让 `document.querySelector('[data-page-target="settings"]')` 仍只解析到原来的那一个节点。
+$("#sidebar-settings-entry")?.addEventListener("click", () => go("settings"));
 
 // 左下角「...」气泡菜单与「已归档」气泡菜单：侧边栏模式切换、互斥打开、外部点击/Esc 关闭
 const sidebarNav = $("#main-navigation");

@@ -15,6 +15,18 @@
  .provider-test { margin-top:12px; padding-top:10px; border-top:1px solid var(--desktop-line); }
  .provider-test label { display:flex; align-items:center; gap:8px; }
  .provider-heading,.provider-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+ /* 当前生效连接：全局配置已生效，但可能还没收录成供应商卡片。 */
+ .provider-active { margin:0 0 12px; padding:12px; border:1px solid var(--desktop-line); border-radius: var(--r-card); min-width:0; }
+ .provider-active-facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:8px 16px; margin:8px 0; }
+ .provider-active-facts div { min-width:0; }
+ .provider-active-facts dt { color:var(--text-secondary); font-size:12px; }
+ .provider-active-facts dd { margin:2px 0 0; overflow-wrap:anywhere; }
+ .provider-active-actions { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+ .provider-active-form { display:grid; gap:8px; margin-top:12px; padding-top:10px; border-top:1px solid var(--desktop-line); }
+ .provider-active-form-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+ /* 校验失败的字段高亮，配合 scrollIntoView + focus 定位。 */
+ input[data-field-invalid],select[data-field-invalid],textarea[data-field-invalid] { border-color:var(--danger); box-shadow:0 0 0 1px var(--danger); }
+ label[data-field-invalid] { color:var(--danger); }
  .provider-heading h2,.provider-heading h3 { margin:0; }
  [data-provider-status]:empty { display:none; }
  .provider-toolbar input { max-width:320px; min-width:0; }

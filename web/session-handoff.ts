@@ -71,11 +71,25 @@ export interface SessionHandoffMountOptions {
   onOpenExternalConversation: (projectId: string, conversationId: string) => void;
 }
 
+// 交接授权标签与后端 session-handoff 的 reason 文案逐字对齐（后端已带「需审批」段），
+// 因此这里不并入 permission-labels，避免同一档位出现两种写法而重复渲染。
 const MODE_LABELS: Record<AuthorizationMode, string> = {
   full_access: '自动执行',
   ask_approval: '需审批',
   read_only: '只读',
 };
+
+/** 权限提示：后端 reason 已带上权限标签时只渲染一次，避免出现「需审批 · 需审批」。 */
+export function handoffPermissionText(target: {name: string; runtime: string; mode: AuthorizationMode; reason: string}): string {
+  const segments: string[] = [`${target.name}（${target.runtime}）`];
+  const parts = [MODE_LABELS[target.mode] ?? target.mode, ...target.reason.split('·')];
+  for (const part of parts) {
+    const text = part.trim();
+    if (!text || segments.includes(text)) continue;
+    segments.push(text);
+  }
+  return segments.join(' · ');
+}
 
 const STATUS_LABELS: Record<string, string> = {
   preview: '待确认',
@@ -268,7 +282,7 @@ export function mountSessionHandoff(options: SessionHandoffMountOptions) {
     const name = activePreview?.targetAgentName ?? target?.name ?? '目标 Agent';
     confirmLabel.textContent = `我已核对以上脱敏内容，并确认按「${MODE_LABELS[mode]}」授权交给 ${name} 执行（保留独立身份与运行记录）。`;
     if (target) {
-      permissionEl.textContent = `${target.name}（${target.runtime}）· ${MODE_LABELS[mode]} · ${target.reason}`;
+      permissionEl.textContent = handoffPermissionText({name: target.name, runtime: target.runtime, mode, reason: target.reason});
       permissionEl.dataset.mode = mode;
     } else if (!targets.length) {
       permissionEl.textContent = '当前项目没有可用的外部或角色 Agent。';
