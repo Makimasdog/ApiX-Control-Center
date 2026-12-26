@@ -38,11 +38,11 @@ try {
 
   // ── ISS-019.1：还没有任何角色时，「校验 DAG」必须把未绑定员工说清楚并给出真实团队入口 ──
   await click('[data-fb-validate]');
-  await page.waitForFunction(() => document.querySelector('[data-fb-diagnostics]')?.textContent?.includes('尚未绑定员工'));
+  await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('尚未绑定员工'));
   const diagText = await page.locator('[data-fb-diagnostics]').innerText();
   assert(diagText.includes('尚未绑定员工'), '节点未绑定员工时校验必须给出明确警告，而不是只显示校验通过');
   assert(diagText.includes('团队'), '未绑定员工的警告要指向真实的团队/角色入口');
-  const teamEntry = page.locator('[data-fb-goto-team]');
+  const teamEntry = page.locator('[data-fb-notice-actions] [data-fb-goto-team]');
   assert.equal(await teamEntry.isVisible(), true, '未绑定员工时必须出现「前往团队创建角色」按钮');
   await teamEntry.click();
   // 真实入口：页头「团队」按钮打开的 #team-roles 弹窗。
@@ -55,12 +55,12 @@ try {
   await page.locator('[data-fb-goal]').fill('验证可视化工作流计划生成');
   await click('[data-fb-generate]');
   await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('未绑定可用员工'));
-  assert.equal(await page.locator('[data-fb-goto-team]').isVisible(), true, '生成计划报未绑定员工时也要给出团队入口');
+  assert.equal(await page.locator('[data-fb-notice-actions] [data-fb-goto-team]').isVisible(), true, '生成计划报未绑定员工时也要给出团队入口');
   await fixture.request('/api/employees', { name: '流程开发员', runtime: 'codex', role: 'developer' });
   await click('[data-fb-refresh]');
   await page.waitForFunction(() => !document.querySelector('[data-fb-notice]')?.textContent?.trim(), null, { timeout: 15000 });
   assert.equal((await page.locator('[data-fb-notice]').innerText()).trim(), '', '刷新成功后不得残留上一次的红色报错横幅');
-  assert.equal(await page.locator('[data-fb-goto-team]').isVisible(), false, '报错消失后团队入口也应一并收起');
+  assert.equal(await page.locator('[data-fb-notice-actions] [data-fb-goto-team]').isVisible(), false, '报错消失后团队入口也应一并收起');
 
   // Verify capability badges reflect real per-runtime enforcement
   await page.waitForFunction(() => document.querySelector('[data-fb-capabilities]')?.textContent?.includes('模型覆盖 (pi/codex/claude)'));
@@ -87,6 +87,29 @@ try {
   assert(await page.locator('[data-fb-template-select]').innerText().then((t) => t.includes('界面测试模板')));
 
   // Validate DAG via server endpoint
+  await click('[data-fb-validate]');
+  await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('校验通过'));
+
+  // ── ISS-019.1：已有员工时明确解绑单个节点，不得静默回填；校验告警、生成计划可见报错 ──
+  await page.locator('[data-fb-node="plan-1"]').click();
+  await page.locator('[data-fb-prop="employeeId"]').selectOption('');
+  assert.equal(await page.locator('[data-fb-prop="employeeId"]').inputValue(), '', '解绑后节点员工应保持为空');
+  assert((await page.locator('[data-fb-diagnostics]').innerText()).includes('尚未绑定员工'), '解绑单个节点后校验摘要应立即告警，不得残留旧的绿字通过');
+  await click('[data-fb-validate]');
+  await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('尚未绑定员工'));
+  assert.equal(await page.locator('[data-fb-notice-actions] [data-fb-goto-team]').isVisible(), true, '解绑节点校验告警时必须显示前往团队入口');
+  await click('[data-fb-refresh]');
+  await idle();
+  await page.locator('[data-fb-node="plan-1"]').click();
+  assert.equal(await page.locator('[data-fb-prop="employeeId"]').inputValue(), '', '刷新数据不得静默回填已明确解绑的节点');
+  await page.locator('[data-fb-goal]').fill('测试解绑报错可见反馈');
+  await click('[data-fb-generate]');
+  await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('未绑定可用员工'));
+  assert.equal(await page.locator('[data-fb-notice]').isVisible(), true, '解绑节点生成计划必须弹出可见报错横幅');
+  assert.equal(await page.locator('[data-fb-notice-actions] [data-fb-goto-team]').isVisible(), true, '解绑节点生成计划报错应显示前往团队入口');
+  // 重新绑定回可用员工，继续后续正常计划生成断言
+  const firstEmpValue = await page.locator('[data-fb-prop="employeeId"] option').nth(1).getAttribute('value');
+  await page.locator('[data-fb-prop="employeeId"]').selectOption(firstEmpValue);
   await click('[data-fb-validate]');
   await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('校验通过'));
 

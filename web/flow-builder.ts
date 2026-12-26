@@ -226,6 +226,9 @@ function validateLocalDag(def: FlowDefinition): { valid: boolean; cycleNodeIds: 
     if (node.type === 'agent' && !node.prompt.trim()) {
       errors.push({ level: 'error', code: 'EMPTY_PROMPT', message: `节点「${node.label}」未填写提示词`, nodeId: node.id });
     }
+    if (!node.employeeId) {
+      warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNBOUND', message: `节点「${node.label}」尚未绑定员工，生成计划前请先绑定可用员工或在“团队”创建角色`, nodeId: node.id });
+    }
     if (node.model.trim()) {
       warnings.push({ level: 'warning', code: 'MODEL_UNSUPPORTED', message: `节点「${node.label}」填写了模型「${node.model}」：执行器暂不支持按节点动态切换模型，不会生效`, nodeId: node.id });
     }
@@ -330,6 +333,7 @@ function initFlowBuilder(container: HTMLElement) {
   let nodeCounter = 1;
   let busy = false;
   let initialized = false;
+  let userEditedEmployees = false;
   let noticeText = '';
   let noticeTone: '' | 'ok' | 'warning' | 'error' = '';
   let serverValidation: { valid: boolean; errors: FlowDiagnostic[]; warnings: FlowDiagnostic[] } | null = null;
@@ -444,8 +448,11 @@ function initFlowBuilder(container: HTMLElement) {
     el.textContent = message;
     el.className = `fb-notice${tone ? ` is-${tone}` : ''}`;
     // 节点没有可用员工时，校验/生成计划的提示都要带「前往团队创建角色」入口（ISS-019.1）。
-    const needsTeam = Boolean(message) && /未绑定可用员工|未绑定员工|已停用或运行时不可用/.test(message);
+    const needsTeam = Boolean(message) && /未绑定可用员工|未绑定员工|尚未绑定员工|已停用或运行时不可用/.test(message);
     q('[data-fb-notice-actions]').hidden = !needsTeam;
+    if (initialized && message && (tone === 'error' || tone === 'warning')) {
+      el.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function renderCapabilities() {
@@ -624,7 +631,7 @@ function initFlowBuilder(container: HTMLElement) {
       </div>
       <label class="fb-field"><span class="fb-field-label">执行员工 (Agent)</span><select data-fb-prop="employeeId">`
       + empOptions
-      + html`</select></label>
+      + html`</select>${!node.employeeId ? html`<small class="fb-field-warn" style="color:var(--warning,#b45309);">当前未绑定员工，生成计划前请选择可用员工 <button type="button" class="text-action" data-fb-goto-team>前往团队创建角色</button></small>` : ''}</label>
       <label class="fb-field">
         <span class="fb-field-label">模型覆盖 <span class="fb-cap-badge ${modelSupported ? 'is-supported' : 'is-unsupported'}">${modelSupported ? '执行器支持' : '当前执行器不支持'}</span></span>
         <input data-fb-prop="model" value="${node.model}" placeholder="${modelSupported ? '留空使用员工档案模型' : '该执行器不支持动态模型切换'}" ${modelSupported ? '' : 'disabled'} />
@@ -762,7 +769,7 @@ function initFlowBuilder(container: HTMLElement) {
         employees = employees.map((e) => ({ ...e, mode: modeMap.get(e.id) }));
         templates = tplRes.templates ?? [];
         runs = runRes.runs ?? [];
-        if (employees.length > 0 && definition.nodes.every((n) => !n.employeeId)) {
+        if (!userEditedEmployees && employees.length > 0 && definition.nodes.every((n) => !n.employeeId)) {
           definition = defaultFlow(employees[0]!.id);
           selectedNodeId = definition.nodes[0]?.id ?? null;
         }
@@ -1038,7 +1045,9 @@ function initFlowBuilder(container: HTMLElement) {
       renderCanvas();
       renderInspector();
     } else if (el.dataset.fbProp === 'employeeId') {
+      userEditedEmployees = true;
       node.employeeId = el.value;
+      serverValidation = null;
       renderCanvas();
       renderInspector();
     } else if (el.dataset.fbProp === 'permissionMode') {
@@ -1138,8 +1147,10 @@ function initFlowBuilder(container: HTMLElement) {
         return;
       }
       definition = structuredClone(tpl.definition);
-      for (const n of definition.nodes) {
-        if (!n.employeeId && employees.length > 0) n.employeeId = employees[0]!.id;
+      if (tpl.source === 'builtin' && employees.length > 0) {
+        for (const n of definition.nodes) {
+          if (!n.employeeId) n.employeeId = employees[0]!.id;
+        }
       }
       activeTemplateId = tpl.source === 'project' ? tpl.id : '';
       activeTemplateVersion = tpl.source === 'project' ? tpl.version : null;
@@ -1190,9 +1201,12 @@ function initFlowBuilder(container: HTMLElement) {
           { definition },
         );
         serverValidation = result;
+        const warningHint = result.warnings.length
+          ? `（${result.warnings.length} 条提示）：${result.warnings[0]!.message}`
+          : '';
         setNotice(
           result.valid
-            ? `服务端 DAG 校验通过${result.warnings.length ? `（${result.warnings.length} 条提示）` : ''}`
+            ? `服务端 DAG 校验通过${warningHint}`
             : `校验未通过：${result.errors.map((e) => e.message).join('；')}`,
           result.valid ? (result.warnings.length ? 'warning' : 'ok') : 'error',
         );
