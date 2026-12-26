@@ -13,11 +13,18 @@ let browser;
 
 try {
   await mkdir(output, { recursive: true });
-  await fixture.request('/api/employees', { name: '流程开发员', runtime: 'codex', role: 'developer' });
-  browser = await chromium.launch({ headless: true });
+  // APIX_BROWSER_EXECUTABLE 与其它校验脚本同口径：没有下载 Playwright 浏览器时用本机 Edge/Chrome。
+  browser = await chromium.launch({ headless: true, ...(process.env.APIX_BROWSER_EXECUTABLE ? { executablePath: process.env.APIX_BROWSER_EXECUTABLE } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+
+  // 页面在请求进行中会忽略新的点击（防重复提交），点击前先等它空闲，否则点击会被静默丢掉。
+  const idle = () => page.waitForFunction(() => !document.querySelector('#page-flow-builder')?.dataset.fbBusy, null, { timeout: 20000 });
+  const click = async (selector) => {
+    await idle();
+    await page.locator(selector).click();
+  };
 
   await fixture.authorize(page);
   await page.goto(fixture.origin);
@@ -29,6 +36,32 @@ try {
   await page.locator('#page-flow-builder.active-page').waitFor();
   await page.locator('[data-fb-node="plan-1"]').waitFor();
 
+  // ── ISS-019.1：还没有任何角色时，「校验 DAG」必须把未绑定员工说清楚并给出真实团队入口 ──
+  await click('[data-fb-validate]');
+  await page.waitForFunction(() => document.querySelector('[data-fb-diagnostics]')?.textContent?.includes('尚未绑定员工'));
+  const diagText = await page.locator('[data-fb-diagnostics]').innerText();
+  assert(diagText.includes('尚未绑定员工'), '节点未绑定员工时校验必须给出明确警告，而不是只显示校验通过');
+  assert(diagText.includes('团队'), '未绑定员工的警告要指向真实的团队/角色入口');
+  const teamEntry = page.locator('[data-fb-goto-team]');
+  assert.equal(await teamEntry.isVisible(), true, '未绑定员工时必须出现「前往团队创建角色」按钮');
+  await teamEntry.click();
+  // 真实入口：页头「团队」按钮打开的 #team-roles 弹窗。
+  await page.locator('#team-roles').waitFor({ state: 'visible' });
+  await page.locator('#team-roles [data-close]').click();
+  await page.locator('#team-roles').waitFor({ state: 'hidden' });
+
+  // 建好角色后回来点「刷新数据」：旧的红色报错横幅必须消失（ISS-019.1）。
+  // 生成计划前必须先有目标，否则报的是「请先输入工作流目标」而不是缺角色。
+  await page.locator('[data-fb-goal]').fill('验证可视化工作流计划生成');
+  await click('[data-fb-generate]');
+  await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('未绑定可用员工'));
+  assert.equal(await page.locator('[data-fb-goto-team]').isVisible(), true, '生成计划报未绑定员工时也要给出团队入口');
+  await fixture.request('/api/employees', { name: '流程开发员', runtime: 'codex', role: 'developer' });
+  await click('[data-fb-refresh]');
+  await page.waitForFunction(() => !document.querySelector('[data-fb-notice]')?.textContent?.trim(), null, { timeout: 15000 });
+  assert.equal((await page.locator('[data-fb-notice]').innerText()).trim(), '', '刷新成功后不得残留上一次的红色报错横幅');
+  assert.equal(await page.locator('[data-fb-goto-team]').isVisible(), false, '报错消失后团队入口也应一并收起');
+
   // Verify capability badges reflect real per-runtime enforcement
   await page.waitForFunction(() => document.querySelector('[data-fb-capabilities]')?.textContent?.includes('模型覆盖 (pi/codex/claude)'));
   const capText = await page.locator('[data-fb-capabilities]').innerText();
@@ -39,35 +72,60 @@ try {
   assert(capText.includes('人工审批门'), '必须显示人工审批门支持状态');
 
   // Add a node via palette button & validate DAG
-  await page.locator('[data-fb-add="agent"]').click();
+  await click('[data-fb-add="agent"]');
   assert.equal(await page.locator('.fb-node').count(), 4);
 
   // Delete the added node
-  await page.locator('[data-fb-delete-selected]').click();
+  await click('[data-fb-delete-selected]');
   assert.equal(await page.locator('.fb-node').count(), 3);
 
   // Save a template and verify it appears in template select
   await page.locator('[data-fb-template-id]').fill('ui-test-flow');
   await page.locator('[data-fb-template-name]').fill('界面测试模板');
-  await page.locator('[data-fb-save-template]').click();
+  await click('[data-fb-save-template]');
   await page.waitForFunction(() => document.querySelector('[data-fb-template-select]')?.textContent?.includes('界面测试模板'));
   assert(await page.locator('[data-fb-template-select]').innerText().then((t) => t.includes('界面测试模板')));
 
   // Validate DAG via server endpoint
-  await page.locator('[data-fb-validate]').click();
+  await click('[data-fb-validate]');
   await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('校验通过'));
 
   // Generate a real plan without launching any real model/CLI
   await page.locator('[data-fb-goal]').fill('验证可视化工作流计划生成');
-  await page.locator('[data-fb-generate]').click();
+  await click('[data-fb-generate]');
   await page.waitForFunction(() => document.querySelector('[data-fb-runs]')?.textContent?.includes('人工方案确认'));
 
   // Approve human gate node directly in UI
+  await idle();
   await page.locator('[data-fb-gate-approve]').first().click();
   await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('已批准人工门'));
 
-  // Scroll back to top so screenshots capture the DAG canvas cleanly
-  await page.evaluate(() => window.scrollTo(0, 0));
+  // ── ISS-019.3：两份工作流的审批门卡片必须能区分所属计划/目标，按钮文案不粘连 ──
+  for (const goal of ['台账0193-计划甲', '台账0193-计划乙']) {
+    await page.locator('[data-fb-goal]').fill(goal);
+    await click('[data-fb-generate]');
+    await page.waitForFunction((g) => document.querySelector('[data-fb-runs]')?.textContent?.includes(g), goal);
+  }
+  await page.evaluate(() => document.querySelector('.nav-item[data-page-target="coordinator"]').click());
+  await page.locator('#page-coordinator.active-page').waitFor();
+  await page.locator('#decision-gate-panel [data-gate-plan]').first().waitFor({ timeout: 20000 });
+  const gatePlans = await page.locator('#decision-gate-panel [data-gate-plan]').evaluateAll((els) => els.map((el) => el.textContent.trim()));
+  assert(gatePlans.length >= 2, `应至少有两张审批门卡片：${JSON.stringify(gatePlans)}`);
+  assert(new Set(gatePlans).size >= 2, `审批门卡片必须能区分属于哪份计划/目标：${JSON.stringify(gatePlans)}`);
+  assert(gatePlans.some((text) => text.includes('台账0193-计划甲')) && gatePlans.some((text) => text.includes('台账0193-计划乙')), '卡片摘要要带上计划名与目标');
+  // 按钮与说明分开：不再出现「打开看板换 Agent / 更多操作」这种粘连文案。
+  const boardTexts = await page.locator('#decision-gate-panel [data-gate-task-board]').evaluateAll((els) => els.map((el) => el.textContent.trim()));
+  assert(boardTexts.length > 0, '审批门卡片应提供打开看板的按钮');
+  assert(boardTexts.every((text) => !/看板换\s*Agent|更多操作/.test(text)), `看板按钮文案仍粘连：${JSON.stringify(boardTexts)}`);
+  assert.equal(await page.locator('#decision-gate-panel [data-gate-board-hint]').count() > 0, true, '换 Agent/更多操作的说明应与按钮分开显示');
+  // 同页空态不再与卡片矛盾：明确区分「协作流程会话」与「独立审批决策」。
+  const emptyNote = await page.locator('[data-coord-empty-note]').innerText();
+  assert(emptyNote.includes('独立审批决策'), `空态文案要说明另有独立审批决策待拍板：${emptyNote}`);
+  assert(emptyNote.includes('不会互相计入'), `空态文案要说明两套口径不互相计入：${emptyNote}`);
+
+  // 回到工作流编排页再截图（上面的审批门断言在协作进度页）
+  await page.evaluate(() => { document.querySelector('.nav-item[data-page-target="flow-builder"]').click(); window.scrollTo(0, 0); });
+  await page.locator('#page-flow-builder.active-page').waitFor();
   // Responsive & light/dark theme checks (1440px and 390px)
   for (const theme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme: theme });

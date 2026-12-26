@@ -687,7 +687,7 @@ export function createCoordinator(deps: Dependencies) {
       if(isSubagent(task.employee_id))throw new Error('子代理缺少主助手委派计划');
       if(deps.assertDirectExecution?.(task))return;
       if (process.env.APIX_LEGACY_API === '1') return;
-      throw new Error('此任务没有 ApiX 已确认的需求，请在目标工作台重新安排');
+      throw new Error('此任务没有 ApiX 已确认的需求，请在“主对话”重新描述并确认需求后再安排');
     }
     const s = session(bound.session_id);
     if (s.status !== 'running' || s.plan_id !== task.plan_id || s.revision !== bound.revision || s.confirmed_revision !== bound.revision) throw new Error('需求或计划已失效');

@@ -4,7 +4,7 @@ import { isSubagent } from '../../dist/src/coordination/permissions.js';
 
 export function createTaskService({ db, row, rows, now }, {
   running, preparingRuns, permissions, runtimeController, runBackendAvailable, codeHandoffs,
-  decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask,
+  decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask, grantFlowApproval,
 }) {
   // ===== 任务创建与审批 =====
   /**
@@ -87,12 +87,12 @@ export function createTaskService({ db, row, rows, now }, {
    * 3. 检查额度配额（是否允许启动）
    * 4. 调用 launch() 启动 Agent
    */
-  async function resolveApproval(id, approved, scoped = false) {
+  async function resolveApproval(id, approved, scoped = false, source = 'user') {
     const approval = row("SELECT * FROM approvals WHERE id=?", id);
     if (!approval || approval.status !== "pending") throw new Error("审批已处理或不存在");
     const task = row("SELECT * FROM tasks WHERE id=?", approval.task_id);
     if (approved && isSubagent(task.employee_id) && !scoped) throw new Error('子代理只能通过主助手委派启动');
-    if (approved) assertExecution(task);
+
     const project = row("SELECT * FROM projects WHERE id=?", task.project_id);
     const repository = task.repository_id ? row("SELECT path FROM project_repositories WHERE id=? AND project_id=?", task.repository_id, task.project_id) : null;
     if (approved && (approval.target_path !== (repository?.path ?? project?.path) || approval.prompt_hash !== createHash("sha256").update(task.prompt).digest("hex"))) throw new Error("任务内容或项目目录已变化，请重新创建任务并审批");
@@ -100,6 +100,10 @@ export function createTaskService({ db, row, rows, now }, {
     let deferred = false;
     db.exec("BEGIN");
     try {
+      if (approved) {
+        if (!scoped) grantFlowApproval?.(id, source);
+        assertExecution(task);
+      }
       db.prepare("UPDATE approvals SET status=?,resolved_at=? WHERE id=?").run(approved ? "approved" : "rejected", now(), id);
       if (!approved) { db.prepare("UPDATE tasks SET status='rejected',updated_at=? WHERE id=?").run(now(), task.id); recordTask(task.id, "task.status_changed", { status: "rejected", approvalId: id }); deferred = true; }
       else {
@@ -109,7 +113,7 @@ export function createTaskService({ db, row, rows, now }, {
           recordTask(task.id, "task.status_changed", { status: "blocked", reason: "前置任务失败" });
           deferred = true;
         } else {
-          const requiresAcceptance = ['collaboration','coordinator'].includes(row("SELECT mode FROM plans WHERE id=?", task.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", task.id);
+          const requiresAcceptance = ['collaboration','coordinator','flow-builder'].includes(row("SELECT mode FROM plans WHERE id=?", task.plan_id)?.mode) || !!row("SELECT id FROM meeting_items WHERE task_id=?", task.id);
           if (!dependencies.every((dependency) => requiresAcceptance ? dependency.status === "accepted" : ["completed", "accepted"].includes(dependency.status))) {
             db.prepare("UPDATE tasks SET status='queued',queue_reason='等待前置任务验收',updated_at=? WHERE id=?").run(now(), task.id);
             recordTask(task.id, "task.status_changed", { status: "queued", reason: "等待前置任务验收" });

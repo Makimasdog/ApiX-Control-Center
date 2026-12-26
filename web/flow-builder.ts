@@ -1,5 +1,6 @@
 import { html } from './html.js';
 import { systemMessage } from './display-terms.js';
+import { permissionLabel, permissionShortLabel, permissionDecisionLabel, acceptanceStatusLabel } from './permission-labels.js';
 
 type FlowNodeType = 'agent' | 'gate';
 type FlowPermissionIntent = 'inherit' | 'full_access' | 'ask_approval' | 'read_only';
@@ -154,11 +155,12 @@ const statusLabels: Record<string, string> = {
   missing: '缺失',
 };
 
+// ISS-011：权限文案来自集中映射，与主对话下拉、应用设置「项目执行方式」保持同一套中文。
 const permLabels: Record<string, string> = {
-  inherit: '继承员工项目权限',
-  full_access: '完全访问',
-  ask_approval: '需要审批',
-  read_only: '只读规划',
+  inherit: permissionLabel('inherit'),
+  full_access: permissionLabel('full_access'),
+  ask_approval: permissionLabel('ask_approval'),
+  read_only: permissionLabel('read_only'),
 };
 
 const root = document.querySelector<HTMLElement>('#page-flow-builder');
@@ -228,7 +230,13 @@ function validateLocalDag(def: FlowDefinition): { valid: boolean; cycleNodeIds: 
       warnings.push({ level: 'warning', code: 'MODEL_UNSUPPORTED', message: `节点「${node.label}」填写了模型「${node.model}」：执行器暂不支持按节点动态切换模型，不会生效`, nodeId: node.id });
     }
     if (node.permissionMode !== 'inherit') {
-      warnings.push({ level: 'warning', code: 'PERM_PROJECT', message: `节点「${node.label}」权限意图为 ${node.permissionMode}：运行时仍按项目级员工权限控制`, nodeId: node.id });
+      // 节点权限意图只在项目/员工授权上限内生效，绝不放宽（与服务端 resolveNodeExecutionPolicy 同口径）。
+      warnings.push({
+        level: 'warning',
+        code: 'PERMISSION_INTENT',
+        message: `节点「${node.label}」权限意图为 ${permLabels[node.permissionMode] ?? node.permissionMode}：执行时只在项目与角色授权上限内生效，绝不放宽`,
+        nodeId: node.id,
+      });
     }
   }
   return { valid: errors.length === 0, cycleNodeIds, errors, warnings };
@@ -369,6 +377,9 @@ function initFlowBuilder(container: HTMLElement) {
       </div>
 
       <p class="fb-notice" data-fb-notice role="status" aria-live="polite" hidden></p>
+      <div class="fb-notice-actions" data-fb-notice-actions hidden>
+        <button type="button" class="outline-button" data-fb-goto-team>前往团队创建角色</button>
+      </div>
 
       <div class="fb-workspace">
         <aside class="fb-panel" aria-label="节点面板">
@@ -432,6 +443,9 @@ function initFlowBuilder(container: HTMLElement) {
     el.hidden = !message;
     el.textContent = message;
     el.className = `fb-notice${tone ? ` is-${tone}` : ''}`;
+    // 节点没有可用员工时，校验/生成计划的提示都要带「前往团队创建角色」入口（ISS-019.1）。
+    const needsTeam = Boolean(message) && /未绑定可用员工|未绑定员工|已停用或运行时不可用/.test(message);
+    q('[data-fb-notice-actions]').hidden = !needsTeam;
   }
 
   function renderCapabilities() {
@@ -568,7 +582,7 @@ function initFlowBuilder(container: HTMLElement) {
     const empOptions =
       html`<option value="">未选择员工</option>` +
       employees
-        .map((e) => html`<option value="${e.id}" ${e.id === node.employeeId ? 'selected' : ''}>${e.name} · ${e.runtime}${e.mode ? ` (${e.mode})` : ''}</option>`)
+        .map((e) => html`<option value="${e.id}" ${e.id === node.employeeId ? 'selected' : ''}>${e.name} · ${e.runtime}${e.mode ? ` · ${permissionShortLabel(e.mode, '权限未知')}` : ''}</option>`)
         .join('');
 
     const permissionOptions = (['inherit', 'full_access', 'ask_approval', 'read_only'] as FlowPermissionIntent[])
@@ -626,7 +640,7 @@ function initFlowBuilder(container: HTMLElement) {
         <select data-fb-prop="permissionMode">`
       + permissionOptions
       + html`</select>
-        <small>当前员工项目权限：${currentEmp?.mode ?? '未查询到'}。节点设置仅可收紧，绝不放宽授权。</small>
+        <small>当前员工项目权限：${permissionLabel(currentEmp?.mode)}。节点设置仅可收紧，绝不放宽授权。</small>
       </label>`
       + promptField
       + html`<div class="fb-row">
@@ -684,11 +698,11 @@ function initFlowBuilder(container: HTMLElement) {
                 <span class="fb-status-chip is-${n.status}">${statusLabels[n.status] ?? n.status}</span>
               </div>
               <div style="color:var(--text-secondary);font-size:11px;">
-                ${n.type === 'gate' ? '人工审批门' : 'Agent 任务'} · 生效权限 ${n.effectivePermission ?? n.permissionDecision} · 模型 ${n.effectiveModel || '默认'} · 重试 ${n.retryUsed}/${n.retryMaxAttempts}`
+                ${n.type === 'gate' ? '人工审批门' : 'Agent 任务'} · 生效权限 ${permissionDecisionLabel(n.effectivePermission ?? n.permissionDecision)} · 模型 ${n.effectiveModel || '默认'} · 重试 ${n.retryUsed}/${n.retryMaxAttempts}`
               + (n.allowedTools?.length ? html` · 工具 ${n.allowedTools.join(',')}` : '')
               + `</div>`
               + (n.costGateStatus === 'blocked' ? html`<small style="color:var(--danger);">费用门拦截：${n.costGateReason ?? ''}</small>` : '')
-              + (n.acceptance ? html`<small>验收：${n.acceptance}（${n.acceptanceStatus ?? 'none'}）</small>` : '')
+              + (n.acceptance ? html`<small>验收要求：${n.acceptance} · ${acceptanceStatusLabel(n.acceptanceStatus)}</small>` : '')
               + (extractedKeys.length ? html`<small>已提取输出键：${extractedKeys.join(', ')}</small>` : '')
               + (n.result ? html`<pre>${n.result}</pre>` : '')
               + '<div class="fb-actions-row">'
@@ -754,6 +768,8 @@ function initFlowBuilder(container: HTMLElement) {
         }
       }
       renderAll();
+      // 成功重新加载后清掉上一次遗留的红色报错横幅，避免角色建好后旧报错仍挂着（ISS-019.1）。
+      if (noticeTone === 'error') setNotice('');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error), 'error');
     }
@@ -856,12 +872,15 @@ function initFlowBuilder(container: HTMLElement) {
   async function withBusy(fn: () => Promise<void>) {
     if (busy) return;
     busy = true;
+    // 操作进行中会静默忽略新的点击（避免重复提交），把状态暴露出来便于界面与校验脚本等待。
+    container.dataset.fbBusy = '1';
     try {
       await fn();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error), 'error');
     } finally {
       busy = false;
+      delete container.dataset.fbBusy;
     }
   }
 
@@ -1098,6 +1117,15 @@ function initFlowBuilder(container: HTMLElement) {
       renderCanvas();
       return;
     }
+    if (button.hasAttribute('data-fb-goto-team')) {
+      // 快捷跳转到真实的团队/角色入口：页头的「团队」按钮会打开角色与项目权限弹窗。
+      const teamOpen = document.querySelector<HTMLButtonElement>('#team-roles-open');
+      if (teamOpen) { teamOpen.click(); return; }
+      const fallback = [...document.querySelectorAll<HTMLElement>('[data-page-target]')]
+        .find((el) => /团队|角色/.test(el.textContent ?? ''));
+      fallback?.click();
+      return;
+    }
     if (button.hasAttribute('data-fb-refresh') || button.hasAttribute('data-fb-refresh-runs')) {
       void loadProjectData();
       return;
@@ -1168,6 +1196,9 @@ function initFlowBuilder(container: HTMLElement) {
             : `校验未通过：${result.errors.map((e) => e.message).join('；')}`,
           result.valid ? (result.warnings.length ? 'warning' : 'ok') : 'error',
         );
+        // 节点没有可用员工的警告写在诊断列表里，提示条文案本身不含该字样，
+        // 所以这里按警告内容再决定「前往团队创建角色」入口是否出现（ISS-019.1）。
+        q('[data-fb-notice-actions]').hidden = !result.warnings.some((w) => /未绑定可用员工|尚未绑定员工|已停用或运行时不可用/.test(w.message));
         renderCanvas();
       });
       return;

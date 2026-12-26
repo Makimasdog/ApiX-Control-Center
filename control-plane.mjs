@@ -483,7 +483,7 @@ function admission(task) {
   const waiting=executionControl.admission(task);if(waiting)return waiting;
   if(!task.employee_id && !task.plan_id && process.env.APIX_LEGACY_API==='1') {
     const policy=scheduling.policy(task.project_id);
-    return policy.limitMinor===null && !policy.requireFreshQuota ? null : '旧任务没有员工账户，请在目标工作台重新安排以应用预算';
+    return policy.limitMinor===null && !policy.requireFreshQuota ? null : '旧任务没有员工账户，请在“主对话”重新安排以应用预算';
   }
   return scheduling.admission(task) || parallelScope(task);
 }
@@ -1040,13 +1040,38 @@ const { createConversation, renameConversation, createProject, updateProject, sa
 export { createConversation, renameConversation, createProject, updateProject, saveProjectProfile, projectFileTree, projectFileContent, projectFileReaderContent,
   projectFileSave, projectFileCreate, projectFileRename, projectFileMove, projectFileSearch, projectFileReplace, projectFileGitMarkers, projectFileGitHistory };
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
-const { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
+const { createTaskFromRequest, resolveApproval: baseResolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
   createTaskService(store, {
     running, preparingRuns, permissions, runtimeController, runBackendAvailable, codeHandoffs,
-    decisionGates, event, admission, scheduleDependents, pumpTasks, launch,
+    decisionGates, event, admission, scheduleDependents, pumpTasks, launch, grantFlowApproval,
     assertExecution: task => coordinator.assertExecution(task),
     recordTask: (...args) => coordinator.recordTask(...args),
   });
+/**
+ * pruneFlowGrants - 清理工作流里已不可执行节点的残留执行授权（ISS-001）
+ *
+ * 审批被拒绝、启动失败、取消或阻塞之后，旧令牌不能留在库里：否则一旦任务被重新排队，
+ * 旧令牌就能绕过新的审批动作直接放行。授权只在真实审批动作发生时重新签发。
+ */
+function pruneFlowGrants(planId){
+  if(!planId)return;
+  if(row('SELECT mode FROM plans WHERE id=?',planId)?.mode!=='flow-builder')return;
+  db.prepare("DELETE FROM apix_grants WHERE task_id IN (SELECT id FROM tasks WHERE plan_id=? AND status IN ('rejected','blocked','cancelled','failed','needs_revision'))").run(planId);
+}
+/**
+ * resolveApproval - 审批入口（在工作流任务上先签发授权再交给任务服务）
+ *
+ * 工作流节点的授权令牌必须在真实批准的那一刻签发，而不是等启动校验去补：
+ * 启动阶段补发会让「权限收紧 → 旧授权失效」的版本绑定形同虚设。
+ */
+async function resolveApproval(id, approved, scoped = false, source = 'user') {
+  try {
+    return await baseResolveApproval(id, approved, scoped, source);
+  } finally {
+    // 拒绝或启动失败后，同一计划里已经不能执行的节点不得继续持有授权令牌。
+    pruneFlowGrants(row('SELECT t.plan_id FROM approvals a JOIN tasks t ON t.id=a.task_id WHERE a.id=?', id)?.plan_id);
+  }
+}
 export { createTaskFromRequest, resolveApproval, stopRun, acceptTask, resumeTask };
 
 /**
@@ -1085,6 +1110,74 @@ function assertBotItemExecution(task){
   if(['done','canceled'].includes(item.status))throw new Error('工作项已结束，不能执行任务');
   if(row('SELECT status FROM bots WHERE id=?',item.bot_id)?.status!=='active')throw new Error('Bot 已归档，不能执行任务');
   return true;
+}
+
+/**
+ * flowTaskViolation - 工作流任务绑定与状态核对（不含授权令牌）
+ *
+ * 返回 null 表示归属、计划状态、节点员工与审批记录都成立；否则返回拒绝原因。
+ * 校验与授权签发共用同一套判定，避免「校验不通过却先把授权发出去」。
+ */
+function flowTaskViolation(task){
+  // 归属：任务必须由本项目下真实存在的 flow_runs 记录生成，且节点映射回指本任务。
+  const run=row('SELECT id,project_id,node_task_map,status,definition FROM flow_runs WHERE plan_id=?',task.plan_id);
+  if(!run)return '工作流运行记录不存在，不能执行任务';
+  if(run.project_id!==task.project_id)return '工作流与任务不属于同一项目，不能执行任务';
+  let nodeTaskMap={};
+  try{nodeTaskMap=JSON.parse(run.node_task_map||'{}');}catch{nodeTaskMap={};}
+  if(!Object.values(nodeTaskMap).includes(task.id))return '任务不属于当前工作流的任何节点，不能执行任务';
+  const plan=row('SELECT project_id,status FROM plans WHERE id=?',task.plan_id);
+  if(plan?.project_id!==task.project_id||!['planned','running'].includes(plan.status)||!['planned','running'].includes(run.status))return '工作流计划已取消或终止，不能执行任务';
+  const policy=row('SELECT node_type,node_id FROM flow_node_policies WHERE task_id=? AND run_id=? AND project_id=?',task.id,run.id,task.project_id);
+  if(!policy||nodeTaskMap[policy.node_id]!==task.id)return '工作流节点策略和任务不匹配';
+  const node=JSON.parse(run.definition).nodes.find(item=>item.id===policy.node_id);
+  if(!node||node.type!=='agent'||policy.node_type!=='agent'||node.employeeId!==task.employee_id)return '工作流执行节点与员工绑定不匹配';
+  // 节点员工仍然可用：员工被停用/删除或运行方式变了，不得继续启动。
+  if(!task.employee_id)return '工作流任务没有绑定执行员工，不能执行任务';
+  const employee=row('SELECT id,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',task.employee_id);
+  if(!employee)return '节点绑定的员工已停用或删除，不能执行任务';
+  if(employee.runtime!==task.runtime)return '节点员工的运行方式已变化，请重新生成计划';
+  // 任务状态与审批记录一致：必须存在指向本任务的审批行，且状态仍可执行。
+  if(['cancelled','rejected','failed','blocked','unknown','needs_revision'].includes(task.status))return '任务当前状态不能启动';
+  const approval=row("SELECT status,prompt_hash FROM approvals WHERE task_id=? ORDER BY rowid DESC LIMIT 1",task.id);
+  if(!approval)return '工作流任务缺少审批记录，不能执行任务';
+  if(!['pending','approved'].includes(approval.status))return '工作流任务审批已失效，请重新提交';
+  if(approval.prompt_hash!==createHash('sha256').update(task.prompt).digest('hex'))return '审批与当前任务内容不一致，请重新提交';
+  return null;
+}
+
+/**
+ * 工作流编排任务的直接执行校验（ISS-001）。
+ *
+ * 为什么不是简单放行：flow-builder 生成的 plans/tasks 没有 coordination_plan_briefs 行，
+ * 旧实现只能落到 400 死锁。这里改为核对真实绑定关系，任何一项不成立都抛出明确错误，
+ * 绝不放宽权限与依赖检查——依赖仍由 resolveApproval 按 task_dependencies 判定。
+ *
+ * 这里只校验、绝不签发授权：授权令牌只在真实审批动作发生时由 grantFlowApproval 签发，
+ * 否则权限收紧后旧授权会在启动阶段被「补发」，版本绑定失效就形同虚设。
+ */
+function assertFlowBuilderExecution(task){
+  if(!task?.plan_id)return false;
+  if(row('SELECT mode FROM plans WHERE id=?',task.plan_id)?.mode!=='flow-builder')return false;
+  const violation=flowTaskViolation(task);
+  if(violation)throw new Error(violation);
+  // 权限：只读仍拒绝；授权令牌必须存在且未被权限变更穿透（缺失即失败，不在此补发）。
+  if(permissions.decision(task.project_id,task.employee_id)==='deny')throw new Error('项目或员工当前为只读权限，不能执行工作流任务');
+  permissions.assertGranted(task.id,task.project_id,task.employee_id);
+  return true;
+}
+
+// 审批事务内签发，失败时与审批状态一起回滚。
+function grantFlowApproval(approvalId,source){
+  const approval=row('SELECT task_id,status FROM approvals WHERE id=?',approvalId);
+  if(!approval || approval.status!=='pending')return;
+  const task=row('SELECT id,project_id,employee_id,plan_id,status,runtime,prompt FROM tasks WHERE id=?',approval.task_id);
+  if(!task?.plan_id || !task.employee_id)return;
+  if(row('SELECT mode FROM plans WHERE id=?',task.plan_id)?.mode!=='flow-builder')return;
+  // 绑定、计划状态、节点员工或审批记录不成立时先不签发：真正的审批入口随后会给出明确拒绝。
+  if(flowTaskViolation(task))return;
+  if(task.status!=='awaiting_approval')throw new Error('工作流任务已不在待审批状态');
+  permissions.grant(task.id,task.project_id,task.employee_id,source);
 }
 
 /** 从任务当前状态同步工作项；用于启动失败等没有经过 finishRuntime 的路径。 */
@@ -1405,7 +1498,7 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   employees: availableAgentConnections,
   assertDirectExecution(task) {
     if (arenaService?.assertArenaExecution(task)) return true;
-    if (!assertAgentSessionExecution(task) && !assertAcpDirectExecution(task)) return assertBotItemExecution(task);
+    if (!assertAgentSessionExecution(task) && !assertAcpDirectExecution(task)) return assertBotItemExecution(task) || assertFlowBuilderExecution(task);
     // 只有策略自动批准的会话带版本授权，人工审批仍走原有校验。
     if (row("SELECT 1 FROM apix_grants WHERE task_id=? AND source='policy'", task.id)) {
       permissions.assertGranted(task.id, task.project_id, task.employee_id);
@@ -2059,7 +2152,7 @@ const flowBuilder = createFlowBuilder(store, {
 // 放行时可能同步进入 launch，必须先准备好执行上下文。
 releaseLegacyTasks();
 export const flowBuilderCapabilities = () => flowBuilder.capabilities();
-export const validateFlowBuilderDefinition = (definition) => flowBuilder.validate(definition);
+export const validateFlowBuilderDefinition = (definition, projectId) => flowBuilder.validate(definition, projectId);
 export const listFlowTemplates = (projectId) => flowBuilder.listTemplates(projectId);
 export const getFlowTemplate = (projectId, id, version) => flowBuilder.getTemplate(projectId, id, version);
 export const saveFlowTemplate = (projectId, input) => flowBuilder.saveTemplate(projectId, input);
