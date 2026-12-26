@@ -94,6 +94,10 @@ try {
   await page.locator('[data-fb-node="plan-1"]').click();
   await page.locator('[data-fb-prop="employeeId"]').selectOption('');
   assert.equal(await page.locator('[data-fb-prop="employeeId"]').inputValue(), '', '解绑后节点员工应保持为空');
+  const inspectorText = await page.locator('[data-fb-inspector]').innerText();
+  assert.equal(inspectorText.includes('<small'), false, `节点属性区不得把 <small 源码渲染成纯文本：${inspectorText}`);
+  assert.equal(inspectorText.includes('<button'), false, `节点属性区不得把 <button 源码渲染成纯文本：${inspectorText}`);
+  assert.equal(await page.locator('[data-fb-inspector] [data-fb-goto-team]').isVisible(), true, '节点属性区内联的「前往团队创建角色」应为真实可点按钮');
   assert((await page.locator('[data-fb-diagnostics]').innerText()).includes('尚未绑定员工'), '解绑单个节点后校验摘要应立即告警，不得残留旧的绿字通过');
   await click('[data-fb-validate]');
   await page.waitForFunction(() => document.querySelector('[data-fb-notice]')?.textContent?.includes('尚未绑定员工'));

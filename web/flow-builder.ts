@@ -631,7 +631,11 @@ function initFlowBuilder(container: HTMLElement) {
       </div>
       <label class="fb-field"><span class="fb-field-label">执行员工 (Agent)</span><select data-fb-prop="employeeId">`
       + empOptions
-      + html`</select>${!node.employeeId ? html`<small class="fb-field-warn" style="color:var(--warning,#b45309);">当前未绑定员工，生成计划前请选择可用员工 <button type="button" class="text-action" data-fb-goto-team>前往团队创建角色</button></small>` : ''}</label>
+      + html`</select>`
+      + (!node.employeeId
+        ? html`<small class="fb-field-warn" style="color:var(--warning,#b45309);">当前未绑定员工，生成计划前请选择可用员工 <button type="button" class="text-action" data-fb-goto-team>前往团队创建角色</button></small>`
+        : '')
+      + html`</label>
       <label class="fb-field">
         <span class="fb-field-label">模型覆盖 <span class="fb-cap-badge ${modelSupported ? 'is-supported' : 'is-unsupported'}">${modelSupported ? '执行器支持' : '当前执行器不支持'}</span></span>
         <input data-fb-prop="model" value="${node.model}" placeholder="${modelSupported ? '留空使用员工档案模型' : '该执行器不支持动态模型切换'}" ${modelSupported ? '' : 'disabled'} />
