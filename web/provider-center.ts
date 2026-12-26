@@ -1,17 +1,39 @@
 import {html} from './html.js';
 import {trackSettingsSave} from './application-settings.js';
 import {confirmAction} from './ui.js';
+import {connectionTestGate,isLoopbackBaseUrl} from './connection-test.js';
 type Model={id:string;name:string;contextWindow?:number};
 type Provider={models?:Model[];contextWindow?:number|null;id:string;version:number;name:string;model:string;baseUrl:string;apiType:string;authHeader?:string;hasKey:boolean;lastSuccessAt?:string|null;lastSuccessModel?:string|null};
 type Agent={id:string;name:string;runtime:string;providerId:string|null;version:number|string;model:string;baseUrl?:string;source:string;configured?:boolean;adoptable?:boolean};
 type Catalog={providers:Provider[];agents:Agent[];protocols:Record<string,string[]>};
 type Preset={id:string;name:string;baseUrl:string;apiType:string;requiresApiKey:boolean;models:{id:string;name:string}[]};
-type ManagerSettings={provider:string;model:string;baseUrl:string;apiType:string;apiKeyEnv:string};
+type ManagerSettings={provider:string;model:string;baseUrl:string;apiType:string;apiKeyEnv:string;contextWindow?:number|null};
 type Options={project?:()=>string;routes:HTMLElement;showProviders:()=>void;showRouting:()=>void};
 const protocolNames:Record<string,string>={'openai-completions':'OpenAI Chat Completions','openai-responses':'OpenAI Responses（Codex API）','anthropic-messages':'Anthropic Messages（Claude）','google-generative-ai':'Google Gemini','codex-login':'Codex 官方 ChatGPT 登录（本机已有登录）'};
 const protocolTags:Record<string,string>={'openai-completions':'Chat Completions','openai-responses':'Responses','anthropic-messages':'Anthropic','google-generative-ai':'Gemini','codex-login':'Codex 登录'};
 const runtimeNames:Record<string,string>={apix:'ApiX',codex:'Codex CLI',claude:'Claude Code',pi:'Pi',gemini:'Gemini CLI',opencode:'OpenCode',kimi:'Kimi CLI',omp:'Oh My Pi',amp:'Amp',antigravity:'Antigravity'};
-function isLoopback(baseUrl:string){try{return ['localhost','127.0.0.1','[::1]'].includes(new URL(baseUrl).hostname.toLowerCase());}catch{return false;}}
+const isLoopback=isLoopbackBaseUrl;
+// 校验失败时高亮出错字段；wireInvalidFocus 再把首个无效字段滚进视口中间并聚焦，避免用户对着顶部横幅找不到字段。
+function markInvalidField(input:HTMLElement){input.dataset.fieldInvalid='true';input.setAttribute('aria-invalid','true');const label=input.closest('label');if(label)label.dataset.fieldInvalid='true';}
+function clearInvalidField(input:HTMLElement){delete input.dataset.fieldInvalid;input.removeAttribute('aria-invalid');const label=input.closest('label');if(label)delete label.dataset.fieldInvalid;}
+function wireInvalidFocus(form:HTMLFormElement,announce:(message:string)=>void,prefix:string){
+  const queue:HTMLElement[]=[];let pending=false;
+  form.addEventListener('invalid',event=>{
+    const input=event.target as HTMLInputElement;
+    markInvalidField(input);queue.push(input);
+    // 一次校验会为每个无效字段各发一个 invalid 事件：只播报第一个，定位也只用第一个。
+    if(queue.length===1)announce(prefix+'：'+(input.closest('label')?.childNodes[0]?.textContent?.trim()??input.name)+' — '+input.validationMessage);
+    if(pending)return;
+    pending=true;
+    queueMicrotask(()=>{
+      pending=false;const first=queue.shift();queue.length=0;
+      if(!first||!first.isConnected)return;
+      first.focus({preventScroll:true});
+      first.scrollIntoView({block:'center',behavior:'smooth'});
+    });
+  },true);
+  form.addEventListener('input',event=>{const input=event.target as HTMLElement;if(input.dataset&&input.dataset.fieldInvalid)clearInvalidField(input);});
+}
 // 抽屉草稿：关闭抽屉时暂存表单值，重新打开同一供应商时恢复；仅保存在内存中。
 function drawerFormValues(form:HTMLFormElement){return [...form.elements].filter((el): el is HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement=>el instanceof HTMLInputElement||el instanceof HTMLSelectElement||el instanceof HTMLTextAreaElement).map(el=>({t:el.tagName,v:el.value,c:el instanceof HTMLInputElement&&el.checked}));}
 function restoreDrawerValues(form:HTMLFormElement,values:{t:string;v:string;c:boolean}[]){const fields=[...form.elements].filter((el): el is HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement=>el instanceof HTMLInputElement||el instanceof HTMLSelectElement||el instanceof HTMLTextAreaElement);values.forEach((value,index)=>{const el=fields[index];if(!el||el.tagName!==value.t)return;if(el instanceof HTMLInputElement&&(el.type==='checkbox'||el.type==='radio'))el.checked=value.c;else el.value=value.v;});}
@@ -22,7 +44,7 @@ export function providerCenter(container:HTMLElement,options:Options){
   const backToChat=()=>document.querySelector<HTMLButtonElement>('[data-page-target="assistant"]')?.click();
   root.querySelector('[data-back-chat]')!.addEventListener('click',backToChat);
   let data:Catalog|null=null;let manager:ManagerSettings|null=null;let presets:Preset[]=[];let editingId='';let applyTarget='';let busy=false;let testPending=false;let restoreControls=()=>{};
-  let showEditor=false,showCatalog=false,filter='',editorTrigger='';
+  let showEditor=false,showCatalog=false,filter='',editorTrigger='',showActiveEditor=false;
   const routeStatus=document.createElement('p');routeStatus.setAttribute('role','status');options.routes.append(routeStatus);
   const routeDrafts=new Map<string,string>();
   let lastConnection:{version:Agent['version'];text:string;ok:boolean}|undefined;
@@ -51,14 +73,23 @@ export function providerCenter(container:HTMLElement,options:Options){
     const ledger=Number.isFinite(time)?`最近一次成功推理：${new Date(time).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replace(/\//g,'-')} · ${provider.lastSuccessModel??provider.model}`:'未验证连接';
     return tested?`${ledger} · 手动测试：${tested.ok?tested.text:'失败'}`:ledger;
   }
-  function wireConnectionTest(scope:HTMLElement,agent:Agent,providerId?:string){
-    const button=scope.querySelector<HTMLButtonElement>('[data-test-connection]')!;
-    const result=scope.querySelector<HTMLElement>('[data-test-status]')!;
-    const approved=scope.querySelector<HTMLInputElement>('[data-test-approved]')!;
+  // 连接测试的收费护栏按连接地址与密钥区分：本地回环且无密钥只需一次明确点击，其余仍要勾选批准。
+  function testGateHtml(drawerForm:boolean){
+    const gate=connectionTestGate(manager!.baseUrl,manager!.apiKeyEnv);
+    if(gate.free)return html`<p class="coord-muted" data-test-local-hint>${gate.hint}</p>`;
+    return drawerForm
+      ? html`<label class="settings-toggle"><input type="checkbox" form="" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label>`
+      : html`<label class="settings-toggle"><input type="checkbox" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label>`;
+  }
+  function wireConnectionTest(scope:HTMLElement,agent:Agent,providerId?:string,names={button:'[data-test-connection]',result:'[data-test-status]',approval:'[data-test-approved]'}){
+    const button=scope.querySelector<HTMLButtonElement>(names.button)!;
+    const result=scope.querySelector<HTMLElement>(names.result)!;
+    const approved=scope.querySelector<HTMLInputElement>(names.approval);
     button.addEventListener('click',async()=>{
       const project=options.project?.()??'';
       if(!project){result.textContent='请先选择项目，连接测试使用该项目的推理预算。';return;}
-      if(!approved.checked){result.textContent='请先批准这一次可能产生费用的连接测试。';return;}
+      // 本地回环且无密钥：一次明确点击即可测试；远程或带密钥的连接仍必须先勾选收费批准。
+      if(connectionTestGate(manager!.baseUrl,manager!.apiKeyEnv).requiresApproval&&!approved?.checked){result.textContent='请先批准这一次可能产生费用的连接测试。';return;}
       if(testPending)return;
       testPending=true;button.disabled=true;button.textContent='正在测试…';result.textContent='正在调用已保存的 ApiX 模型…';
       try{
@@ -67,7 +98,7 @@ export function providerCenter(container:HTMLElement,options:Options){
       }catch(error){
         lastConnection={version:agent.version,text:error instanceof Error?error.message:String(error),ok:false};
       }finally{
-        testPending=false;approved.checked=false;
+        testPending=false;if(approved)approved.checked=false;
         if(button.isConnected){button.disabled=false;button.textContent='测试连接';}
       }
       if(lastConnection){
@@ -77,6 +108,65 @@ export function providerCenter(container:HTMLElement,options:Options){
       }
     });
   }
+  // 当前生效连接：全局 /api/manager/settings 已经生效，但它可能还没收录成供应商卡片。
+  // 有了这张卡片，用户永远看得到也改得到正在使用的地址、模型和密钥，并能就地测试连接。
+  function activeConnectionHtml(){
+    if(!manager?.baseUrl||!manager?.model)return '';
+    const apix=data!.agents.find(a=>a.id==='apix'),bound=data!.providers.find(p=>p.id===apix?.providerId);
+    const gate=connectionTestGate(manager.baseUrl,manager.apiKeyEnv);
+    const key=manager.apiKeyEnv?'环境变量 '+manager.apiKeyEnv:gate.free?'本地回环，无需密钥':'未配置密钥环境变量';
+    const protocols=['openai-completions','openai-responses','anthropic-messages'];
+    return html`<section class="surface-card provider-active" data-provider-active aria-label="当前生效连接">
+      <div class="provider-heading"><h3>当前生效连接</h3><span class="soft-badge" data-provider-active-badge>${bound?'已收录为供应商卡片':'未收录为供应商卡片'}</span></div>
+      <dl class="provider-active-facts">
+        <div><dt>Base URL</dt><dd data-provider-active-url>${manager.baseUrl}</dd></div>
+        <div><dt>模型 ID</dt><dd data-provider-active-model>${manager.model}</dd></div>
+        <div><dt>接口协议</dt><dd data-provider-active-api>${protocolNames[manager.apiType]??manager.apiType}</dd></div>
+        <div><dt>密钥</dt><dd data-provider-active-key>${key}</dd></div>
+      </dl>
+      <p class="coord-muted" data-provider-active-note>${bound?'这份全局配置对应“'+bound.name+'”供应商卡片；改地址、模型或密钥请直接编辑该供应商。':'ApiX 正在使用这份全局配置，但它还没收录为供应商卡片。可以直接在这里改地址、模型或密钥环境变量并保存。'}</p>
+      <div class="provider-active-actions">
+        <button type="button" class="outline-button" data-provider-active-edit>${bound?'编辑对应供应商':'编辑当前连接'}</button>
+        ` + (apix?.adoptable?html`<button type="button" class="text-action" data-provider-active-adopt>导入为供应商</button>`:'') + html`
+        <button type="button" class="outline-button" data-provider-active-test>${testPending?'正在测试…':'测试连接'}</button>
+      </div>
+      ` + (gate.free?html`<p class="coord-muted" data-provider-active-gate>${gate.hint}</p>`:html`<label class="settings-toggle"><input type="checkbox" role="switch" data-provider-active-approved>批准一次连接测试，可能产生模型费用</label>`) + html`
+      <p role="status" data-provider-active-status></p>
+      ` + (showActiveEditor?html`<form class="provider-active-form" data-provider-active-form>
+        <label>Base URL<input name="baseUrl" type="url" required value="${manager.baseUrl}" placeholder="http://127.0.0.1:8000/v1"></label>
+        <label>模型 ID<input name="model" required maxlength="200" value="${manager.model}" placeholder="该通道支持的完整模型 ID"></label>
+        <label>接口协议<select name="apiType">` + protocols.map(type=>html`<option value="${type}" ${manager!.apiType===type?'selected':''}>${protocolNames[type]}</option>`).join('') + html`</select></label>
+        <label>API Key 环境变量<input name="apiKeyEnv" pattern="[A-Z_][A-Z0-9_]*" value="${manager.apiKeyEnv??''}" placeholder="例如 DEEPSEEK_API_KEY；本地回环可留空"><small>这里只保存环境变量名，不保存也不回显密钥明文。</small></label>
+        <label>更换 API Key（可留空）<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空沿用已保存的密钥"></label>
+        <div class="provider-active-form-actions"><button type="submit" class="primary-button" data-provider-active-save>保存当前连接</button><button type="button" class="text-action" data-provider-active-cancel>放弃修改</button></div>
+      </form>`:'') + html`
+    </section>`;
+  }
+  function wireActiveConnection(apix:Agent){
+    const card=content.querySelector<HTMLElement>('[data-provider-active]');
+    if(!card)return;
+    const bound=data!.providers.find(p=>p.id===apix.providerId);
+    card.querySelector('[data-provider-active-edit]')!.addEventListener('click',()=>{
+      if(bound){editorTrigger=editingId=bound.id;applyTarget='';showActiveEditor=false;showEditor=true;showCatalog=false;render();const name=drawer.querySelector<HTMLInputElement>('[data-provider-form] [name="name"]')!;name.focus();name.scrollIntoView({block:'nearest'});return;}
+      showActiveEditor=!showActiveEditor;render();
+      if(showActiveEditor){const input=content.querySelector<HTMLInputElement>('[data-provider-active-form] [name="baseUrl"]');input?.focus();input?.scrollIntoView({block:'nearest'});}
+    });
+    card.querySelector('[data-provider-active-adopt]')?.addEventListener('click',()=>{void action(async()=>{await request('/api/agent-providers/adopt',{});},'已导入为供应商，ApiX 继续使用当前配置；可在这里编辑、切换或测试。');});
+    const form=card.querySelector<HTMLFormElement>('[data-provider-active-form]');
+    if(form){
+      wireInvalidFocus(form,announce,'请检查当前连接表单');
+      card.querySelector('[data-provider-active-cancel]')!.addEventListener('click',()=>{showActiveEditor=false;render();content.querySelector<HTMLButtonElement>('[data-provider-active-edit]')?.focus();});
+      form.addEventListener('submit',event=>{
+        event.preventDefault();
+        const values=Object.fromEntries(new FormData(form)) as Record<string,string>;
+        void action(async()=>{
+          await request('/api/manager/settings',{provider:manager!.provider,model:values.model,baseUrl:values.baseUrl,apiType:values.apiType,apiKeyEnv:values.apiKeyEnv,apiKey:values.apiKey??'',contextWindow:manager!.contextWindow??null});
+          showActiveEditor=false;
+        },'当前连接已保存，主对话会立即使用新的地址与模型。');
+      });
+    }
+    wireConnectionTest(card,apix,apix.providerId??undefined,{button:'[data-provider-active-test]',result:'[data-provider-active-status]',approval:'[data-provider-active-approved]'});
+  }
   function render(){
     if(!data||!manager)return;
     const apix=data.agents.find(a=>a.id==='apix')!;const bound=data.providers.find(p=>p.id===apix.providerId);
@@ -85,7 +175,7 @@ export function providerCenter(container:HTMLElement,options:Options){
     const employees=data.agents.filter(a=>a.id!=='apix');
     const current=manager.baseUrl?`${bound?.name??new URL(manager.baseUrl).hostname} · ${manager.model}`:'尚未配置 ApiX 模型通道';
     const orderedProviders=[...data.providers].sort((a,b)=>Number(b.id===apix.providerId)-Number(a.id===apix.providerId));
-    content.innerHTML=html`
+    content.innerHTML=activeConnectionHtml() + html`
       <div class="provider-toolbar"><input type="search" data-provider-search aria-label="查找供应商" placeholder="查找供应商" value="${filter}" ${showCatalog?'hidden':''}><button type="button" class="text-action" data-provider-import-env title="读取 .env 中已有的供应商密钥，导入为供应商配置">从 .env 导入</button><button type="button" class="${showCatalog?'outline-button':'primary-button'}" data-provider-add aria-expanded="${showCatalog}">${showCatalog?'关闭目录':'添加供应商'}</button></div>
       <div class="provider-cards" ${showCatalog?'hidden':''}>` + (orderedProviders.map(p=>{const isDefault=apix.providerId===p.id;const users=data!.agents.filter(a=>a.providerId===p.id);const tested=isDefault&&lastConnection?.version===apix.version?lastConnection:undefined;return html`<article class="provider-card${isDefault?' is-default':''}" ${isDefault?'data-provider-default':''}><span class="provider-icon" aria-hidden="true">${p.name.slice(0,1).toUpperCase()}</span><div class="provider-identity"><div class="provider-identity-head"><strong>${p.name}</strong>` + (isDefault?html`<span class="soft-badge provider-default-badge" data-provider-default-badge>ApiX 默认</span>`:'') + html`</div><small>${p.baseUrl?new URL(p.baseUrl).hostname:'本机 Codex 登录'} · 默认 ${p.model}</small><small data-provider-count>${p.models?.length||1} 个模型</small></div><div class="provider-usage"><span>${users.map(a=>a.id==='apix'?'ApiX 默认':a.name).join('、')||'未绑定'}</span><small>${p.hasKey?'密钥已保存':p.apiType==='codex-login'?'本机登录':'无需密钥'}</small><small data-provider-connection="${p.id}" data-connection-state="${p.lastSuccessAt?'ok':tested?.ok?'ok':tested?'failed':'unknown'}">${connectionText(p,tested)}</small></div><button type="button" class="text-action" data-provider-edit="${p.id}" aria-label="编辑 ${p.name}">编辑</button></article>`;}).join('')) + html`</div>
       <p class="coord-muted" data-provider-empty hidden></p>
@@ -102,7 +192,7 @@ export function providerCenter(container:HTMLElement,options:Options){
         ` + (apix.adoptable?html`<div class="provider-adopt" role="note"><p>检测到现有 ApiX 模型配置尚未纳入供应商中心。导入后可在这里统一编辑、切换和测试。</p><button type="button" class="outline-button" data-provider-adopt>导入为供应商</button></div>`:'') + html`
         <p class="coord-muted">应用后可能自动验证连接，产生模型费用。返回主对话后可重试本轮。</p>
         <form data-agent="apix" data-settings-managed class="provider-agent provider-apix-form"><label>使用供应商<select name="providerId" data-saved-value="${apix.providerId??''}" required ${apixOptions?'':'disabled'}><option value="">选择兼容供应商</option>` + (apixOptions) + html`</select></label><button class="outline-button" ${apixOptions?'':'disabled'}>应用到 ApiX</button></form>` + (!apixOptions?'<p>暂无兼容供应商。<button type="button" class="text-action" data-show-providers>选择并添加供应商</button></p>':'') + html`
-        ` + (manager.model&&manager.baseUrl?html`<details class="provider-test" open><summary>测试已保存的 ApiX 连接</summary><p class="coord-muted">使用当前项目预算调用一次模型；无项目工具、不启动角色。90 秒后请求终止；结果不证明工具或角色可用。</p><label class="settings-toggle"><input type="checkbox" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection ${testPending?'disabled':''}>${testPending?'正在测试…':'测试连接'}</button><p data-test-status role="status"></p></details>`:'<p class="coord-muted" data-test-unavailable>保存并应用供应商后，可在这里测试已保存的 ApiX 连接。</p>') + html`
+        ` + (manager.model&&manager.baseUrl?html`<details class="provider-test" open><summary>测试已保存的 ApiX 连接</summary><p class="coord-muted">使用当前项目预算调用一次模型；无项目工具、不启动角色。90 秒后请求终止；结果不证明工具或角色可用。</p>` + testGateHtml(false) + html`<button type="button" class="outline-button" data-test-connection ${testPending?'disabled':''}>${testPending?'正在测试…':'测试连接'}</button><p data-test-status role="status"></p></details>`:'<p class="coord-muted" data-test-unavailable>保存并应用供应商后，可在这里测试已保存的 ApiX 连接。</p>') + html`
       </section>
       <h3>执行角色绑定</h3>
       <p class="coord-muted">Codex API 使用 Responses，Claude Code 使用 Anthropic Messages。角色切换通道后需重新绑定预算账户和费率。</p>
@@ -147,7 +237,7 @@ export function providerCenter(container:HTMLElement,options:Options){
               <p>${editing?'保存会更新已绑定此供应商的配置。':'“保存供应商”只保存资料，不会切换 ApiX 模型。要用于主对话，请在下方确认应用目标后点击“保存并应用”。'}</p>
               <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
             </section>
-            ` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p><label class="settings-toggle"><input type="checkbox" form="" role="switch" data-test-approved>批准一次连接测试，可能产生模型费用</label><button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'') + html`
+            ` + (editing&&bound?.id===editing.id&&manager.model&&manager.baseUrl?html`<details class="provider-test"><summary>测试已保存的连接</summary><p class="coord-muted">使用当前项目预算调用一次已保存的默认模型。</p>` + testGateHtml(true) + html`<button type="button" class="outline-button" data-test-connection>测试连接</button><p data-test-status role="status"></p></details>`:'') + html`
             <button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button>
           </div>
           <div class="provider-apply-bar">
@@ -171,9 +261,10 @@ export function providerCenter(container:HTMLElement,options:Options){
       const rows=[...content.querySelectorAll<HTMLElement>('.provider-card')];
       for(const row of rows)row.hidden=!row.textContent!.toLowerCase().includes(filter.trim().toLowerCase());
       empty.hidden=showCatalog||rows.some(row=>!row.hidden);
-      empty.textContent=rows.length?'没有匹配的供应商。':'尚未添加供应商。';
+      empty.textContent=rows.length?'没有匹配的供应商。':'尚未添加供应商；上方“当前生效连接”就是 ApiX 正在使用的配置。';
     };
     search.addEventListener('input',searchProviders);searchProviders();
+    wireActiveConnection(apix);
     content.querySelector('[data-provider-add]')!.addEventListener('click',()=>{showCatalog=!showCatalog;render();content.querySelector<HTMLButtonElement>(showCatalog?'[data-provider-template="custom"]':'[data-provider-add]')?.focus();});
     // .env 已经由后端 loadEnvFile 读进 process.env，这里只把“有哪些密钥”变成供应商配置。
     const envButton=content.querySelector<HTMLButtonElement>('[data-provider-import-env]');
@@ -225,7 +316,7 @@ export function providerCenter(container:HTMLElement,options:Options){
       drawerDrafts.delete(editingId);applyTarget='';render();
       drawer.querySelector<HTMLInputElement>('[name="name"]')?.focus();
     });
-    form.addEventListener('invalid',event=>{const input=event.target as HTMLInputElement;announce('请检查供应商表单：'+(input.closest('label')?.childNodes[0]?.textContent?.trim()??input.name)+' — '+input.validationMessage);},true);
+    wireInvalidFocus(form,announce,'请检查供应商表单');
     const field=(name:string)=>form.elements.namedItem(name) as HTMLInputElement|HTMLSelectElement;
     const discover=drawer.querySelector<HTMLButtonElement>('[data-provider-discover]')!;
     const panel=form.querySelector<HTMLElement>('[data-provider-catalog]')!;
