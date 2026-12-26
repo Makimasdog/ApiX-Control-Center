@@ -203,7 +203,10 @@ try {
     }
     const agent = await readable('#assistant-agent-select', 'agentSelect');
     console.log({width, height, ...agent});
-    assert(agent.clientWidth >= 110, `消息接收方选择器被压缩到 ${agent.clientWidth}px`);
+    assert(agent.clientWidth >= 140, `消息接收方选择器被压缩到 ${agent.clientWidth}px`);
+    assert(agent.usable >= agent.textWidth + 14, `消息接收方文案 ${agent.textWidth}px 在 ${agent.usable}px 内被裁切`);
+    const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+    assert.equal(pageOverflow, false, `${width}×${height} 页面出现横向溢出`);
   }
 
   // ---------- ISS-012：桌面端长提示胶囊不得挤压/遮挡执行方式 ----------
