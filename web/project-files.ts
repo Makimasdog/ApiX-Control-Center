@@ -35,6 +35,7 @@ export type ProjectFilesController = {
   isOpen(): boolean;
   toggle(): void;
   refresh(): void;
+  refreshIfVisible(): void;
   setChangeCount(count: number): void;
   hasDirty(path?: string): boolean;
   discardFile(path: string): void;
@@ -361,7 +362,9 @@ export function mountProjectFiles(
   function refresh() {
     if (!projectId) return;
     loadGeneration++;
-    dirCache.clear();
+    // 刷新时保留已缓存目录：先清空会让整棵树闪成「正在读取目录…」，
+    // 也让助手的每次落盘都变成一次闪烁。已展开目录与选中文件都保留，新结果到达后逐个替换。
+    for (const dir of [...dirCache.keys()]) if (dir !== '' && !expanded.has(dir)) dirCache.delete(dir);
     void fetchDir('');
     for (const dir of expanded) void fetchDir(dir);
   }
@@ -734,7 +737,8 @@ export function mountProjectFiles(
         }
       }
       syncVisibility();
-      if (open && projectId && !dirCache.has('')) refresh();
+      // 切回「文件」页签时重新校验目录新鲜度：面板收起期间助手的写盘不会通知到缓存。
+      if (open && projectId) refresh();
     },
     setIde(enabled) {
       ide = enabled;
@@ -748,6 +752,9 @@ export function mountProjectFiles(
       controller.setOpen(!open, true);
     },
     refresh,
+    refreshIfVisible() {
+      if (projectId && !host.hidden) refresh();
+    },
     setChangeCount(count: number) {
       badgeEl.hidden = count <= 0;
       badgeEl.textContent = count > 99 ? '99+' : String(count);

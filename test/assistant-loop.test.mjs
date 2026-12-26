@@ -178,6 +178,11 @@ test('failed tools return observations and stale verification cannot approve cha
   const execute=h.deps.execute;let once=true;h.deps.execute=async(...args)=>{if(args[1]==='read_file'&&once){once=false;throw new Error('file missing');}return execute(...args);};
   h.answer(tool('read_file',{path:'missing'}),tool('write_file',{path:'a',content:'one'}),tool('verify'),tool('write_file',{path:'a',content:'two'}),finish,tool('verify'),finish);
   (await h.service.message(h.id,{content:'修复并复验'}));const s=await wait(h.service,h.id);assert.equal(s.status,'attention');assert.equal(s.verificationStatus,'needs_review');assert(s.events.some(e=>e.kind==='completion_rejected'));assert(h.prompts.some(p=>p.includes('file missing')));
+  // 核对未通过只加独立提醒：模型真实回复正文必须原样保留，不能被兜底句覆盖，核对状态与入口不变。
+  const answer=s.events.filter(e=>e.kind==='answer').at(-1);assert(answer,'应写入模型回复事件');assert.equal(answer.body.content,finish.message);
+  const notice=s.events.filter(e=>e.kind==='verification_notice').at(-1);assert(notice,'应写入独立的核对提醒');assert.match(notice.body.content,/还无法确认修改是否正确/);assert.equal(notice.body.verificationStatus,'needs_review');
+  assert(answer.id<notice.id,'真实回复先于核对提醒写入');assert(s.completionReview,'核对入口仍可用');assert.equal(h.db.prepare('SELECT needs_verification FROM assistant_sessions WHERE id=?').get(h.id).needs_verification,1,'核对状态不得被清除');
+  assert(!s.events.some(e=>e.kind==='answer'&&String(e.body.content).includes('还无法确认修改是否正确')),'兜底句不得再冒充模型回复');
 }));
 test('one-time approval binds parameters, permission version, request and session; rejection never executes',()=>fixture(async h=>{
   h.policy({mode:'ask_approval',version:0});h.answer(tool('write_file',{path:'a',content:'requested'}),{...finish,outcome:'blocked'});
@@ -562,6 +567,60 @@ test('stream interruption after any tool or non-stream failure keeps sensitive c
  await service.message(other.id,{content:'直接回复'});
  const broken=await wait(service,other.id);
  assert.equal(broken.status,'attention');assert.equal(broken.streamRetryAvailable,false);
+}));
+test('empty model reply is attributed to the model and can be retried with zero tool side effects',()=>fixture(async h=>{
+ const service=createAssistantLoop({...h.deps,modelConfig:()=>({model:'empty-reply-model',followsManager:false})});
+ const session=await service.create({projectId:'p'});
+ h.answer({action:'finish',outcome:'completed',message:''},finish);
+ await service.message(session.id,{content:'介绍一下这个项目'});
+ let s=await wait(service,session.id);
+ assert.equal(s.status,'attention');
+ assert.equal(s.modelConfigurationBlocked,false);
+ assert.equal(s.streamRetryAvailable,true);
+ const failure=s.events.find(e=>e.kind==='error');
+ assert.match(failure.body.error,/模型返回了空内容/);
+ assert.match(failure.body.error,/empty-reply-model/);
+ assert.doesNotMatch(failure.body.error,/10000 字符/);
+ assert.deepEqual(s.modelConfigurationDetail,{status:null,failedModel:'empty-reply-model',model:'empty-reply-model',followsManager:false,category:'protocol'});
+ await service.resume(session.id,{version:s.version,retryStream:true});
+ const done=await wait(service,session.id);
+ assert.equal(done.status,'completed');
+ assert.equal(done.events.filter(e=>e.kind==='message').length,1);
+ assert.equal(h.calls.length,0);
+}));
+test('zero-side-effect model 500 retries by fact while started tools or write intent keep confirmation',()=>fixture(async h=>{
+ const service=createAssistantLoop({...h.deps,modelConfig:()=>({model:'global-model',followsManager:true})});
+ const upstream=()=>{throw new FaultError('模型服务返回 HTTP 500：上游服务暂时不可用（当前模型 global-model）',{schema:1,category:'transient',strategy:'stop',retryable:false});};
+ // 带上下文的「测试…」不再因为措辞被拒绝：本轮零工具启动，可按事实直接重试。
+ const chat=await service.create({projectId:'p'});
+ h.answer(upstream,finish);
+ await service.message(chat.id,{content:'测试流式断流恢复，请介绍一下当前项目'});
+ let s=await wait(service,chat.id);
+ assert.equal(s.status,'attention');
+ assert.equal(s.modelConfigurationBlocked,false);
+ assert.equal(s.streamRetryAvailable,true);
+ assert.equal(s.turnToolsStarted,false);
+ assert.deepEqual(s.modelConfigurationDetail,{status:500,failedModel:'global-model',model:'global-model',followsManager:true,category:'transient'});
+ await service.resume(chat.id,{version:s.version,retryStream:true});
+ assert.equal((await wait(service,chat.id)).status,'completed');
+ // 已启动工具后再断流：保留逐次确认。
+ const withTool=await service.create({projectId:'p'});
+ h.answer(tool('read_file'),upstream);
+ await service.message(withTool.id,{content:'读一下入口文档'});
+ s=await wait(service,withTool.id);
+ assert.equal(s.streamRetryAvailable,false);
+ // 界面按事实说明「本轮已启动工具」，不因故障类型宣称零工具。
+ assert.equal(s.turnToolsStarted,true);
+ assert.deepEqual(s.modelConfigurationDetail,{status:500,failedModel:'global-model',model:'global-model',followsManager:true,category:'transient'});
+ await assert.rejects(service.resume(withTool.id,{version:s.version,retryStream:true}),/不能直接重试/);
+ // 明确写入意图即使零工具启动也不免确认重试。
+ const write=await service.create({projectId:'p'});
+ h.answer(upstream);
+ await service.message(write.id,{content:'请修复构建并提交改动'});
+ s=await wait(service,write.id);
+ assert.equal(s.streamRetryAvailable,false);
+ assert.equal(s.turnToolsStarted,false);
+ await assert.rejects(service.resume(write.id,{version:s.version,retryStream:true}),/不能直接重试/);
 }));
 test('malformed intent candidates or unsafe preparation never execute a write',()=>fixture(async h=>{
  h.answer({action:'clarify',question:'选什么',candidates:['a','b','b']});(await h.service.message(h.id,{content:'不清楚'}));let s=await wait(h.service,h.id);assert.equal(s.status,'attention');assert.equal(h.calls.length,0);

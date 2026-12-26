@@ -266,6 +266,9 @@ try {
   checked.push('slow-command-late-ack-refresh-two-turns');
 
   // 3. 权限审批与风险提示可查回归（真实写入前必须批准，拒绝后不写文件）。
+  // 提升权限确认只接受文案正确的 confirm，其余弹窗一律拒绝并记录（见 escalation-dialog.mjs）。
+  const {watchEscalationConfirm} = await import('./escalation-dialog.mjs');
+  const escalation = watchEscalationConfirm(page);
   await page.locator('#assistant-execution-mode').selectOption('ask_approval');
   await page.locator('#assistant-mode-hint').waitFor({ state: 'visible' });
   assert.match(await page.locator('#assistant-mode-hint').textContent(), /确认|费用/);
@@ -278,12 +281,39 @@ try {
   assert.match(await page.locator('#assistant-open-request').textContent(), /待批准/);
   await page.locator('#assistant-open-request').click();
   await page.locator('#assistant-dialog[open]').waitFor({ state: 'visible' });
-  assert.match(await page.locator('#assistant-options').textContent(), /write_file/);
+  // ISS-019.2：审批详情分成「人类摘要 / 工具徽标 / 原始参数 JSON」三段，不再把写给模型的说明粘成一串。
+  const options = page.locator('#assistant-options');
+  const approvalSummary = (await options.locator(':scope > strong').innerText()).trim();
+  assert.match(approvalSummary, /写入.*项目文件/, `审批摘要应是人类可读的一句话：${approvalSummary}`);
+  assert.equal(approvalSummary.includes('expectedSha256'), false, '写给模型的约束话术不得出现在摘要位置');
+  const approvalTool = (await options.locator('.approval-tool-name').innerText()).trim();
+  assert.match(approvalTool, /^工具：write_file( · 版本 \d+)?$/, `工具名应独立成徽标：${approvalTool}`);
+  const approvalArgs = await options.locator(':scope > pre').innerText();
+  const parsedArgs = JSON.parse(approvalArgs);
+  assert.equal(parsedArgs.path, 'approval-target.txt', '原始参数应以 JSON 原样展示');
+  assert.deepEqual(Object.keys(parsedArgs).sort(), ['content', 'path']);
+  assert.equal(await options.locator(':scope > details.approval-tool-raw > summary').innerText(), '模型可见的工具说明');
   pushFastReply('好的，已按你的拒绝取消写入，没有修改文件。');
   await page.locator('#assistant-deny').click();
   await page.getByText('好的，已按你的拒绝取消写入，没有修改文件。', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
   assert.equal(existsSync(join(fixture.project, 'approval-target.txt')), false, '拒绝审批后不得写入文件');
+  // 提升权限：先取消（必须回到原档且不写入任何权限），再确认（文案正确才放行）。
+  const permissionPosts = [];
+  const trackPermissions = request => { if (request.method() === 'POST' && request.url().includes('/api/permissions')) permissionPosts.push(request.url()); };
+  page.on('request', trackPermissions);
+  escalation.dismissNext();
   await page.locator('#assistant-execution-mode').selectOption('full_access');
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(), 'ask_approval', '取消提升后执行方式必须回到原档');
+  assert.equal(escalation.dismissed.length, 1, '取消路径应弹过一次提升权限确认');
+  assert.match(await page.locator('#assistant-mode-hint').innerText(), /逐次确认/, '取消后风险提示仍应是逐次确认');
+  assert.deepEqual(permissionPosts, [], '取消提升不得写入任何权限变更');
+  await page.locator('#assistant-execution-mode').selectOption('full_access');
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(), 'full_access');
+  assert.equal(escalation.accepted.length, 1, '确认路径应弹过一次提升权限确认');
+  assert.match(escalation.accepted[0], /逐次确认（请求批准）」提升为「自动执行（完全访问）」/, '提升确认文案必须写清从哪一档到哪一档');
+  assert.match(escalation.accepted[0], /选择「取消」将保持/, '提升确认文案必须说明取消语义');
+  escalation.assertNoUnexpected();
+  page.off('request', trackPermissions);
   checked.push('approval-and-risk-hint-preserved');
 
   // 4. 失败重试不覆盖新输入、幂等不重复；恢复草稿也不覆盖新输入。
