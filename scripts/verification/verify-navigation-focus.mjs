@@ -89,6 +89,23 @@ try {
   await dialog.waitFor({state: 'hidden'});
   assert.equal(await page.locator('body').getAttribute('data-workspace-view'), 'B');
 
+  for(const [keyword,target] of [['工作流编排','#page-flow-builder.active-page'],['IDE 模式','body[data-workspace-view="IDE"]']]){
+    await page.keyboard.press('Control+k');
+    await input.fill(keyword);
+    await dialog.locator('[role=option][data-item-type=action]').filter({hasText:keyword}).first().click();
+    await page.locator(target).waitFor();
+  }
+  await page.keyboard.press('Alt+1');
+  await page.locator('body[data-workspace-view="A"]').waitFor();
+  await page.keyboard.press('Alt+4');
+  await page.locator('body[data-workspace-view="IDE"]').waitFor();
+  await page.keyboard.press('Alt+1');
+  await page.locator('#open-about').click();
+  const version=await h.request('/api/app-version');
+  await page.locator('#about-dialog [data-about-version]').filter({hasText:'v'+version.currentVersion}).waitFor();
+  await page.locator('[data-about-updates]').click();
+  await page.locator('#page-settings.active-page #settings-app-updates').waitFor();
+  await page.locator('[data-mode-jump=assistant]').click();
   // Ctrl+K 切换项目 -> Alpha Workspace
   await page.keyboard.press('Control+k');
   await input.fill('alpha workspace');

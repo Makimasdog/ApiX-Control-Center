@@ -11,8 +11,26 @@ import {createAssistantCoding} from '../dist/src/assistant/assistant-coding.js';
 import {createAssistantCommands} from '../dist/src/assistant/assistant-commands.js';
 import {createAssistantCheckpoints} from '../dist/src/assistant/assistant-checkpoints.js';
 import {projectFingerprint} from '../dist/src/assistant/assistant-tools.js';
+import {previewAfterTabSwitch} from '../dist/web/checkpoints.js';
 
 const sha = data => createHash('sha256').update(data).digest('hex');
+
+test('switching checkpoint sub-tab closes the restore preview opened in the previous view', () => {
+  const fullPreview = {checkpointId: 'cp-1', scope: 'full_checkpoint', file: null};
+  const singleFilePreview = {checkpointId: 'cp-1', scope: 'single_file', file: 'src/a.txt'};
+  // 同一子视图内保留预览，切换子视图即关闭，差异页不会残留时间线打开的恢复预览。
+  assert.equal(previewAfterTabSwitch('timeline', 'timeline', fullPreview), fullPreview);
+  assert.equal(previewAfterTabSwitch('diff', 'diff', singleFilePreview), singleFilePreview);
+  assert.equal(previewAfterTabSwitch('timeline', 'diff', fullPreview), null);
+  assert.equal(previewAfterTabSwitch('diff', 'timeline', singleFilePreview), null);
+  assert.equal(previewAfterTabSwitch('timeline', 'diff', null), null);
+
+  // 面板确实把子页签切换与 runDiff 都接到同一处清理逻辑上。
+  const source = readFileSync(new URL('../web/checkpoints.ts', import.meta.url), 'utf8');
+  assert.ok(source.includes('previewResult = previewAfterTabSwitch(subTab, next, previewResult);'));
+  assert.ok(source.includes('applySubTab(next);'), '子页签点击必须经过 applySubTab 关闭旧预览');
+  assert.ok(source.includes("applySubTab('diff');"), 'runDiff 切换到差异页时同样要关闭旧预览');
+});
 const action = (tool, args = {}) => ({action: 'tool', tool, args, message: tool});
 const finish = {action: 'finish', outcome: 'completed', message: 'done'};
 

@@ -247,7 +247,16 @@ try{
   assert.match(await recovery.innerText(),/任务已停止/);
   assert.equal(await recovery.evaluate(node=>!!(node.compareDocumentPosition(document.querySelector('#assistant-form'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
   await openThread(fresh.id).locator('[data-status="stopped"]').waitFor();
+  await page.locator('#assistant-recovery-hint').filter({hasText:'检查并继续'}).waitFor();
+  const blockedWrites=[];
+  const recordPost=req=>{if(req.method()==='POST'&&req.url().includes('/api/assistant/'))blockedWrites.push(req.url());};
+  page.on('request',recordPost);
   await input.fill('即将归档对话的独立草稿');
+  await input.press('Enter');
+  await page.locator('#assistant-error').filter({hasText:'检查并继续'}).waitFor();
+  assert.equal(await input.inputValue(),'即将归档对话的独立草稿');
+  assert.deepEqual(blockedWrites,[]);
+  page.off('request',recordPost);
   await historyMenu(fresh.id).click();
   await history.locator(`[data-history-action="archive"][data-history-id="${fresh.id}"]`).click();
   await openThread(parent.id).and(page.locator('.selected')).waitFor();
