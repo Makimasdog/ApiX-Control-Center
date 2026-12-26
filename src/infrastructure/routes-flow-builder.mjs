@@ -17,7 +17,7 @@ import { get, post, configLimit, defaultLimit } from './route-definition.mjs';
 
 export const flowBuilderRoutes = [
   get(/^\/api\/flow-builder\/capabilities$/, () => flowBuilderCapabilities()),
-  post(/^\/api\/projects\/([^/]+)\/flow-builder\/validate$/, ({ body }) => validateFlowBuilderDefinition(body?.definition ?? body), configLimit),
+  post(/^\/api\/projects\/([^/]+)\/flow-builder\/validate$/, ({ m, body }) => validateFlowBuilderDefinition(body?.definition ?? body, m[1]), configLimit),
   get(/^\/api\/projects\/([^/]+)\/flow-templates$/, ({ m }) => listFlowTemplates(m[1])),
   get(/^\/api\/projects\/([^/]+)\/flow-templates\/([^/]+)$/, ({ m, query }) =>
     getFlowTemplate(m[1], m[2], query.has('version') ? Number(query.get('version')) : undefined)),

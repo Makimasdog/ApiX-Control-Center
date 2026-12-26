@@ -67,6 +67,9 @@ async function verifyWorkspace(page) {
   const form = await page.locator('#assistant-form').boundingBox();
   assert(Math.abs(heading.x-form.x)<=1, '空态与输入框左边缘应对齐');
   assert.match(await page.locator('#assistant-mode-hint').innerText(),/修改文件.*运行命令.*费用/);
+  // 提升到「自动执行」会弹一次确认；只接受文案正确的那个弹窗，其余一律拒绝（见 escalation-dialog.mjs）。
+  const {watchEscalationConfirm} = await import('./escalation-dialog.mjs');
+  watchEscalationConfirm(page);
   for (const [mode,warning] of [['read_only',/只读.*费用/],['ask_approval',/逐次确认.*费用/],['full_access',/修改文件.*运行命令.*费用/]]) {
     await page.selectOption('#assistant-execution-mode',mode);
     assert.match(await page.locator('#assistant-mode-hint').innerText(),warning);

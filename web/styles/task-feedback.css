@@ -353,6 +353,13 @@
   display: none;
 }
 
+/* 明细入口与用量条同排常显，不必先展开折叠区。 */
+.task-telemetry-details {
+  margin-left: auto;
+  min-height: 24px;
+  white-space: nowrap;
+}
+
 .task-telemetry-chip {
   display: inline-flex;
   align-items: center;

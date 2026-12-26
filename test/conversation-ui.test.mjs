@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { ConversationParser, readConversation } from '../dist/web/conversation-stream.js';
 import { saveBrief } from '../dist/web/requirements-form.js';
+import { ABOUT_STORAGE_NOTE, aboutDialogMarkup, aboutVersionLabel } from '../dist/web/about-dialog.js';
 
 import {projectExecutionMode} from '../dist/web/session-tools.js';
 
@@ -81,4 +83,41 @@ test('unchanged brief makes no requests and failures stop later writes',async()=
   assert.equal(await saveBrief(s,[['goal','same']],()=>assert.fail('unexpected write')),s);
   let calls=0;await assert.rejects(saveBrief(s,[['goal','changed'],['scope','new']],async()=>{calls++;throw new Error('stale');}),/stale/);
   assert.equal(calls,1);
+});
+
+test('about dialog shows product name, version, local storage note and update/close entries',()=>{
+  const markup=aboutDialogMarkup('0.6.0-beta.8','source');
+  assert.ok(markup.includes('ApiX Control Center'));
+  assert.ok(markup.includes('当前版本：v0.6.0-beta.8 · 源码运行'));
+  assert.ok(markup.includes(ABOUT_STORAGE_NOTE));
+  assert.ok(markup.includes('SQLite'),'本地存储说明需点明 SQLite');
+  assert.ok(markup.includes('data-about-updates>版本与更新'),'需提供版本与更新入口');
+  assert.ok(markup.includes('data-about-close>关闭'),'需提供关闭按钮');
+  // 版本读取失败时不冒充版本号，且注入内容全部转义。
+  assert.ok(aboutDialogMarkup(null,null).includes('当前版本：版本未知'));
+  assert.equal(aboutVersionLabel('v1.2.3'),'v1.2.3');
+  assert.equal(aboutVersionLabel('  '),'版本未知');
+  const injected=aboutDialogMarkup('<img src=x onerror=alert(1)>');
+  assert.ok(!injected.includes('<img'));assert.ok(injected.includes('&lt;img'));
+});
+
+test('project page copy drops the stray period and about entry opens the info dialog',async()=>{
+  const page=await readFile('web/index.html','utf8');
+  const projects=page.slice(page.indexOf('id="page-projects"'));
+  const intro=projects.slice(0,projects.indexOf('</main>'));
+  assert.ok(!intro.includes('PROJECT SPACES'),'项目管理页眉题不再只有英文');
+  assert.ok(intro.includes('APIX · 本地项目'));
+  assert.ok(intro.includes('<h1>项目空间</h1>'),'项目空间标题不再带多余句点');
+  assert.ok(!intro.includes('title-period'));
+  assert.ok(intro.includes('绑定已有的本地目录，作为智能体与外部 Agent 的工作目录。'));
+  assert.ok(!intro.includes('作为 外部 Agent'));
+  // 左下角关于入口保留悬停 title 与可访问名。
+  assert.ok(page.includes('id="open-about" aria-label="关于 ApiX Control Center" title="关于 ApiX Control Center · 版本与更新"'));
+  // 关于入口不再只弹 SQLite toast，而是挂载信息弹窗并直达版本与更新分区。
+  const os=await readFile('web/agent-os.js','utf8');
+  assert.ok(os.includes("import {mountAboutDialog} from './dist/web/about-dialog.js';"));
+  assert.ok(os.includes('mountAboutDialog({'));
+  assert.ok(os.includes('openButton: $("#open-about")'));
+  assert.ok(os.includes('#settings-app-updates'));
+  assert.ok(!os.includes('ApiX Agent OS · 本地任务与运行数据保存在 SQLite'));
 });

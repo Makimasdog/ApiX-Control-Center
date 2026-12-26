@@ -34,7 +34,7 @@ try {
     })));
   }
   await page.goto(app.origin);
-  await page.locator('#assistant-bot[aria-label="当前智能体：ApiX 助手"]').waitFor();
+  await page.locator('#assistant-bot[aria-label="消息接收方：ApiX 助手"]').waitFor();
   await checkRow();
   await page.locator('#assistant-bot').getByText('智能体 · ApiX 助手',{exact:true}).waitFor();
   await nav.first().focus();
@@ -50,7 +50,7 @@ try {
   assert.ok(!writes.includes('/api/bots'));
   await bot.getByText(custom,{exact:true}).click();
   await page.locator(`#bot-list [data-bot-id="${other.id}"][aria-pressed=true]`).waitFor();
-  assert.equal(await page.locator('#assistant-bot').getAttribute('aria-label'),`当前智能体：${custom}`);
+  assert.equal(await page.locator('#assistant-bot').getAttribute('aria-label'),`消息接收方：${custom}`);
   for(const [name,selector] of [['工作项','#bot-items-dialog'],['消息与自动化','#bot-ops-dialog'],['个人记忆','.personal-memory-dialog']]){
     await bot.getByRole('button',{name,exact:true}).click();
     const tool=page.locator(selector);
@@ -91,7 +91,7 @@ try {
   await trigger.click();
   await quick.locator(`[data-bot-id="${other.id}"]`).click();
   await quick.waitFor({state:'hidden'});
-  await page.locator(`#assistant-bot[aria-label="当前智能体：${custom}"]`).waitFor();
+  await page.locator(`#assistant-bot[aria-label="消息接收方：${custom}"]`).waitFor();
   assert.equal((await app.request('/api/assistant/sessions/'+session.id)).bot_id,other.id);
   await trigger.click();
   const next=page.waitForResponse(r=>r.url().endsWith('/api/assistant/sessions')&&r.request().method()==='POST');

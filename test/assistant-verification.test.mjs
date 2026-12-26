@@ -27,7 +27,12 @@ async function fixture(work,script="const fs=require('node:fs');const value=fs.r
 }
 test('arbitrary successful diagnostic and no configured checks cannot verify or claim completion',()=>fixture(async h=>{
   const d=await h.start(write('good'),action('verify',{executable:'node',args:['-e','process.exit(0)']}),finish);
-  assert.equal(d.status,'attention');assert.equal(d.verificationStatus,'needs_review');assert.equal(d.verification,null);assert(!d.events.some(e=>e.kind==='verification_evidence'));assert(!d.events.some(e=>e.kind==='answer'&&e.body.content==='ALL TESTS PASS'));
+  assert.equal(d.status,'attention');assert.equal(d.verificationStatus,'needs_review');assert.equal(d.verification,null);assert(!d.events.some(e=>e.kind==='verification_evidence'));
+  // ISS-002：核对未通过只追加独立提醒，模型真实回复必须原样写入，不再被兜底句覆盖。
+  assert(d.events.some(e=>e.kind==='answer'&&e.body.content==='ALL TESTS PASS'));
+  const notice=d.events.filter(e=>e.kind==='verification_notice').at(-1);
+  assert(notice&&/还无法确认修改是否正确/.test(notice.body.content)&&notice.body.verificationStatus==='needs_review');
+  assert(!d.events.some(e=>e.kind==='answer'&&/还无法确认修改是否正确/.test(String(e.body.content))));
 }));
 test('read-only command explanation needs no code verification and receives no trusted pass',()=>fixture(async h=>{
   const d=await h.start(action('run_command',{executable:'node',args:['--version']}),finish);assert.equal(d.status,'completed',JSON.stringify(d.events.filter(e=>['command_finished','tool_result','error','process_unknown'].includes(e.kind))));assert.equal(d.verificationStatus,'not_required');assert.equal(d.verification,null);assert.equal(d.needs_verification,0);assert(!d.events.some(e=>e.kind==='verification_evidence'));

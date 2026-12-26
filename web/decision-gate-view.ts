@@ -121,6 +121,17 @@ function safeBodySummary(body: Record<string, unknown>): string {
   } catch { return ''; }
 }
 
+/** 工作流审批门卡片要能区分属于哪份计划/目标，不能只看同名标题（ISS-019.3）。 */
+function gatePlanSummary(gate: DecisionGate): string {
+  const runName = typeof gate.body.runName === 'string' ? gate.body.runName.trim() : '';
+  const goal = typeof gate.body.goal === 'string' ? gate.body.goal.trim() : '';
+  const planId = typeof gate.body.planId === 'string' ? gate.body.planId : '';
+  if (!runName && !goal && !planId) return '';
+  const label = runName || (planId ? '计划 ' + planId.slice(0, 8) : '工作流计划');
+  return '<p class="decision-gate-plan" data-gate-plan="' + esc(planId || runName) + '">计划：' + esc(label)
+    + (goal ? ' · 目标：' + esc(goal) : '') + '</p>';
+}
+
 function techDetails(gate: DecisionGate): string {
   return '<details class="decision-gate-tech"><summary>技术详情</summary><dl>'
     + '<div><dt>Gate / 类型</dt><dd><code>' + esc(gate.id) + '</code> · ' + esc(gate.kind) + '</dd></div>'
@@ -156,7 +167,9 @@ function gateRow(gate: DecisionGate, now: number, options: ViewOptions): string 
       + (recoveryKinds ? '<button type="button" class="outline-button" data-gate-task-stop="' + esc(gate.taskId) + '"' + (responding ? ' disabled' : '') + '>确认已停止并结束</button>'
         + '<button type="button" class="primary-button" data-gate-task-retry="' + esc(gate.taskId) + '"' + (responding ? ' disabled' : '') + '>就地重试</button>'
         + '<button type="button" class="outline-button" data-gate-task-abandon="' + esc(gate.taskId) + '"' + (responding ? ' disabled' : '') + '>放弃</button>' : '')
-      + '<button type="button" class="text-action" data-gate-task-board="' + esc(gate.taskId) + '">' + (gate.kind === 'blocked' ? '冲突定位 / 看板处理' : '打开看板换 Agent / 更多操作') + '</button>'
+      + '<button type="button" class="text-action" data-gate-task-board="' + esc(gate.taskId) + '">' + (gate.kind === 'blocked' ? '冲突定位' : '打开看板') + '</button>'
+      // 说明与按钮分开：旧文案「打开看板换 Agent / 更多操作」把三个动作粘成一串（ISS-019.3）。
+      + '<span class="decision-gate-hint" data-gate-board-hint>' + (gate.kind === 'blocked' ? '在看板查看冲突文件与依赖' : '在看板里换 Agent 或做更多操作') + '</span>'
       + '</div>'
     : '';
   const jump = gate.taskId
@@ -171,6 +184,7 @@ function gateRow(gate: DecisionGate, now: number, options: ViewOptions): string 
       + '<small>' + esc(gate.source) + ' · ' + esc(timeAgo(gate.createdAt, now)) + ' · ' + esc(status) + '</small>'
     + '</div>'
     + '<p class="decision-gate-reason">' + esc(gateReasonText(gate)) + '</p>'
+    + gatePlanSummary(gate)
     + techDetails(gate)
     + error + rowMessage
     + '<div class="decision-gate-actions">' + actions + jump + '</div>'

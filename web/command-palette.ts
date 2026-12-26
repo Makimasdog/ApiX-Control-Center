@@ -53,7 +53,7 @@ export type PaletteItem =
       badge: string;
       shortcut?: string;
       action:
-        | {kind: 'view'; view: 'A' | 'B' | 'C'}
+        | {kind: 'view'; view: 'A' | 'B' | 'C' | 'IDE'}
         | {kind: 'page'; page: string}
         | {kind: 'click'; selector: string}
         | {kind: 'panel'; panel: 'files' | 'git' | 'process' | 'terminal'};
@@ -79,6 +79,7 @@ export function buildPaletteActions(): PaletteItem[] {
     {id: 'view:A', title: '开发工作台', subtitle: '切换到工作台视图', keywords: 'view workspace workbench 工作台 对话 视图', badge: '视图', shortcut: 'Alt+1', action: {kind: 'view', view: 'A'}},
     {id: 'view:B', title: '任务看板', subtitle: '按列查看与审批项目任务', keywords: 'view board kanban task 看板 任务 视图', badge: '视图', shortcut: 'Alt+2', action: {kind: 'view', view: 'B'}},
     {id: 'view:C', title: '代码审查', subtitle: '查看差异、暂存与提交', keywords: 'view review diff git 审查 差异 视图', badge: '视图', shortcut: 'Alt+3', action: {kind: 'view', view: 'C'}},
+    {id: 'view:IDE', title: 'IDE 模式', subtitle: '在工作台内打开文件编辑器与终端', keywords: 'ide editor code terminal 编辑器 代码 IDE 视图', badge: '视图', shortcut: 'Alt+4', action: {kind: 'view', view: 'IDE'}},
     {id: 'action:arena', title: 'Arena 方案比较', subtitle: '多 Agent 隔离工作树并行比较与综合', keywords: 'arena compare parallel multi agent 并行 方案 比较 综合', badge: '操作', action: {kind: 'click', selector: '#sidebar-arena-open'}},
     {id: 'action:new-chat', title: '新建对话', subtitle: '在当前项目开始新主对话', keywords: 'new chat thread 新建 对话 会话', badge: '操作', action: {kind: 'click', selector: '#sidebar-quick-new'}},
     {id: 'action:add-project', title: '添加项目', subtitle: '绑定本地目录作为项目空间', keywords: 'add project folder 添加 项目 目录', badge: '操作', action: {kind: 'click', selector: '#sidebar-add-project'}},
@@ -92,6 +93,7 @@ export function buildPaletteActions(): PaletteItem[] {
     {id: 'page:assistant', title: '主对话', subtitle: '回到当前项目 ApiX 主对话', keywords: 'assistant chat 主对话 对话', badge: '页面', action: {kind: 'page', page: 'assistant'}},
     {id: 'page:workspace', title: '外部直聊', subtitle: '直接与本机 CLI / 外部 Agent 对话', keywords: 'workspace external cli codex claude 外部直聊 直聊', badge: '页面', action: {kind: 'page', page: 'workspace'}},
     {id: 'page:coordinator', title: '协作进度', subtitle: '查看多 Agent 计划与协作讨论', keywords: 'coordinator plan goal 协作 计划 进度', badge: '页面', action: {kind: 'page', page: 'coordinator'}},
+    {id: 'page:flow-builder', title: '工作流编排', subtitle: '生成、校验并启动多 Agent 工作流计划', keywords: 'flow builder workflow dag graph 工作流 编排 计划', badge: '页面', action: {kind: 'page', page: 'flow-builder'}},
     {id: 'page:overview', title: '管理总览', subtitle: '项目健康与运行状态总览', keywords: 'overview summary 管理总览 总览', badge: '页面', action: {kind: 'page', page: 'overview'}},
     {id: 'page:missions', title: '运行记录', subtitle: '查看任务、Run 与验收记录', keywords: 'missions runs history 运行记录 历史 任务', badge: '页面', action: {kind: 'page', page: 'missions'}},
     {id: 'page:projects', title: '项目管理', subtitle: '管理已绑定项目目录', keywords: 'projects manage 项目管理 项目', badge: '页面', action: {kind: 'page', page: 'projects'}},

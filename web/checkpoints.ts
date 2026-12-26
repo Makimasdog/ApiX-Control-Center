@@ -7,6 +7,8 @@ import {html} from './html.js';
 
 export type CheckpointPhase = 'before' | 'after' | 'manual';
 
+export type CheckpointSubTab = 'timeline' | 'diff';
+
 export interface CheckpointSkipped {
   path: string;
   reason: string;
@@ -147,6 +149,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+/** 切换检查点子视图时关闭上一个子视图打开的恢复预览，避免旧预览卡片混排进差异页。 */
+export function previewAfterTabSwitch<T>(current: CheckpointSubTab, next: CheckpointSubTab, preview: T | null): T | null {
+  return current === next ? preview : null;
+}
+
 function diffMarkup(diffText: string): string {
   const lines = diffText.split('\n');
   return lines.map(line => {
@@ -193,7 +200,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
   let forkRestoreFiles = false;
   let statusMessage = '';
   let statusTone: 'neutral' | 'ok' | 'warn' | 'err' = 'neutral';
-  let subTab: 'timeline' | 'diff' = 'timeline';
+  let subTab: CheckpointSubTab = 'timeline';
   let requestSeq = 0;
 
   container.innerHTML = html`
@@ -236,6 +243,13 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', String(active));
     }
+  }
+
+  /** 切换子视图：上一个子视图打开的恢复预览随之关闭，同一子视图内保持不变。 */
+  function applySubTab(next: CheckpointSubTab) {
+    previewResult = previewAfterTabSwitch(subTab, next, previewResult);
+    if (next !== subTab) forceConflicts = false;
+    subTab = next;
   }
 
   function renderDiffOptions(selected: string, includeWorkspace: boolean): string {
@@ -436,7 +450,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
       if (seq !== requestSeq) return;
       diffResult = data;
       activeDiffFile = file ?? '';
-      subTab = 'diff';
+      applySubTab('diff');
       setStatus('', 'neutral');
     } catch (error) {
       if (seq !== requestSeq) return;
@@ -561,8 +575,8 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
 
   for (const btn of tabButtons) {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.cpTab === 'diff' ? 'diff' : 'timeline';
-      subTab = next;
+      const next: CheckpointSubTab = btn.dataset.cpTab === 'diff' ? 'diff' : 'timeline';
+      applySubTab(next);
       if (next === 'diff' && !diffResult && fromId && toId) {
         void runDiff();
       } else {

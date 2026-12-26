@@ -20,6 +20,39 @@ function outputLink(value:unknown){if(!value||typeof value!=='object'||!('output
 function logLinks(operationId:unknown){if(!operationId)return '';return html`<div class="assistant-evidence-actions">` + ((['stdout','stderr'] as const).map(channel=>(['head','tail'] as const).map(mode=>html`<button type="button" class="text-action" data-command-log="${operationId}" data-log-channel="${channel}" data-log-mode="${mode}">${channel} ${mode==='head'?'头部':'尾部'}</button>`).join('')).join('')) + html`</div>`;}
 function fileCard(tool:unknown,value:Record<string,unknown>){return html`<details class="assistant-tool-detail assistant-file-result"><summary>${value.conflict?'!':'✓'} ${tool} · ${shortPath(value.path)||'本会话文件'} ${value.added!==undefined?`+${String((value.added)??'')} / −${String((value.removed)??'')}`:''}</summary><p>版本 ${value.beforeSha256??'新建'} → ${value.afterSha256??value.sha256??'见结果'}</p>` + (value.startLine!==undefined?html`<p>行 ${value.startLine}–${value.endLine} · ${value.bytesReturned??''} 字节</p>`:'') + (value.diffTruncated?'<p class="assistant-evidence-warning">差异受预算限制，未完整展示。</p>':'') + html`<pre>${publicProgress(value.diff??value.content)}</pre>` + (outputLink(value)) + html`</details>`;}
 export function approvalLabel(kind:string,tool?:string){return kind==='approval'?(tool==='configure_agents'?'授权此项目并继续':tool==='configure_verification'?'批准此验收契约':'仅批准这一次'):'提交选择';}
+
+// ISS-019.2：审批详情给用户看的操作说明。工具注册表里的 description 是写给模型的约束话术，
+// 不能原样当 UI 描述，这里按工具名给出一句话的人类摘要，未知工具（含 MCP）落可读兜底。
+const toolSummaries:Record<string,string>={
+  read_todos:'读取本轮任务计划',
+  write_todos:'更新本轮任务计划',
+  search_knowledge:'检索本项目已授权的知识库',
+  read_knowledge:'读取知识库条目',
+  diagnose_project:'只读诊断 Node/npm 项目',
+  read_file:'读取项目文件',
+  search_files:'在项目内搜索代码文本',
+  edit_file:'精确修改项目文件（需先读取原文件哈希）',
+  get_diff:'查看本会话的文件改动',
+  read_output:'读取本会话的命令日志',
+  list_files:'列出项目目录',
+  write_file:'写入或覆盖项目文件（需先读取原文件哈希）',
+  configure_verification:'申请批准固定验收检查与可修改范围',
+  run_check:'运行已获批准的检查',
+  load_skill:'加载技能说明（仅作参考，不授予权限）',
+  read_memory:'读取本项目记忆',
+  remember:'保存项目记忆',
+  inspect_agents:'查看本机运行时与委派状态',
+  inspect_quota:'查询角色的运行时额度',
+  configure_agents:'申请持续的项目协作授权',
+  delegate_subagent:'把目标委派给本机 CLI 子代理',
+  delegate:'把目标交给协作子流程',
+  send_agent_message:'向正在运行的角色发送指导',
+  send_bot_message:'给另一个智能体发消息',
+  reply_bot_message:'回复发给当前智能体的消息',
+  search_tools:'查找可用工具',
+  read_context:'读取本会话保存的工具结果',
+};
+export function toolSummary(tool?:string){return (tool&&toolSummaries[tool])||'执行一次工具操作';}
 export function toolResultSucceeded(body:Record<string,unknown>){return body.ok!==false&&hostResultSucceeded(body.result);}
 // 系统错误的常见英文原文到中文解释；未命中时原样显示，不做猜测性翻译。
 const errorHints:[RegExp,string][]=[
@@ -136,6 +169,13 @@ function formattedContent(value:unknown, format:unknown){
 }
 
 type TimelineEvent={id:number;role:string;kind:string;created_at?:string;body:Record<string,unknown>};
+// ISS-006：助手回复正文默认走 Markdown 安全渲染（历史事件没带 textFormat 也生效），
+// 用户消息仍按发送时选定的格式，流式草稿保持纯文本，两者都不变。
+function contentFormat(event:TimelineEvent){
+  const explicit=event.body.textFormat;
+  if(explicit==='markdown'||explicit==='plain')return explicit;
+  return event.kind==='answer'&&event.role!=='user'?'markdown':'plain';
+}
 function formatClock(value:unknown){
   const time=Date.parse(String(value??''));
   return Number.isFinite(time)?new Date(time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
@@ -172,12 +212,14 @@ function timelineEvent(e:TimelineEvent,inline=false,sessionId=''){
   if(e.kind==='model_retry')return html`<p class="assistant-system-note">模型临时故障 · ${e.body.delayMs} ms 后重试第 ${e.body.attempt} 次请求；尚未执行工具</p>`;
   if(e.kind==='delivery_accepted')return html`<p class="assistant-system-note">${e.body.source==='apix'?'ApiX 已按项目规则验收本次交付':'已确认本次交付'}</p>`;
   if(e.kind==='delegation_blocked')return chatMessage('ApiX','✦',html`<strong>角色流程需要你的确认</strong><p>${e.body.content}</p><p>ApiX 已暂停自动监督，避免重复运行；处理后可继续。</p>`,e.id,inline?'':formatClock(e.created_at),inline);
+  // 交付核对未通过是独立提醒：正文里的模型回答照常显示，这条只说明"还要核对"，不改写、不替代回答。
+  if(e.kind==='verification_notice'){const note=publicProgress(e.body.content);return note?html`<p class="assistant-evidence-warning">${note}</p>`:'';}
   const raw=e.body.content??e.body.error??e.body.question;
   const content=raw===undefined||e.role==='user'||e.kind==='answer'||e.kind==='message'?raw:publicProgress(raw);
   // 系统与模型侧的空内容/纯标点占位(如孤立的".")不渲染成消息气泡;用户原话始终保留。
   if(typeof content==='string'&&e.role!=='user'&&!content.replace(/[\p{P}\p{S}\s]/gu,''))return '';
   const channel=({wechat:'微信',telegram:'Telegram',discord:'Discord'} as Record<string,string>)[String(e.body.channel??'')];
-  if(content){const ps=e.role!=='user'&&typeof e.body.publicSummary==='string'&&publicProgress(e.body.publicSummary).trim()?html`<details class="assistant-summary-fold"><summary>模型公开摘要</summary><p>${e.body.publicSummary}</p></details>`:'';return chatMessage(e.role==='user'?channel??'你':e.role==='system'?'系统':'ApiX',e.role==='user'?'你':e.role==='system'?'系':'✦',formattedContent(content,e.body.textFormat),e.id,inline?'':formatClock(e.created_at),inline,ps)+attachmentCards(sessionId,e.body.attachments);}
+  if(content){const ps=e.role!=='user'&&typeof e.body.publicSummary==='string'&&publicProgress(e.body.publicSummary).trim()?html`<details class="assistant-summary-fold"><summary>模型公开摘要</summary><p>${e.body.publicSummary}</p></details>`:'';return chatMessage(e.role==='user'?channel??'你':e.role==='system'?'系统':'ApiX',e.role==='user'?'你':e.role==='system'?'系':'✦',formattedContent(content,contentFormat(e)),e.id,inline?'':formatClock(e.created_at),inline,ps)+attachmentCards(sessionId,e.body.attachments);}
   if(e.kind==='command_intent')return html`<details class="assistant-tool-detail"><summary class="assistant-tool-start">命令已登记 · ${publicProgress(e.body.displayCommand)}</summary>`+logLinks(e.body.operationId)+'</details>';
   if(e.kind==='command_identity')return (e.body.identity as Record<string,unknown>)?.pid?'<p class="assistant-system-note">命令已启动</p>':'';
   if(e.kind==='command_finished'){const log=(e.body.log??{}) as Record<string,unknown>,state=e.body.unknown?'进程结束未确认':e.body.sideEffectsNeedReview?'已结束 · 副作用待核对':'已结束';return html`<details class="assistant-tool-detail assistant-command-result"><summary>${toolResultSucceeded({result:e.body})?'✓':'!'} 命令${state} · 退出码 ${e.body.exitCode??'未知'}</summary><p>原因：${e.body.reason} · ${log.complete?'日志保存时完整（保留期内可读）':'日志不完整：'+String((log.reason??'未采集')??'')}</p>` + (logLinks(e.body.operationId)) + (outputLink(e.body)) + html`</details>`;}
@@ -293,7 +335,7 @@ export function assistantTimeline(events:TimelineEvent[],speech:CollaborationSpe
    const labelled=at<0?markup:markup.slice(0,at)+'<small class="assistant-conclusion-label">本轮收口 · ApiX'+markup.slice(at+head.length);
    return labelled.replace('class="assistant-turn"','class="assistant-turn assistant-turn-conclusion"');
  }
- const visible=new Set([...foldable,'message','answer','request','request_answer','model_retry','delegation_blocked','delegation_result','delivery_accepted','delivery_summary','verification_evidence','command_log_expired','error','stopped','resumed','memory_edited','restart_interrupted','process_unknown','tool_loop_stopped','delivery_changes_requested','intent_confirmed']);
+ const visible=new Set([...foldable,'message','answer','request','request_answer','model_retry','delegation_blocked','delegation_result','delivery_accepted','delivery_summary','verification_evidence','verification_notice','command_log_expired','error','stopped','resumed','memory_edited','restart_interrupted','process_unknown','tool_loop_stopped','delivery_changes_requested','intent_confirmed']);
  let next=0;
  for(const event of events){
    while(speech[next]&&event.created_at&&speech[next]!.time<event.created_at){flush();append(speech[next++]!.markup);}

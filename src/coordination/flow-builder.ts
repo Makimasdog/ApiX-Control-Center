@@ -630,6 +630,14 @@ export function validateFlowDefinition(
     if (node.type === 'agent' && !node.prompt) {
       errors.push({ level: 'error', code: 'EMPTY_PROMPT', message: `执行节点「${node.label}」需要填写提示词`, nodeId: node.id });
     }
+    // 结构与环路检查通过不等于可生成计划：无可用员工时必须给出明确警告（ISS-019.1）。
+    if (employeeRuntimeLookup) {
+      if (!node.employeeId) {
+        warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNBOUND', message: `节点「${node.label}」尚未绑定员工，生成计划前请先在“团队”创建并启用角色`, nodeId: node.id });
+      } else if (!employeeRuntimeLookup(node.employeeId)) {
+        warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNAVAILABLE', message: `节点「${node.label}」绑定的员工已停用或运行时不可用，请改绑可用员工`, nodeId: node.id });
+      }
+    }
     if (employeeRuntimeLookup && node.employeeId && node.type === 'agent') {
       const meta = employeeRuntimeLookup(node.employeeId);
       if (meta) {
@@ -674,7 +682,7 @@ export interface FlowBuilderDeps {
     answer(id: string, input: Record<string, unknown>): { changed: boolean; gate: { id: string; state: string } | null };
     resolve(id: string, input: Record<string, unknown>): { changed: boolean; gate: { id: string; state: string } | null };
   };
-  resolveApproval: (approvalId: string, approved: boolean) => Promise<unknown>;
+  resolveApproval: (approvalId: string, approved: boolean, scoped?: boolean, source?: 'policy') => Promise<unknown>;
   scheduleDependents: (taskId: string) => void;
   pumpTasks: () => void;
   fault?: (error: Error) => { category: string; strategy: string };
@@ -1264,7 +1272,7 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
         continue;
       }
       if (node.permissionMode === 'ask_approval' || node.permissionMode === 'read_only') {
-        blocked.push({ nodeId: node.id, reason: `节点权限上限为 ${node.permissionMode}，需人工确认启动` });
+        blocked.push({ nodeId: node.id, reason: `节点权限上限为 ${node.permissionMode==='read_only'?'只读':'逐次确认'}，需人工确认启动` });
         continue;
       }
       const costCheck = checkCostGate(projectId, task.employee_id, taskId, node);
@@ -1273,7 +1281,7 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
         continue;
       }
       try {
-        await deps.resolveApproval(approval.id, true);
+        await deps.resolveApproval(approval.id, true, false, 'policy');
         launched.push(node.id);
       } catch (error) {
         blocked.push({ nodeId: node.id, reason: error instanceof Error ? error.message : String(error) });
@@ -1394,6 +1402,9 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
               planId,
               type: node.type,
               acceptance: node.acceptance || null,
+              // 卡片要能区分属于哪份计划/目标，不能只显示同名审批门（ISS-019.3）。
+              runName: name,
+              goal: goal.slice(0, 160),
             },
             options: ['批准', '拒绝'],
             recommend: '批准',
@@ -1503,6 +1514,18 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
     return { retried: true, attempt };
   }
 
+  /**
+   * pruneStaleGrants - 清理本次运行里已不可执行节点的残留授权（ISS-001）
+   *
+   * 人工门被拒绝、节点被退回修改或阻塞后，节点不得继续持有可用的授权令牌。
+   * 只清理已不可能继续执行的节点；failed 保留令牌以支持策略内的自动重试。
+   */
+  function pruneStaleGrants(runId: string) {
+    db.prepare(
+      "DELETE FROM apix_grants WHERE task_id IN (SELECT p.task_id FROM flow_node_policies p JOIN tasks t ON t.id=p.task_id WHERE p.run_id=? AND t.status IN ('rejected','blocked','cancelled','needs_revision'))",
+    ).run(runId);
+  }
+
   async function acceptNode(projectId: string, runId: string, nodeId: string, input: Record<string, unknown>) {
     assertProject(projectId);
     const run = row<FlowRunRow>('SELECT * FROM flow_runs WHERE id=? AND project_id=?', runId, projectId);
@@ -1523,6 +1546,7 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
       .run(accepted ? 'accepted' : 'needs_revision', timestamp, taskId);
     deps.scheduleDependents(taskId);
     deps.pumpTasks();
+    pruneStaleGrants(runId);
     return getRun(projectId, runId);
   }
 
@@ -1562,6 +1586,7 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
       if (!approved) deps.scheduleDependents(taskId);
       deps.pumpTasks();
     }
+    pruneStaleGrants(runId);
     return getRun(projectId, runId);
   }
 
@@ -1610,7 +1635,7 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
           kind: 'approval',
           source: 'flow-builder',
           title: `工作流审批门（重试 ${used + 1}）：${node.label}`,
-          body: { runId, nodeId, retry: used + 1 },
+          body: { runId, nodeId, retry: used + 1, planId: run.plan_id, runName: run.name, goal: run.goal.slice(0, 160) },
           options: ['批准', '拒绝'],
           recommend: '批准',
           taskId,
@@ -1625,16 +1650,27 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
     if (input.authorizeRun === true && !node.humanGate && node.type !== 'gate') {
       const perm = deps.permissions.decision(project.id, task.employee_id);
       if (perm === 'allow') {
-        await deps.resolveApproval(approvalId, true);
+        await deps.resolveApproval(approvalId, true, false, 'policy');
         deps.pumpTasks();
       }
     }
     return getRun(projectId, runId);
   }
 
+  /** 与 createPlanRun 同口径的员工可用性查询：用于把「未绑定可用员工」暴露为警告而不是沉默通过。 */
+  function projectEmployeeLookup(projectId: string) {
+    const available = deps.availableEmployees();
+    return (employeeId: string) => {
+      const emp = available.find((item) => item.id === employeeId);
+      if (!emp) return null;
+      return { runtime: emp.runtime, backend: getBackend(emp.id), projectDecision: deps.permissions.decision(projectId, emp.id) };
+    };
+  }
+
   return {
     capabilities: flowCapabilities,
-    validate: validateFlowDefinition,
+    validate: (definition: unknown, projectId?: string) =>
+      validateFlowDefinition(definition, projectId ? projectEmployeeLookup(projectId) : undefined),
     listTemplates,
     getTemplate,
     saveTemplate,

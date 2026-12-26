@@ -8,11 +8,13 @@ import {readinessView,type Readiness} from './readiness.js';
 import { saveBrief } from './requirements-form.js';
 import { instructionState, recoveryForm } from './execution-view.js';
 import { schedulingView } from './scheduling-view.js';
+import { permissionLabels, permissionShortLabels } from './permission-labels.js';
 import {autonomyView,type AutonomyState} from './autonomy-view.js';
 import type {AutonomyPolicy} from '../src/coordination/architecture.js';
 import type { TaskProfile } from '../src/coordination/scheduling.js';
 import {applicationModelSettings,trackSettingsSave} from './application-settings.js';
 import {interactionForm,type RuntimeInteraction} from './runtime-interaction-form.js';
+import {readGateCount, subscribeGateCount} from './decision-gate-store.js';
 type Mode = 'full_access' | 'ask_approval' | 'read_only';
 type InteractionMode = 'structured' | 'conversational';
 type Policy = { mode: Mode; version: number };
@@ -69,7 +71,8 @@ async function action(work:()=>Promise<void>,success='已保存') {
   catch(e) { if(projectId===originProject && sessionId===originSession)notice(e instanceof Error ? e.message : String(e),true); }
   finally { loading=false; root.classList.remove('is-busy'); if(projectId!==originProject || sessionId!==originSession)notice('');updateStreamingControls(); }
 }
-function modeOptions(mode: Mode) { return [['ask_approval','请求批准'],['full_access','完全访问'],['read_only','只读规划']].map(([v,l])=>html`<option value="${v}" ${v===mode?'selected':''}>${l}</option>`).join(''); }
+// ISS-011：权限档位文案与主对话下拉、工作流编排共用 permission-labels 的同一套中文。
+function modeOptions(mode: Mode) { return (['ask_approval','full_access','read_only'] as Mode[]).map((v)=>html`<option value="${v}" ${v===mode?'selected':''}>${permissionLabels[v]}</option>`).join(''); }
 function interactionOptions(mode: InteractionMode) { return [['conversational','对话模式'],['structured','约束模式']].map(([v,l])=>html`<option value="${v}" ${v===mode?'selected':''}>${l}</option>`).join(''); }
 function updateStreamingControls() {
   const disabled=streaming || loading || !current || current.id!==sessionId || !!current.busy || unsynced.has(sessionId);
@@ -149,7 +152,7 @@ root.innerHTML = html`<div class="coord-header"><div><div class="eyebrow">APIX �
 <section id="coord-body" hidden><div class="coord-title coord-goal-head"><h2 id="coord-title"></h2><div class="coord-head-controls"><span id="coord-status" class="coord-pill"></span><button id="coord-hand-to-apix" type="button" class="outline-button" hidden>交给 ApiX 处理</button><label class="coord-mode">交互方式<select id="coord-interaction-mode">` + (interactionOptions('conversational')) + html`</select></label></div></div>
 <div class="coord-columns"><section id="coord-conversation" class="surface-card"><div class="coord-title"><h3 id="coord-chat-title">任务对话</h3></div><div id="coord-backend" class="coord-muted"></div><div id="coord-turns" class="coord-turns" aria-live="polite"><article id="coord-stream" class="coord-turn coord-stream" hidden><strong>ApiX</strong><p id="coord-stream-text"></p></article></div><button id="coord-scroll-bottom" aria-label="回到底部" title="回到底部">↓</button><div id="coord-conversation-model"></div><form id="coord-message" class="coord-composer"><label><span id="coord-message-label">给 ApiX 发消息</span><textarea name="content" rows="3" required maxlength="10000" placeholder="补充所选流程的要求或处理意见…" aria-label="补充当前协作流程"></textarea></label><button class="primary-button" type="submit">发送给 ApiX</button></form></section>
 <section id="coord-requirements" class="surface-card"><div class="coord-title"><h3>需求摘要</h3><span id="coord-score" class="coord-pill"></span></div><div id="coord-conflicts"></div><form id="coord-brief">` + (fields.map(([key,label])=>html`<label>${label}<textarea name="${key}" maxlength="4000" rows="2"></textarea></label>`).join('')) + html`<button class="outline-button" type="submit">保存修改</button></form><button id="coord-confirm" class="primary-button">确认需求，让 ApiX 安排任务</button><p class="coord-muted">完整度达到 100% 且无待处理冲突后可确认。完整访问模式下，可用角色也须获得完整访问授权，ApiX 才会自动派发。</p></section></div>
-<section class="surface-card coord-section"><h3>权限由你决定</h3><p class="coord-muted">ApiX 与角色分别授权。请求批准会等待你审查计划；只读规划不会启动角色。更改权限将使已有执行授权失效。</p><div id="coord-permissions"></div></section>
+<section class="surface-card coord-section"><h3>权限由你决定</h3><p class="coord-muted">ApiX 与角色分别授权。${permissionShortLabels.ask_approval}会等待你审查计划；${permissionShortLabels.read_only}不会启动角色。更改权限将使已有执行授权失效。</p><div id="coord-permissions"></div></section>
 <section class="surface-card coord-section"><div class="coord-title"><h3>任务安排</h3><button id="coord-add-step" class="text-action">新增步骤</button></div><div id="coord-plan"></div><div class="coord-actions"><button id="coord-save-plan" class="outline-button">保存计划修改</button><button id="coord-dispatch" class="primary-button">批准此计划并执行</button></div><div id="coord-tasks"></div></section>
 <section id="coord-guidance-section" class="surface-card coord-section"><h3>指导正在执行的角色</h3><p class="coord-muted">ApiX 会依据角色的进度报告继续指导。你也可以补充当前任务范围内的说明；角色需在运行中读取 mailbox 才能收到。</p><form id="coord-instruction"><label>角色任务<select name="taskId"></select></label><label>补充说明<textarea name="content" required maxlength="2000" placeholder="例如：请优先核对已确认的验收标准。"></textarea></label><button class="outline-button">发送给角色</button></form></section>
 <section class="surface-card coord-section"><h3>中途调整</h3><form id="coord-revise"><label>需要怎样调整<textarea name="reason" required placeholder="说明新的要求，ApiX 会取消未启动任务并请求停止运行中的任务。"></textarea></label><button class="outline-button">请求调整需求</button></form></section>
@@ -222,6 +225,23 @@ $('#desktop-project-settings').addEventListener('click',()=>document.querySelect
 $('#desktop-close-details').addEventListener('click',()=>toggleInspector(false));document.addEventListener('keydown',event=>{if(root.classList.contains('active-page') && event.key==='Escape' && !layout.classList.contains('inspector-closed') && !document.querySelector('dialog[open]')){toggleInspector(false);$('#desktop-details').focus();}});
 for(const details of inspector.querySelectorAll<HTMLDetailsElement>('.desktop-detail')){const section=details.querySelector('section');if(section===executionSection)details.querySelector('summary')!.textContent='执行与暂停';if(section===schedulingSection)details.querySelector('summary')!.textContent='能力与预算';if(section===meetingSection)details.querySelector('summary')!.textContent='规划会议';}
 empty.innerHTML='<div class="coord-progress-empty"><h2>暂无协作流程</h2><p>在“主对话”中描述目标，ApiX 需要多角色协作时会建立流程。这里用于查看执行、处理计划与验收。</p><button type="button" class="primary-button" data-page-target="assistant">前往主对话</button></div>';
+/** 空态与计数文案必须与同页「待你拍板」的独立审批决策自洽（ISS-019.3）。 */
+function renderEmptyState(){
+  const gates=projectId?(readGateCount(projectId)??0):0;
+  const note=gates>0
+    ?`当前没有协作流程会话，但上方仍有 ${gates} 项独立审批决策待你拍板（如工作流审批门）。协作流程会话与独立审批决策是两套口径，二者不会互相计入。`
+    :'在“主对话”中描述目标，ApiX 需要多角色协作时会建立流程。这里用于查看执行、处理计划与验收。';
+  empty.innerHTML=html`<div class="coord-progress-empty"><h2>暂无协作流程</h2><p data-coord-empty-note>${note}</p><button type="button" class="primary-button" data-page-target="assistant">前往主对话</button></div>`;
+}
+let sessionCount=0;
+/** 「待你拍板」面板是异步发布待办数的：发布后空态与流程摘要要跟着自洽，不能停在旧文案（ISS-019.3）。 */
+function paintGateAware(){
+  if(!projectId)return;
+  const gates=readGateCount(projectId)??0;
+  if(sessionCount===0)processList.querySelector('summary')!.textContent=`切换协作流程（0）${gates>0?` · 另有 ${gates} 项独立审批决策待拍板`:''}`;
+  if(!empty.hidden)renderEmptyState();
+}
+subscribeGateCount(paintGateAware);
 const records=document.createElement('details');records.className='coord-records surface-card';records.innerHTML='<summary>协作记录与当前流程补充</summary><p>仅补充或处理所选流程；新任务请在“主对话”中提出。</p>';const conversation=$('#coord-conversation');conversation.before(records);records.append(conversation);
 document.addEventListener('apix:new-chat',()=>{document.querySelector<HTMLButtonElement>('[data-page-target="assistant"]')?.click();document.querySelector<HTMLButtonElement>('#assistant-new')?.click();});
 $('#coord-message button').textContent='↑';$('#coord-message button').setAttribute('aria-label','补充当前协作流程');
@@ -269,7 +289,7 @@ function renderWorkflow(next:Workflow){
   section.dataset.workflow=signature;
   section.dataset.renderedProject=projectId;
   $('#desktop-capabilities').textContent=`${workflow.manager.mode==='full_access'?'工具已开启':workflow.manager.mode==='read_only'?'只读工具':'工具待授权'} · ${workflow.enabled?'自动协作':'计划待审'}`;
-  $('#desktop-workflow').innerHTML=html`<h3>项目执行方式</h3><p>普通任务和测试直接在“主对话”中运行，无需先配置角色或开启多角色协作。自动执行允许当前项目文件修改、命令和测试；现有预算继续生效。更改方式会使旧执行授权失效。</p><form id="project-execution" data-settings-managed><label>执行方式<select name="mode">` + (modeOptions(workflow.manager.mode)) + html`</select></label><button class="outline-button">保存执行方式</button></form><details><summary>多角色自动协作（高级，可选）</summary><h3>${workflow.enabled?'自动协作已开启':'按计划审查'}</h3><p>${workflow.enabled?'明确任务会自动规划和派发；自主交付开启时按授权实测、自审及返工，其他目标完成后等待你验收。':'明确工作请求会生成待审计划；开启自动协作后按授权派发。'}</p><form id="desktop-automation">` + (workflow.enabled?'':html`<p>确认后，ApiX 和勾选的角色将获得本项目完全访问权限，可读写文件、运行命令并产生模型费用。暂停自动协作不会撤销执行权限。</p>` + (workflow.employees.map(e=>html`<label><input type="checkbox" name="employee" value="${e.id}">${e.name} · ${e.runtime}</label>`).join('')||'<button type="button" data-team-roles class="text-action">在团队中配置角色</button><button type="button" data-connect-worker class="text-action">接入外部 Agent</button>')) + html`<button class="outline-button" ${!workflow.enabled&&!workflow.employees.length?'disabled':''}>${workflow.enabled?'暂停自动安排':'授权并开启自动协作'}</button></form></details>`;
+  $('#desktop-workflow').innerHTML=html`<h3>项目执行方式</h3><p>普通任务和测试直接在“主对话”中运行，无需先配置角色或开启多角色协作。${permissionShortLabels.full_access}允许当前项目文件修改、命令和测试；现有预算继续生效。更改方式会使旧执行授权失效。</p><form id="project-execution" data-settings-managed><label>执行方式<select name="mode">` + (modeOptions(workflow.manager.mode)) + html`</select></label><button class="outline-button">保存执行方式</button></form><details><summary>多角色自动协作（高级，可选）</summary><h3>${workflow.enabled?'自动协作已开启':'按计划审查'}</h3><p>${workflow.enabled?'明确任务会自动规划和派发；自主交付开启时按授权实测、自审及返工，其他目标完成后等待你验收。':'明确工作请求会生成待审计划；开启自动协作后按授权派发。'}</p><form id="desktop-automation">` + (workflow.enabled?'':html`<p>确认后，ApiX 和勾选的角色将获得本项目完全访问权限，可读写文件、运行命令并产生模型费用。暂停自动协作不会撤销执行权限。</p>` + (workflow.employees.map(e=>html`<label><input type="checkbox" name="employee" value="${e.id}">${e.name} · ${e.runtime}</label>`).join('')||'<button type="button" data-team-roles class="text-action">在团队中配置角色</button><button type="button" data-connect-worker class="text-action">接入外部 Agent</button>')) + html`<button class="outline-button" ${!workflow.enabled&&!workflow.employees.length?'disabled':''}>${workflow.enabled?'暂停自动安排':'授权并开启自动协作'}</button></form></details>`;
 }
 $('#desktop-workflow').addEventListener('click',event=>{
   const target=event.target as HTMLElement;
@@ -386,10 +406,14 @@ function readDraft(): Step[] { return [...root.querySelectorAll<HTMLElement>('[d
 async function reload() {
   let version = ++reloadVersion; const selectedProject = projectId; reloading=true;
   try {
-    if(!projectId) { processList.querySelector('summary')!.textContent='切换协作流程'; $('#coord-body').hidden=true; $('#coord-empty').hidden=false; return; }
+    if(!projectId) { sessionCount=0; processList.querySelector('summary')!.textContent='切换协作流程'; $('#coord-body').hidden=true; renderEmptyState(); $('#coord-empty').hidden=false; return; }
     const [list,policy,automatic,autonomous,budget]=await Promise.all([api<Pick<Session,'id'|'title'|'derivedStatus'>[]>(`/api/coordination/sessions?projectId=${encodeURIComponent(projectId)}&summary=1`),api<ExecutionPolicy>(`/api/projects/${encodeURIComponent(projectId)}/execution`),api<Workflow>(`/api/projects/${encodeURIComponent(projectId)}/workflow`),api<AutonomyPolicy>(`/api/projects/${encodeURIComponent(projectId)}/autonomy`),api<Parameters<ReturnType<typeof schedulingView>['render']>[1]>(`/api/projects/${encodeURIComponent(projectId)}/scheduling`)]);
     if(version!==reloadVersion || selectedProject!==projectId) return;
-    processList.querySelector('summary')!.textContent=`切换协作流程（${list.length}）`;
+    const pendingGates=readGateCount(projectId)??0;
+    sessionCount=list.length;
+    processList.querySelector('summary')!.textContent=list.length
+      ? `切换协作流程（${list.length}）`
+      : `切换协作流程（0）${pendingGates>0?` · 另有 ${pendingGates} 项独立审批决策待拍板`:''}`;
     if(!list.some(s=>s.id===sessionId)) {const remembered=localStorage.getItem('apix.chat.'+projectId);selectSession(list.find(s=>s.id===remembered)?.id ?? list[0]?.id ?? '');version=reloadVersion;}
     renderWorkflow(automatic);
     autonomyPolicy=autonomous;
@@ -399,7 +423,7 @@ async function reload() {
     $('#coord-sessions').innerHTML=list.map(s=>html`<button class="coord-session ${s.id===sessionId?'selected':''}" aria-pressed="${s.id===sessionId}" data-session="${s.id}"><strong>${s.title}</strong><span>${statuses[s.derivedStatus] ?? s.derivedStatus}</span></button>`).join('')||'<p class="coord-muted">当前项目暂无协作流程。</p>';
     executionPolicy=policy;renderExecutionPolicy();
     const selected=list.find(s=>s.id===sessionId);
-    if(selected) {const detail=await api<Session>(`/api/coordination/sessions/${selected.id}`);if(version!==reloadVersion || selectedProject!==projectId || selected.id!==sessionId)return;unsynced.delete(selected.id);render(detail);} else {current=null;$('#coord-body').hidden=true;$('#coord-empty').hidden=false;}
+    if(selected) {const detail=await api<Session>(`/api/coordination/sessions/${selected.id}`);if(version!==reloadVersion || selectedProject!==projectId || selected.id!==sessionId)return;unsynced.delete(selected.id);render(detail);} else {current=null;$('#coord-body').hidden=true;renderEmptyState();$('#coord-empty').hidden=false;}
   } finally {if(version===reloadVersion)reloading=false;}
 }
 document.addEventListener('apix:snapshot', ((event: CustomEvent<{data:Snapshot;projectId:string}>)=>{

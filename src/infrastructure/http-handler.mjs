@@ -88,7 +88,7 @@ async function dispatchRoute({ request, pathname, query, send }, response, apiRo
     }
     const raw = route.limit ? await readBody(request, route.limit[0], route.limit[1]) : '';
     if (route.legacy && process.env.APIX_LEGACY_API !== '1') {
-      return send(409, { error: '请在 ApiX 目标工作台澄清并确认需求后安排任务' });
+      return send(409, { error: '请在 ApiX“主对话”澄清并确认需求后安排任务' });
     }
     const value = await route.handler({
       req: request, res: response, m: match, query, send,

@@ -344,6 +344,52 @@ test('isolated fake executor verifies real model override, permission/tool enfor
   }
 });
 
+test('ISS-019.1: DAG validation warns when nodes have no available employee instead of silently passing', () => {
+  const definition = {
+    nodes: [
+      { id: 'plan-1', type: 'agent', label: '需求分析', x: 0, y: 0, employeeId: '', model: '', allowedTools: [], prompt: '分析：{goal}', permissionMode: 'inherit', inputs: [], outputs: [{ key: 'result', description: '输出文本' }], costLimitMinor: null, currency: '', retryMaxAttempts: 1, acceptance: '', humanGate: false },
+      { id: 'exec-1', type: 'agent', label: '实现', x: 0, y: 0, employeeId: 'emp-gone', model: '', allowedTools: [], prompt: '实现：{goal}', permissionMode: 'inherit', inputs: [], outputs: [{ key: 'result', description: '输出文本' }], costLimitMinor: null, currency: '', retryMaxAttempts: 1, acceptance: '', humanGate: false },
+    ],
+    edges: [{ from: 'plan-1', to: 'exec-1' }],
+  };
+  const lookup = (id) => (id === 'emp-claude' ? { runtime: 'claude', backend: 'cli', projectDecision: 'allow' } : null);
+
+  // 不传员工查询时保持原有纯结构校验口径。
+  assert.equal(validateFlowDefinition(definition).warnings.length, 0);
+
+  const withEmployees = validateFlowDefinition(definition, lookup);
+  assert.equal(withEmployees.valid, true, '未绑定员工属于可修复的警告，不应把结构校验判为无效');
+  const codes = withEmployees.warnings.map((item) => item.code);
+  assert.ok(codes.includes('NODE_EMPLOYEE_UNBOUND'), `未绑定员工的节点必须给出警告：${JSON.stringify(codes)}`);
+  assert.ok(codes.includes('NODE_EMPLOYEE_UNAVAILABLE'), `绑定到已停用员工的节点必须给出警告：${JSON.stringify(codes)}`);
+  const unbound = withEmployees.warnings.find((item) => item.code === 'NODE_EMPLOYEE_UNBOUND');
+  assert.match(unbound.message, /尚未绑定员工/);
+  assert.match(unbound.message, /团队/, '提示必须指向产品内真实存在的“团队”入口');
+});
+
+test('ISS-019.3: flow approval gates carry the plan name and goal so cards can be told apart', async () => {
+  const fixture = setupFixture();
+  try {
+    const run = await fixture.builder.createPlanRun('proj-a', {
+      name: '发布前检查',
+      goal: '为发布流程补齐审批门与执行节点',
+      definition: {
+        nodes: [
+          { id: 'gate-1', type: 'gate', label: '人工方案确认', x: 0, y: 0, employeeId: 'emp-claude', model: '', allowedTools: [], prompt: '', permissionMode: 'inherit', inputs: [], outputs: [{ key: 'result', description: '输出文本' }], costLimitMinor: null, currency: '', retryMaxAttempts: 0, acceptance: '', humanGate: true },
+          { id: 'exec-1', type: 'agent', label: '执行', x: 0, y: 0, employeeId: 'emp-claude', model: '', allowedTools: [], prompt: '实现：{goal}', permissionMode: 'inherit', inputs: [], outputs: [{ key: 'result', description: '输出文本' }], costLimitMinor: null, currency: '', retryMaxAttempts: 1, acceptance: '', humanGate: false },
+        ],
+        edges: [{ from: 'gate-1', to: 'exec-1' }],
+      },
+    });
+    const gate = fixture.db.prepare("SELECT title,body FROM decision_gates WHERE source='flow-builder'").get();
+    assert.ok(gate, '工作流审批门必须登记到决策门，供「待你拍板」展示');
+    const body = JSON.parse(gate.body);
+    assert.equal(body.runName, '发布前检查', '审批门必须带可区分的计划名');
+    assert.match(body.goal, /为发布流程补齐审批门与执行节点/, '审批门必须带目标摘要');
+    assert.equal(body.planId, run.run.planId);
+  } finally { fixture.close(); }
+});
+
 test('cost gate blocks over-budget launch and auto-retry honors retryMaxAttempts and fault policy', async () => {
   let spent = 0;
   let forecast = 300;

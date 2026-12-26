@@ -3,7 +3,26 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { redactHandoffText } from '../dist/src/agents/session-handoff.js';
+import { handoffPermissionText } from '../dist/web/session-handoff.js';
 import { startDeliveryFixture } from './delivery-fixture.mjs';
+
+test('handoff permission hint renders the authorization label once', () => {
+  // 后端 modeReason 已带上权限标签，前端不得再拼一次「需审批 · 需审批」。
+  const ask = handoffPermissionText({name: 'Codex 审查员', runtime: 'codex', mode: 'ask_approval', reason: '需审批 · 确认后进入目标 Agent 启动审批'});
+  assert.equal(ask, 'Codex 审查员（codex） · 需审批 · 确认后进入目标 Agent 启动审批');
+  assert.equal(ask.split('需审批').length - 1, 1);
+
+  const full = handoffPermissionText({name: 'Claude 实现者', runtime: 'claude', mode: 'full_access', reason: '自动执行 · 确认后直接启动目标 Agent'});
+  assert.equal(full, 'Claude 实现者（claude） · 自动执行 · 确认后直接启动目标 Agent');
+  assert.equal(full.split('自动执行').length - 1, 1);
+
+  const readOnly = handoffPermissionText({name: 'A', runtime: 'codex', mode: 'read_only', reason: '只读 · 当前项目或 Agent 禁止执行写操作，无法交接'});
+  assert.equal(readOnly, 'A（codex） · 只读 · 当前项目或 Agent 禁止执行写操作，无法交接');
+
+  // reason 不带标签时仍补上权限档位。
+  const bare = handoffPermissionText({name: 'B', runtime: 'codex', mode: 'ask_approval', reason: '等待人工确认'});
+  assert.equal(bare, 'B（codex） · 需审批 · 等待人工确认');
+});
 
 test('redactHandoffText redacts common secrets, tokens, URLs and private keys', () => {
   const sample = [

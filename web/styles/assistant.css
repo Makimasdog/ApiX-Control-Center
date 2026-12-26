@@ -206,3 +206,10 @@ pre.delivery-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 
 .bot-ops-run-details summary{display:flex;align-items:center;cursor:pointer;color:var(--text-secondary);font-size:12px}
 .bot-ops-runs{margin:0;padding-left:18px;font-size:12px;color:var(--text-secondary);display:grid;gap:4px;overflow-wrap:anywhere}
 .bot-ops-head .text-action,#bot-ops-send button[type=submit],#bot-ops-automation-create button[type=submit]{min-height:44px}
+/* ISS-019.2：审批详情分成「人类摘要 / 工具徽标 / 原始参数」三段，彼此有间距与分隔，不再粘连成一串。 */
+#assistant-options>strong{display:block;margin-bottom:8px}
+.approval-tool-name{display:inline-block;max-width:100%;margin-bottom:10px;padding:3px 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface-hover);color:var(--text-secondary);font-size:11px;overflow-wrap:anywhere}
+#assistant-options>pre{margin:0;border-left:2px solid var(--border)}
+.approval-tool-raw{margin:0}
+.approval-tool-raw summary{cursor:pointer;color:var(--text-secondary);font-size:11px}
+.approval-tool-raw small{display:block;margin-top:6px;color:var(--text-secondary);font-size:11px;line-height:1.7;overflow-wrap:anywhere}

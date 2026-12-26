@@ -109,6 +109,26 @@ function parse(raw:string){return parseJsonObject(raw);}
  */
 function parseAction(raw:string){const decision=parse(raw);if(!['tool','ask','clarify','finish'].includes(String(decision.action)))throw new SyntaxError('回复缺少有效的 action 字段');if(decision.action==='tool'&&(typeof decision.tool!=='string'||!decision.tool.trim()||!decision.args||typeof decision.args!=='object'||Array.isArray(decision.args)))throw new SyntaxError('tool 动作缺少有效的 tool/args 字段');return decision;}
 /**
+ * modelFailures - 记录来自模型推理本身的故障，以及该故障是否属于可直接重试的类型
+ * 免确认重试只依据「故障确实出自模型」和「本轮没有产生副作用」这两件事实，
+ * 不再猜用户措辞是不是闲聊；协议不兼容等重复无益的故障只提供恢复入口，不算可直接重试。
+ */
+const modelFailures=new WeakMap<object,boolean>();
+function asModelFailure<T>(error:T,retryable:boolean):T{if(error&&typeof error==='object')modelFailures.set(error as object,retryable);return error;}
+/**
+ * modelMessageFault - 模型动作正文为空或超长时给出归因于模型的故障
+ * 这类问题来自上游模型没有生成有效回复，不能把面向表单输入的长度校验文案抛给用户。
+ * @param value - 模型返回的 message 字段
+ * @param model - 当前会话使用的模型名
+ * @returns 需要抛出时返回 FaultError，正文正常时返回 null
+ */
+function modelMessageFault(value:unknown,model:string){
+  const raw=typeof value==='string'?value:'';
+  if(!raw.trim())return new FaultError(`模型返回了空内容（未生成有效回复，当前模型 ${model}），未执行新操作`,{schema:1,category:'protocol',strategy:'repair',retryable:false});
+  if(raw.length>10000)return new FaultError(`模型回复超过 10000 字符上限（当前模型 ${model}），未执行新操作`,{schema:1,category:'protocol',strategy:'repair',retryable:false});
+  return null;
+}
+/**
  * safeError - 安全地提取错误信息，自动脱敏环境变量中的密钥
  * @param error - 未知类型的错误对象
  * @returns 脱敏后的错误字符串（最长 1000 字符）
@@ -126,20 +146,37 @@ function mergeConstraints(input:unknown,previous:string[]){
   const unique=[...new Set([...previous,...next])].filter(c=>c.length<=160&&!sensitiveMemory(c));
   return unique.slice(0,8);
 }
-/** 项目、目录和文件可以只是咨询对象。实际副作用在工具入口另行把关。 */
-function ordinaryChat(value:string){
-  const text=value.normalize('NFKC').trim();
-  const engineering=/改动|修改|改为|改成|新建|创建|保存文件|生成文件|添加|更新|安装|推送|合并|修复|实现|重构|提交|部署|构建|运行|执行|验收|交付|核对|检查|扫描|委派|任务|基线|补丁|删掉|删除|写入|\b(?:create|update|remove|install|build|deploy|implement|fix|edit|write|run|verify|commit|task|patch|delete|git|npm)\b/i;
-  // “运行时类型”“方法在执行期间抛错”是时间或概念。明确发给助手的命令仍优先，
-  // 其余文字继续逐项检查，以免混合请求里的修改、运行测试等操作被问号掩盖。
-  if(!text||/(?:请|帮我|替我|给我|直接|立即|先|再|麻烦你)\s*(?:运行|执行)/u.test(text))return false;
-  const intent=text.replace(/(?:运行|执行)(?:时(?!钟)|期间?|过程中)/gu,'')
+/** 去掉不影响意图判定的时间、否定与问法修饰，保留同一句里另行要求的操作。 */
+function normalizedIntent(text:string){
+  return text.replace(/(?:运行|执行)(?:时(?!钟)|期间?|过程中)/gu,'')
     .replace(/(?:不要|不得|禁止|无需|不能|不允许|不做|不)\s*(?:修改|改动|写入|删除|运行|执行|提交)/gu,'')
     // 仅消去问法直接修饰的动作，保留同一句里另行要求的操作，例如「再运行测试」。
     .replace(/(?:如何|怎么|怎样)\s*(?:实现|安装|运行|执行|部署|构建|提交)(?:[和或、](?:安装|运行|执行|部署|构建|提交))*/gu,'')
     .replace(/\bhow\s+(?:to|do\s+(?:i|we))\s+(?:run|install|build|deploy|commit|implement)\b/gi,'')
     .replace(/实现原理|运行原理|提交规范|提交要求/gu,'');
-  if(engineering.test(intent))return false;
+}
+/** 工程与写入动作关键词；命中即视为工程请求，而不是可以按事实免确认重试的普通问答。 */
+const engineeringTerms=/改动|修改|改为|改成|新建|创建|保存文件|生成文件|添加|更新|安装|推送|合并|修复|实现|重构|提交|部署|构建|运行|执行|验收|交付|核对|检查|扫描|委派|任务|基线|补丁|删掉|删除|写入|\b(?:create|update|remove|install|build|deploy|implement|fix|edit|write|run|verify|commit|task|patch|delete|git|npm)\b/i;
+/**
+ * writeIntent - 明确的写入或执行意图
+ * 免确认重试只按「本轮是否真的产生副作用」判断；但用户明确要求改动/运行工程时，
+ * 仍保留逐次确认的工程语义，避免把工程任务的容错口径改坏。
+ */
+function writeIntent(value:string){
+  const text=value.normalize('NFKC').trim();
+  if(!text)return false;
+  if(/(?:请|帮我|替我|给我|直接|立即|先|再|麻烦你)\s*(?:运行|执行)/u.test(text))return true;
+  const intent=normalizedIntent(text);
+  if(engineeringTerms.test(intent))return true;
+  return /^(?:请|帮我|替我|给我|麻烦你|你)?\s*(?:运行|执行|修改|修复|实现|重构|提交|部署|构建|写入|删掉|删除|新建|创建|安装|卸载|配置|启动|停止|重启|编译|打包|推送|拉取|合并|优化|添加|更新|生成文件|保存文件|委派|派发)/u.test(intent);
+}
+function ordinaryChat(value:string){
+  const text=value.normalize('NFKC').trim();
+  // “运行时类型”“方法在执行期间抛错”是时间或概念。明确发给助手的命令仍优先，
+  // 其余文字继续逐项检查，以免混合请求里的修改、运行测试等操作被问号掩盖。
+  if(!text||/(?:请|帮我|替我|给我|直接|立即|先|再|麻烦你)\s*(?:运行|执行)/u.test(text))return false;
+  const intent=normalizedIntent(text);
+  if(engineeringTerms.test(intent))return false;
   const greeting=/^(?:你好|您好|嗨|哈[喽啰]|早上好|上午好|中午好|下午好|晚上好|早安|午安|晚安|在吗|在么|在不在|谢谢|多谢|hello\b|hi\b|hey\b|yo\b|thanks?\b)/i;
   const conversation=/^(?:聊聊|请问|咨询|再详细|继续讲|举个例子|请?(?:只|仅)?(?:回复|回答|说|解释|介绍|讲讲|翻译|推荐|用.{0,20}(?:话|解释|说明|介绍|回答)|简述|概括)|帮我(?:解释|介绍|翻译|推荐)|(?:please )?(?:just |only )?(?:reply|respond|answer|explain)\b|what\b|how\b|why\b)|什么|怎么|如何|为什么|区别|多少|等于几|是谁|[?吗呢]$/i;
   // 明确的连通性测试与闲聊词不是工程任务，不触发基线冻结、交付验收或契约话术。
@@ -340,7 +377,9 @@ export function createAssistantLoop(deps:Dependencies){
     if(changed){s=fresh;verification={verificationStatus:s.needs_verification?'not_run':'not_required',contract:contract(s),checks:[]};review={...review,task:deliveries.current(id),latestDelivery:null,baselineReady:false};}
     const liveAnswer=changed?undefined:visibleAnswer(s);
     const chatRecoveryAvailable=!changed&&recoverableChat(s),modelBlocked=s.status==='attention'&&modelConfigurationBlocked(id);
-    return {...s,todos:sessionTodos(db,s),streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:modelBlocked,...(modelBlocked?{modelConfigurationDetail:modelConfigurationDetail(id)}:{}),streamRetryAvailable:!changed&&streamRetryAvailable(s),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    // 模型故障详情：认证/配置阻塞时按原口径给出，其它可恢复模型故障同样给出，供界面合并成一处提示。
+    const modelDetail=modelBlocked?modelConfigurationDetail(id):(!changed&&modelFailureDetail(id))||null;
+    return {...s,todos:sessionTodos(db,s),streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:modelBlocked,...(modelDetail?{modelConfigurationDetail:modelDetail}:{}),streamRetryAvailable:!changed&&streamRetryAvailable(s),turnToolsStarted:!changed&&turnToolsStarted(id),recoveryRequired:unconfirmedRecovery(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
@@ -401,16 +440,28 @@ export function createAssistantLoop(deps:Dependencies){
       FROM assistant_events WHERE session_id=? AND kind='error' ORDER BY id DESC LIMIT 1`,id),config=deps.modelConfig?.(id);
     return {status:failure?.status??null,failedModel:failure?.model??null,model:String(config?.model||failure?.model||''),followsManager:config?.followsManager??true,category:String(failure?.category??'configuration')};
   }
-  // 只有模型流本身中断/截断且当前轮次从未启动工具、无未核对进程或副作用时才允许免确认重试。
+  /** 本轮（最后一条用户消息之后）是否真的启动过工具或副作用操作，供界面按事实说明，不猜用户措辞。 */
+  function turnToolsStarted(id:string){
+    const turn=row<{id:number}>("SELECT id FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",id);
+    if(!turn)return false;
+    return Boolean(row("SELECT id FROM assistant_events WHERE session_id=? AND id>? AND kind IN ('tool_started','command_intent','file_edit_intent','delegation_result','process_unknown') LIMIT 1",id,turn.id));
+  }
+  // 免确认重试按事实判定：故障确实出自模型推理，且当前轮次从未启动工具、无未核对进程或副作用；
+  // 用户明确要求写入或运行工程时仍保留逐次确认。
   function streamRetryAvailable(s:Pick<AssistantSession,'id'|'status'|'message_channel'|'pending'|'child_session_id'>){
     if(s.status!=='attention'||s.message_channel||s.pending||s.child_session_id||unsavedSafety.has(s.id)||effects.pending(s.id)||unconfirmedRecovery(s.id))return false;
-    const latest=row<{kind:string;error:string|null;category:string|null}>(`SELECT kind,json_extract(body,'$.error') AS error,json_extract(body,'$.fault.category') AS category
+    const latest=row<{kind:string;modelRetry:number|null;category:string|null}>(`SELECT kind,json_extract(body,'$.modelRetry') AS modelRetry,json_extract(body,'$.fault.category') AS category
       FROM assistant_events WHERE session_id=? AND kind IN ('error','process_unknown','restart_interrupted','stopped','resumed','message') ORDER BY id DESC LIMIT 1`,s.id);
-    if(latest?.kind!=='error'||!latest.error||!/^模型(?:流中断|连接或传输失败|流被截断|消息流(?:未完整结束|缺少停止原因)|输出未完整结束)/.test(latest.error))return false;
-    if(latest.category&&!['protocol','transient','timeout'].includes(latest.category))return false;
+    if(latest?.kind!=='error'||latest.modelRetry!==1)return false;
+    if(!['protocol','transient','timeout'].includes(String(latest.category??'')))return false;
     const turn=row<{id:number;content:string;attachments:unknown}>("SELECT id,json_extract(body,'$.content') AS content,json_extract(body,'$.attachments') AS attachments FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",s.id);
-    if(!turn||turn.attachments||typeof turn.content!=='string'||!ordinaryChat(turn.content))return false;
+    if(!turn||turn.attachments||typeof turn.content!=='string'||writeIntent(turn.content))return false;
     return !row("SELECT id FROM assistant_events WHERE session_id=? AND id>? AND kind IN ('tool_started','process_unknown','command_intent','request','file_edit_intent','delegation_result') LIMIT 1",s.id,turn.id);
+  }
+  /** 最近一次错误来自模型推理时返回模型故障详情，供界面合并成同一处提示；否则返回 null。 */
+  function modelFailureDetail(id:string){
+    const latest=row<{kind:string;modelFault:number|null}>(`SELECT kind,json_extract(body,'$.modelFault') AS modelFault FROM assistant_events WHERE session_id=? ORDER BY id DESC LIMIT 1`,id);
+    return latest?.kind==='error'&&latest.modelFault===1?modelConfigurationDetail(id):null;
   }
   function unconfirmedRecovery(id:string){
     const latest=row<{kind:string}>("SELECT kind FROM assistant_events WHERE session_id=? AND kind IN ('restart_interrupted','process_unknown','stopped','resumed') ORDER BY id DESC LIMIT 1",id);
@@ -443,7 +494,9 @@ export function createAssistantLoop(deps:Dependencies){
     else if(get(id).status==='running'){
       const fault=classifyFault(error),message=safeError(error);
       const modelConfiguration=error instanceof FaultError&&['authentication','configuration'].includes(fault.category),status=Number(message.match(/\bHTTP (\d{3})\b/)?.[1])||null;
-      event(id,'system','error',{error:message,fault,modelConfiguration,...(modelConfiguration||status===401||status===403?{status,model:deps.modelConfig?.(id)?.model??null}:{})});update(id,'attention');
+      // 模型故障与「是否可直接重试」按事实落档，界面据此合并成一处提示，无需再猜措辞。
+      const modelFault=!!error&&typeof error==='object'&&modelFailures.has(error),modelRetry=modelFault&&modelFailures.get(error)===true;
+      event(id,'system','error',{error:message,fault,modelConfiguration,...(modelFault?{modelFault:1,modelRetry:modelRetry?1:0}:{}),...(modelConfiguration||modelFault||status===401||status===403?{status,model:deps.modelConfig?.(id)?.model??null}:{})});update(id,'attention');
     }
   }catch(recordError){recordSafety(id,recordError,'recovery_state');}});}
   /**
@@ -477,7 +530,7 @@ export function createAssistantLoop(deps:Dependencies){
     if(!task)return false;
     const history=rows<{kind:string;body:string}>(`SELECT kind,CASE WHEN kind IN ('message','completion_rejected','completion_unobserved','task_baseline_limited') THEN body
       WHEN kind IN ('tool_started','tool_result') THEN json_object('tool',json_extract(body,'$.tool'),'changesWorkspace',json_extract(body,'$.changesWorkspace')) ELSE '{}' END AS body
-      FROM assistant_events WHERE session_id=? AND id>? ORDER BY id`,s.id,task.startedEventId);
+      FROM assistant_events WHERE session_id=? AND id>? AND kind!='verification_notice' ORDER BY id`,s.id,task.startedEventId);
     if(history[0]?.kind!=='message'||history.at(-1)?.kind!=='answer')return false;
     let limited=false,unobserved=false,rejected=false;
     for(const e of history){
@@ -525,7 +578,7 @@ export function createAssistantLoop(deps:Dependencies){
       if(previous){if(previous.content_hash!==contentHash)throw new ToolError('MESSAGE_REQUEST_CONFLICT','同一消息请求 ID 不能用于不同内容','correct_input',{},409);return;}
     }
     if(unsavedSafety.has(id))throw new Error('命令安全状态未可靠保存，请检查后恢复');if(effects.pending(id))throw new Error('本会话有副作用结果尚未核对，请先检查后继续');if(!s.message_channel)deps.commandState?.(s,'message');if(s.status==='waiting_user')throw new Error('请先回答当前选择或拒绝当前操作');
-    if(unconfirmedRecovery(id))throw new Error('请先检查原进程并点击“检查后继续”，或新建对话；普通消息不会重放中断操作');
+    if(unconfirmedRecovery(id))throw new Error('请先检查原进程并点击“检查并继续”恢复会话，或新建对话；普通消息不会重放中断操作');
     if(s.child_session_id&&['completed','stopped'].includes(s.status))throw new Error('原委派尚未处理，请先检查');
     const nextTask=/^(?:下一任务|新任务)[：:]\s*([\s\S]+)$/.exec(content)?.[1];
     if(nextTask&&!s.message_channel)admitReview(s);
@@ -859,6 +912,7 @@ export function createAssistantLoop(deps:Dependencies){
         streamPhase(id,'generating');
         try{
           try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor,delta,onSummary);}
+          catch(error){throw asModelFailure(error,true);}
           finally{changedStream(id);}
           decision=parseAction(malformed);
         }catch(error){if(!(error instanceof SyntaxError))throw error;
@@ -868,7 +922,7 @@ export function createAssistantLoop(deps:Dependencies){
           const fresh=get(id);if(fresh.status!=='running'||fresh.version!==revision)continue;if(fresh.steps>=progress.settings(fresh.project_id).maxCalls)throw new Error('已达到本轮步数上限，未执行格式无效的操作');
           db.prepare('UPDATE assistant_sessions SET steps=steps+1 WHERE id=?').run(id);
           const previous=malformed.length>2000?malformed.slice(0,2000)+'…':malformed;
-          try{malformed=await deps.infer(s.project_id,prompt+'\n\n上次回复不是合法 JSON 动作：'+safeError(error)+'\n上次回复片段：'+JSON.stringify(previous)+'\n不要输出 DSML/XML、tool_calls 或 Markdown。只返回一个 JSON 对象：首个字符必须是 {，最后一个字符必须是 }；action 只能是 tool、ask、clarify、finish；查询员工额度使用 inspect_quota，不调用不存在的工具。',controllers.get(id)?.signal,id,'format_repair');decision=parseAction(malformed);}catch(repairError){if(repairError instanceof SyntaxError)throw new Error('模型连续两次未返回有效 JSON 动作；没有执行未识别操作，请检查模型协议兼容性后继续');throw repairError;}
+          try{malformed=await deps.infer(s.project_id,prompt+'\n\n上次回复不是合法 JSON 动作：'+safeError(error)+'\n上次回复片段：'+JSON.stringify(previous)+'\n不要输出 DSML/XML、tool_calls 或 Markdown。只返回一个 JSON 对象：首个字符必须是 {，最后一个字符必须是 }；action 只能是 tool、ask、clarify、finish；查询员工额度使用 inspect_quota，不调用不存在的工具。',controllers.get(id)?.signal,id,'format_repair');decision=parseAction(malformed);}catch(repairError){if(repairError instanceof SyntaxError)throw asModelFailure(new Error('模型连续两次未返回有效 JSON 动作；没有执行未识别操作，请检查模型协议兼容性后继续'),false);throw asModelFailure(repairError,true);}
         }
         // TOCTOU 复查：LLM 推理耗时数十秒，必须重新检查会话状态和版本
         s=get(id);if(s.status!=='running')break;if(s.version!==revision)continue;knowledge?.assertSession(id,s.project_id);
@@ -900,6 +954,9 @@ export function createAssistantLoop(deps:Dependencies){
         // --- finish: 任务完成或阻塞，生成最终输出并创建交付记录 ---
         if(decision.action==='finish'){
           streamPhase(id,'checking');
+          // 空正文或超长正文来自上游模型没有生成有效回复，按模型故障归因，不套用输入校验文案。
+          const messageFault=modelMessageFault(decision.message,deps.modelConfig?.(id)?.model||'未获取模型');
+          if(messageFault)throw asModelFailure(messageFault,true);
           let content=text(decision.message,10000);knowledge?.citations(id,s.project_id,content);if(knowledge)content=knowledge.answerEvidence(id,content);if(!['completed','blocked'].includes(String(decision.outcome)))throw new Error('交付结果无效');
           if(s.child_session_id&&(decision.outcome==='completed'||['running','queued'].includes(deps.child(s.child_session_id).status))){
             if(decision.outcome==='blocked')event(id,'system','supervision_waiting',{content:'员工仍在执行、排队或自动恢复，ApiX 将继续监督；当前没有把流程标记为失败。'});
@@ -935,7 +992,17 @@ export function createAssistantLoop(deps:Dependencies){
               }
             }
           }
-          if(decision.outcome==='completed'&&s.needs_verification){const state=(await verificationState(s));if(controllers.get(id)!.signal.aborted)break;if(get(id).version!==s.version)continue;if(state.verificationStatus!=='verified'){event(id,'tool','completion_rejected',{error:'缺少当前代码和契约的全部可信检查证据',...state});if(state.verificationStatus==='needs_review'||state.verificationStatus==='unknown'){event(id,'assistant','answer',{content:'还无法确认修改是否正确，请检查后再继续。'});update(id,'attention');break;}continue;}event(id,'system','delivery_verified',state);}
+          if(decision.outcome==='completed'&&s.needs_verification){const state=(await verificationState(s));if(controllers.get(id)!.signal.aborted)break;if(get(id).version!==s.version)continue;if(state.verificationStatus!=='verified'){event(id,'tool','completion_rejected',{error:'缺少当前代码和契约的全部可信检查证据',...state});
+            if(state.verificationStatus==='needs_review'||state.verificationStatus==='unknown'){
+              // 核对未通过只作为独立提醒：模型针对本轮指令的真实回复必须先原样写入，不能用兜底句覆盖。
+              // needs_verification 保持为 1，会话停在 attention，核对入口（completionReview）依赖的
+              // completion_rejected 仍是最后一条参与判定的记录，状态与核对能力都不变。
+              const turnSummary=turnSummaries.get(id),answerSummary=turnSummary&&turnSummary.version===s.version&&turnSummary.text.trim()&&!sensitiveMemory(turnSummary.text)?{publicSummary:turnSummary.text.trim().slice(0,4000)}:{};
+              event(id,'assistant','answer',{content,...answerSummary});
+              event(id,'system','verification_notice',{content:'还无法确认修改是否正确，请检查后再继续。',verificationStatus:state.verificationStatus,reason:state.reason??null,contract:state.contract?.version??null});
+              update(id,'attention');break;
+            }
+            continue;}event(id,'system','delivery_verified',state);}
           const autoDeliveryVersion=deps.autoDeliveryVersion?.(s.project_id,contract(s));
           const policyVersion=deps.policy(s.project_id).version;
           let delivery;try{delivery=decision.outcome==='completed'&&!lightweight?await deliveries.freeze(s,content):null;}catch(error){if(controllers.get(id)!.signal.aborted)break;if((error as {code?:string}).code==='SESSION_CHANGED'&&get(id).version!==s.version)continue;throw error;}
@@ -1069,7 +1136,7 @@ export function createAssistantLoop(deps:Dependencies){
         if((digest!==previous.digest||blocked&&previous.wakes===0)&&previous.wakes<6&&s.steps<24&&(blocked||Date.now()-previous.last_wake_at>=(deps.supervisionDebounceMs??30000))){
           db.prepare('UPDATE assistant_supervision SET digest=?,last_wake_at=?,wakes=wakes+1 WHERE session_id=?').run(digest,Date.now(),s.id);
           event(s.id,'system','supervision_event',{content:'员工状态或验收证据发生变化，ApiX 正在核对并决定下一步。',child:child.details});db.prepare("UPDATE assistant_sessions SET status='running',started_at=?,version=version+1 WHERE id=?").run(now(),s.id);kick(s.id);
-        }else if(blocked&&(previous.wakes>=6||s.steps>=24||digest===previous.digest)){event(s.id,'system','delegation_blocked',{content:'员工流程需要处理，自动监督已暂停。请打开协作进度核对失败原因、自动修复记录及验收状态；处理后使用“检查后继续”。',child:child.details});update(s.id,'attention');}
+        }else if(blocked&&(previous.wakes>=6||s.steps>=24||digest===previous.digest)){event(s.id,'system','delegation_blocked',{content:'员工流程需要处理，自动监督已暂停。请打开协作进度核对失败原因、自动修复记录及验收状态；处理后使用“检查并继续”。',child:child.details});update(s.id,'attention');}
       }catch(error){event(s.id,'system','error',{error:safeError(error)});update(s.id,'attention');}
     }
   }

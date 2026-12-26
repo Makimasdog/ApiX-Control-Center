@@ -24,7 +24,7 @@ type Entry = Conversation & {kind:Thread['kind']|'workspace';project:string;agen
 export type NavigatorHandlers = {
   selectProject?: (projectId: string) => Promise<boolean> | boolean | void;
   goPage?: (page: string) => void;
-  setView?: (view: 'A' | 'B' | 'C') => void;
+  setView?: (view: 'A' | 'B' | 'C' | 'IDE') => void;
   openPanel?: (panel: 'files' | 'git' | 'process' | 'terminal') => void;
   currentProjectId?: () => string;
 };

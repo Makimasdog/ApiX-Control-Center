@@ -76,6 +76,26 @@ test('command palette ranks exact and prefix title matches first', () => {
   assert.equal(ranked[0].title, 'Board');
 });
 
+test('command palette exposes the IDE view (Alt+4) and workflow builder entries', () => {
+  const actions = buildPaletteActions();
+  const ide = actions.find(item => item.id === 'view:IDE');
+  assert.ok(ide, '命令面板缺少 IDE 视图入口');
+  assert.equal(ide.shortcut, 'Alt+4');
+  assert.deepEqual(ide.action, {kind: 'view', view: 'IDE'});
+
+  const flowBuilder = actions.find(item => item.id === 'page:flow-builder');
+  assert.ok(flowBuilder, '命令面板缺少工作流编排入口');
+  assert.deepEqual(flowBuilder.action, {kind: 'page', page: 'flow-builder'});
+
+  const items = [
+    ...buildProjectItems(projects, 'p1'),
+    ...buildSessionItems(sessions, statusLabel),
+    ...actions,
+  ];
+  assert.ok(filterPaletteItems(items, {query: 'IDE', scope: 'actions'}).some(item => item.id === 'view:IDE'));
+  assert.ok(filterPaletteItems(items, {query: '工作流编排', scope: 'actions'}).some(item => item.id === 'page:flow-builder'));
+});
+
 test('command palette formats empty states and truncates long paths', () => {
   assert.match(paletteEmptyMessage('sessions', 'abc', ''), /没有匹配的会话/);
   assert.match(paletteEmptyMessage('projects', '', ''), /没有匹配的项目/);

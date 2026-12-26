@@ -53,12 +53,12 @@ export function mountTaskTelemetry(container: HTMLElement, onOpenDetails: () => 
       <span class="task-telemetry-chip" data-telemetry-context>上下文 未知</span>
       <span class="task-telemetry-chip" data-telemetry-tokens>Token 未知</span>
       <span class="task-telemetry-chip" data-telemetry-cost>费用 未知</span>
+      <button type="button" class="text-action task-telemetry-details" data-telemetry-open-details>详细用量</button>
     </summary>
     <div class="task-telemetry-body">
       <div class="task-telemetry-tools-list" data-telemetry-tool-list></div>
       <div class="task-telemetry-meta">
         <span data-telemetry-note>尚未读取任务用量；缺失值显示“未知”，估算值不会冒充实际用量。</span>
-        <button type="button" class="text-action" data-telemetry-open-details>详细用量</button>
       </div>
     </div>`;
 
@@ -72,7 +72,10 @@ export function mountTaskTelemetry(container: HTMLElement, onOpenDetails: () => 
   const costEl = root.querySelector<HTMLElement>('[data-telemetry-cost]')!;
   const toolListEl = root.querySelector<HTMLElement>('[data-telemetry-tool-list]')!;
   const noteEl = root.querySelector<HTMLElement>('[data-telemetry-note]')!;
-  root.querySelector<HTMLButtonElement>('[data-telemetry-open-details]')!.addEventListener('click', () => {
+  root.querySelector<HTMLButtonElement>('[data-telemetry-open-details]')!.addEventListener('click', event => {
+    // 按钮与摘要同排：只打开用量明细，不连带展开或收起用量条本身。
+    event.preventDefault();
+    event.stopPropagation();
     onOpenDetails();
   });
 

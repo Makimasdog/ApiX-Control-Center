@@ -24,6 +24,9 @@ try {
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await fixture.authorize(page);await page.goto(fixture.origin);await page.waitForSelector('#assistant-input');
  await page.waitForFunction(()=>document.querySelector('.sidebar-project'));
+ // 夹具把项目设成逐次确认，切到自动执行会弹提升确认：只接受文案正确的那个弹窗。
+ const {watchEscalationConfirm}=await import('./escalation-dialog.mjs');
+ watchEscalationConfirm(page);
  await page.locator('#assistant-execution-mode').selectOption('full_access');
  await page.locator('#assistant-input').fill('运行项目已有的测试用例，告诉我真实结果');
  await page.locator('#assistant-form button[type=submit]').click();
@@ -93,7 +96,7 @@ try {
  await page.locator('#assistant-new').click();
  await page.waitForFunction(()=>document.querySelector('#assistant-model input')?.value==='deepseek-flash');
  await effort.selectOption('high');
- const feedback=page.locator('#assistant-model [role=status]');await feedback.waitFor();
+ const feedback=page.locator('#assistant-model [role=status]');await feedback.filter({hasText:'已保存'}).waitFor();
  assert.equal(await feedback.innerText(),'已保存');
  const newest=(await fixture.request('/api/assistant/sessions?projectId='+fixture.projectId)).find(s=>s.id!==session.id&&s.id!==readonly.id);
  assert.equal((await fixture.request('/api/conversation-models/assistant/'+newest.id)).settings.reasoningEffort,'high');

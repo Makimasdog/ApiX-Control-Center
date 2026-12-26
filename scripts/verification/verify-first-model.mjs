@@ -26,6 +26,13 @@ try{
   assert.match(await page.locator('#assistant-mode-hint').innerText(),/禁止写入项目.*收费/);
   const input=page.locator('#assistant-input'),writes=[];
   page.on('request',req=>{if(req.method()==='POST')writes.push(new URL(req.url()).pathname);});
+  // ISS-017：纯空白首发在模型检查之前本地拦截，只给轻提示，保留输入且零写入。
+  await input.fill('   ');
+  await page.locator('#assistant-form .send-button').click();
+  await input.press('Enter');
+  await page.locator('#assistant-error').filter({hasText:'请输入内容后再发送'}).waitFor();
+  assert.equal(await input.inputValue(),'   ');
+  assert.deepEqual(writes,[],'纯空白首发不应产生任何 POST 写请求');
   await input.fill('  你好  ');
   await page.locator('#assistant-form .send-button').click();
   await input.press('Enter');
