@@ -12,6 +12,10 @@ type Snapshot = {
 type Turn = {projectId:string; conversationId:string|null; agentId:string; prompt:string};
 type Created = {conversationId:string; status:string};
 
+export function projectExecutionMode(policies:Snapshot['sessionPolicies'],projectId:string){
+  return policies.find(p=>p.project_id===projectId&&p.subject==='apix')?.mode??'full_access';
+}
+
 export function supportsDirectChat(agent:Snapshot['agentConnections'][number]){
   return agent.available && (agent.backend==='acp' || (agent.backend==='cli' && agent.id.startsWith('runtime:')));
 }

@@ -70,6 +70,7 @@ interface Dependencies extends Store,ToolDispatchHost {
   assertBot?(id:string):string;
   botInfo?(id:string|null):unknown;
   botContext?(session:AssistantSession):unknown;
+  modelConfig?(sessionId:string):{model:string;followsManager:boolean};
   onCreated?(id:string):void;
   reuseAgentSetup?(projectId:string,args:Record<string,unknown>):unknown;
   autoDeliveryVersion?(projectId:string,contract:VerificationContract|null):string|null;
@@ -338,8 +339,8 @@ export function createAssistantLoop(deps:Dependencies){
     if(changed&&!attempt)continue;
     if(changed){s=fresh;verification={verificationStatus:s.needs_verification?'not_run':'not_required',contract:contract(s),checks:[]};review={...review,task:deliveries.current(id),latestDelivery:null,baselineReady:false};}
     const liveAnswer=changed?undefined:visibleAnswer(s);
-    const chatRecoveryAvailable=!changed&&recoverableChat(s);
-    return {...s,todos:sessionTodos(db,s),streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:s.status==='attention'&&modelConfigurationBlocked(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    const chatRecoveryAvailable=!changed&&recoverableChat(s),modelBlocked=s.status==='attention'&&modelConfigurationBlocked(id);
+    return {...s,todos:sessionTodos(db,s),streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:modelBlocked,...(modelBlocked?{modelConfigurationDetail:modelConfigurationDetail(id)}:{}),streamRetryAvailable:!changed&&streamRetryAvailable(s),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
@@ -395,6 +396,22 @@ export function createAssistantLoop(deps:Dependencies){
     return !unsavedSafety.has(id)&&latest?.kind==='error'&&(latest.modelConfiguration===1||
       latest.modelConfiguration===null&&/^模型服务返回 HTTP (?:401|403)\b/.test(latest.error??''))&&!unconfirmedRecovery(id);
   }
+  function modelConfigurationDetail(id:string){
+    const failure=row<{status:number|null;model:string|null;category:string|null}>(`SELECT json_extract(body,'$.status') AS status,json_extract(body,'$.model') AS model,json_extract(body,'$.fault.category') AS category
+      FROM assistant_events WHERE session_id=? AND kind='error' ORDER BY id DESC LIMIT 1`,id),config=deps.modelConfig?.(id);
+    return {status:failure?.status??null,failedModel:failure?.model??null,model:String(config?.model||failure?.model||''),followsManager:config?.followsManager??true,category:String(failure?.category??'configuration')};
+  }
+  // 只有模型流本身中断/截断且当前轮次从未启动工具、无未核对进程或副作用时才允许免确认重试。
+  function streamRetryAvailable(s:Pick<AssistantSession,'id'|'status'|'message_channel'|'pending'|'child_session_id'>){
+    if(s.status!=='attention'||s.message_channel||s.pending||s.child_session_id||unsavedSafety.has(s.id)||effects.pending(s.id)||unconfirmedRecovery(s.id))return false;
+    const latest=row<{kind:string;error:string|null;category:string|null}>(`SELECT kind,json_extract(body,'$.error') AS error,json_extract(body,'$.fault.category') AS category
+      FROM assistant_events WHERE session_id=? AND kind IN ('error','process_unknown','restart_interrupted','stopped','resumed','message') ORDER BY id DESC LIMIT 1`,s.id);
+    if(latest?.kind!=='error'||!latest.error||!/^模型(?:流中断|连接或传输失败|流被截断|消息流(?:未完整结束|缺少停止原因)|输出未完整结束)/.test(latest.error))return false;
+    if(latest.category&&!['protocol','transient','timeout'].includes(latest.category))return false;
+    const turn=row<{id:number;content:string;attachments:unknown}>("SELECT id,json_extract(body,'$.content') AS content,json_extract(body,'$.attachments') AS attachments FROM assistant_events WHERE session_id=? AND role='user' AND kind='message' ORDER BY id DESC LIMIT 1",s.id);
+    if(!turn||turn.attachments||typeof turn.content!=='string'||!ordinaryChat(turn.content))return false;
+    return !row("SELECT id FROM assistant_events WHERE session_id=? AND id>? AND kind IN ('tool_started','process_unknown','command_intent','request','file_edit_intent','delegation_result') LIMIT 1",s.id,turn.id);
+  }
   function unconfirmedRecovery(id:string){
     const latest=row<{kind:string}>("SELECT kind FROM assistant_events WHERE session_id=? AND kind IN ('restart_interrupted','process_unknown','stopped','resumed') ORDER BY id DESC LIMIT 1",id);
     return !!latest&&latest.kind!=='resumed';
@@ -424,9 +441,9 @@ export function createAssistantLoop(deps:Dependencies){
     else if(error?.code==='INFERENCE_ACCOUNTING_UNKNOWN')recordSafety(id,error,'inference_accounting');
     else if(effects.pending(id)||classifyFault(error).strategy==='review'){recordSafety(id,error,'failure_recovery');}
     else if(get(id).status==='running'){
-      const fault=classifyFault(error);
-      const modelConfiguration=error instanceof FaultError&&['authentication','configuration'].includes(fault.category);
-      event(id,'system','error',{error:safeError(error),fault,modelConfiguration});update(id,'attention');
+      const fault=classifyFault(error),message=safeError(error);
+      const modelConfiguration=error instanceof FaultError&&['authentication','configuration'].includes(fault.category),status=Number(message.match(/\bHTTP (\d{3})\b/)?.[1])||null;
+      event(id,'system','error',{error:message,fault,modelConfiguration,...(modelConfiguration||status===401||status===403?{status,model:deps.modelConfig?.(id)?.model??null}:{})});update(id,'attention');
     }
   }catch(recordError){recordSafety(id,recordError,'recovery_state');}});}
   /**
@@ -1000,6 +1017,16 @@ export function createAssistantLoop(deps:Dependencies){
         db.prepare("UPDATE assistant_sessions SET status='running',steps=0,started_at=?,version=version+1,updated_at=? WHERE id=?").run(now(),now(),id);
         db.exec('RELEASE model_retry_request');
       }catch(e){db.exec('ROLLBACK TO model_retry_request;RELEASE model_retry_request');throw e;}
+      kick(id);return await details(id);
+    }
+    if(input.retryStream===true){
+      if(busy.has(id)||s.version!==input.version||!streamRetryAvailable(s))throw new Error('当前断流状态不能直接重试，请刷新后检查执行记录');
+      await deps.commandState?.(s,'message');assertSession(s);
+      db.exec('SAVEPOINT stream_retry_request');try{
+        event(id,'user','model_retry_requested',{content:'模型响应中断且本轮未执行工具，用户请求直接重试本轮。'});
+        db.prepare("UPDATE assistant_sessions SET status='running',steps=0,started_at=?,version=version+1,updated_at=? WHERE id=?").run(now(),now(),id);
+        db.exec('RELEASE stream_retry_request');
+      }catch(e){db.exec('ROLLBACK TO stream_retry_request;RELEASE stream_retry_request');throw e;}
       kick(id);return await details(id);
     }
     if(busy.has(id)||!['attention','stopped'].includes(s.status)&&!unsavedSafety.has(id)||input.version!==s.version||input.confirmed!==true)throw new Error('请检查执行结果、确认原进程已停止并使用最新版本恢复');

@@ -137,6 +137,15 @@ test('missing config, missing key and unsafe URL fail before making a request',a
 test('HTTP errors and redirects never expose provider text or repeat the request',async()=>{
   for(const status of [401,429,500,302])await fixture(async(settings,calls)=>{await assert.rejects(inferModel(settings,'task',undefined,{maxAttempts:1}),e=>!e.message.includes('provider-private-secret'));assert.equal(calls.length,1);},(_req,res)=>{res.writeHead(status,{Location:'/other'});res.end('provider-private-secret');});
 });
+test('401 and 403 name the failed model and reason without leaking key or upstream body',async()=>{
+  process.env.APIX_TEST_401_SECRET='sk-fixture-secret-9f8e7d';
+  try{
+    for(const [status,reason] of [[401,'认证失败'],[403,'访问被拒绝']])await fixture(async(settings,calls)=>{
+      await assert.rejects(inferModel({...settings,apiKeyEnv:'APIX_TEST_401_SECRET'},'task',undefined,{maxAttempts:1}),e=>e.fault.category==='authentication'&&e.message.includes(`HTTP ${status}`)&&e.message.includes(reason)&&e.message.includes(settings.model)&&!e.message.includes('sk-fixture-secret-9f8e7d')&&!e.message.includes('upstream-private'));
+      assert.equal(calls.length,1);
+    },(_req,res)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{message:'invalid key sk-fixture-secret-9f8e7d upstream-private'}}));});
+  }finally{delete process.env.APIX_TEST_401_SECRET;}
+});
 test('broken, failed and truncated model replies cannot become successful output',async()=>{
   const bad=[['application/json','{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}'],['application/json','{"error":{"message":"provider-private-secret"}}'],['application/json','{"choices":[{"finish_reason":"stop","message":{"content":"'+'x'.repeat(100001)+'"}}]}'],['text/event-stream','data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'],['text/event-stream','data: {"type":"error","error":{"message":"private"}}\n\n'],['application/json','x'.repeat(2*1024*1024+1)]];
   for(const [type,body] of bad)await fixture(async(settings)=>assert.rejects(inferModel(settings,'task',()=>{})),(_req,res)=>{res.setHeader('Content-Type',type);res.end(body);});

@@ -504,6 +504,65 @@ test('model authentication is a configuration action, not an unknown process',()
  assert.equal(done.events.filter(e=>e.kind==='message').length,1);
  assert.deepEqual(h.service.list('p',true),[]);
 }));
+test('model configuration detail exposes actual model, status and session override without raw error',()=>fixture(async h=>{
+ let followsManager=false,model='session-override-model';
+ const service=createAssistantLoop({...h.deps,modelConfig:()=>({model,followsManager})});
+ const session=await service.create({projectId:'p'});
+ h.answer(()=>{throw new FaultError('模型服务返回 HTTP 401：upstream raw sk-should-not-leak',{schema:1,category:'authentication',strategy:'stop',retryable:false});});
+ await service.message(session.id,{content:'概括项目入口文档'});
+ const blocked=await wait(service,session.id);
+ assert.equal(blocked.modelConfigurationBlocked,true);
+ assert.deepEqual(blocked.modelConfigurationDetail,{status:401,failedModel:'session-override-model',model:'session-override-model',followsManager:false,category:'authentication'});
+ assert(!JSON.stringify(blocked.modelConfigurationDetail).includes('sk-should-not-leak'));
+ model='global-model';followsManager=true;
+ const updated=await service.details(session.id);
+ assert.deepEqual(updated.modelConfigurationDetail,{status:401,failedModel:'session-override-model',model:'global-model',followsManager:true,category:'authentication'});
+}));
+for(const streamError of ['模型流中断，未收到完整结束标记','模型流被截断或包含未提供的工具'])
+test(`ordinary stream interruption can retry directly without confirmation: ${streamError}`,()=>fixture(async h=>{
+ const phases=[],service=createAssistantLoop({...h.deps,commandState:(_s,phase)=>{phases.push(phase);}});
+ const session=await service.create({projectId:'p'});
+ h.answer(()=>{throw new FaultError(streamError,{schema:1,category:'protocol',strategy:'repair',retryable:false});},finish);
+ await service.message(session.id,{content:'你好，介绍一下你自己'});
+ let s=await wait(service,session.id);
+ assert.equal(s.status,'attention');assert.equal(s.modelConfigurationBlocked,false);assert.equal(s.streamRetryAvailable,true);
+ await assert.rejects(service.resume(session.id,{version:s.version-1,retryStream:true}),/不能直接重试/);
+ s=await service.details(session.id);
+ phases.length=0;
+ await service.resume(session.id,{version:s.version,retryStream:true});
+ const done=await wait(service,session.id);
+ assert.equal(done.status,'completed');assert.equal(done.streamRetryAvailable,false);
+ assert.equal(done.events.filter(e=>e.kind==='message').length,1);
+ assert.equal(done.events.filter(e=>e.kind==='resumed').length,0);
+ assert(phases.includes('message')&&!phases.includes('resume'));
+ assert.equal(h.calls.length,0);
+}));
+test('engineering request interrupted before its first tool still needs review',()=>fixture(async h=>{
+ const service=createAssistantLoop(h.deps),session=await service.create({projectId:'p'});
+ h.answer(()=>{throw new FaultError('模型流中断，未收到完整结束标记',{schema:1,category:'protocol',strategy:'repair',retryable:false});});
+ await service.message(session.id,{content:'请运行测试并修改文件'});
+ const s=await wait(service,session.id);
+ assert.equal(s.streamRetryAvailable,false);
+ await assert.rejects(service.resume(session.id,{version:s.version,retryStream:true}),/不能直接重试/);
+}));
+test('stream interruption after any tool or non-stream failure keeps sensitive confirmation',()=>fixture(async h=>{
+ const service=createAssistantLoop(h.deps),session=await service.create({projectId:'p'});
+ h.answer(tool('read_file'),()=>{throw new FaultError('模型流中断，未收到完整结束标记',{schema:1,category:'protocol',strategy:'repair',retryable:false});},finish);
+ await service.message(session.id,{content:'读取文件后再说明'});
+ let s=await wait(service,session.id);
+ assert.equal(s.status,'attention');assert.equal(s.streamRetryAvailable,false);assert.equal(h.calls.length,1);
+ await assert.rejects(service.resume(session.id,{version:s.version,retryStream:true}),/不能直接重试/);
+ await assert.rejects(service.resume(session.id,{version:s.version,retryStream:true,confirmed:true}),/不能直接重试/);
+ await assert.rejects(service.resume(session.id,{version:s.version}),/确认原进程/);
+ await service.resume(session.id,{version:s.version,confirmed:true});
+ s=await wait(service,session.id);assert.equal(s.status,'completed');
+ // 普通非断流错误（如模型协议未返回合法 JSON）也不给免确认重试
+ const other=await service.create({projectId:'p'});
+ h.answer('这不是 JSON', '依然不是 JSON');
+ await service.message(other.id,{content:'直接回复'});
+ const broken=await wait(service,other.id);
+ assert.equal(broken.status,'attention');assert.equal(broken.streamRetryAvailable,false);
+}));
 test('malformed intent candidates or unsafe preparation never execute a write',()=>fixture(async h=>{
  h.answer({action:'clarify',question:'选什么',candidates:['a','b','b']});(await h.service.message(h.id,{content:'不清楚'}));let s=await wait(h.service,h.id);assert.equal(s.status,'attention');assert.equal(h.calls.length,0);
  const id=(await h.service.create({projectId:'other'})).id;h.answer({action:'clarify',question:'选什么',candidates:['a','b','c'],preparation:[{tool:'write_file',args:{path:'x',content:'bad'}}]});(await h.service.message(id,{content:'需要确认'}));s=await wait(h.service,id);assert.equal(s.status,'attention');assert.equal(h.calls.length,0);

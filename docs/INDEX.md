@@ -7,6 +7,8 @@
 
 | 功能 | 状态 | 契约文档 | 验收方式（脚本/测试） | 最新验收记录 | 已知限制 |
 | --- | --- | --- | --- | --- | --- |
+| Beta.6 首发、模型与断流恢复 | beta | [首发与恢复规则](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | `npm run test:ui:beta6-trials`、assistant-loop、model-backend、conversation-ui | [ISS-001、004、005、007、008 自审](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | 直接重试只适用于无工具的普通问答，重试可能收费。单对话覆盖须显式切回默认模型。 |
+| Beta.6 窄屏与任务中心切页 | beta | [布局与导航](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | `npm run test:ui:beta6-trials`、`npm run test:ui:task-flow` | [ISS-002、003、006 自审](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | Chromium 模拟视口，未覆盖实体手机软键盘。 |
 | 工作台三视图与预设主题 | beta | [工作台三视图](工作台三视图.md) | `npm run build`、`npm run check`、`node --test test/workspace-appearance.test.mjs`、`npm run test:ui:workspace` | [预设主题接入自审](../协作/审查/2026-12/2026-12-22-预设主题接入自审.md)（自审） | 默认仍保持石墨黑（兼容旧回归）；新增 5 套一键预设（无界暗黑/瑞士工业/温润原生/极客终端/深海曜石），主题总数扩展至 13 套；偏好仅存于当前浏览器 `localStorage`；高 DPI、屏幕阅读器与 Electron 安装包未验收。 |
 | Orca 联合预览 | beta | [启动与体验](专题/Orca联合预览.md) | 构建后运行 `node scripts/verification/verify-orca-preview.mjs`、`npm run test:ui:browser` 和 `npm test` | [联合验收](../协作/审查/2026-12/2026-12-14-Orca联合验收.md) | 本地分支，隔离数据，简洁模式隐藏项目区 |
 | 项目整理与 Git 工作树 | active | [契约](专题/项目整理与工作树.md) | `node --test test/project-worktrees.test.mjs`、`node scripts/verification/verify-project-organizer.mjs` | [分支自审](../协作/审查/2026-12/2026-12-14-项目整理与工作树自审.md) | 偏好限当前浏览器，创建目录由服务端分配，无删除入口 |

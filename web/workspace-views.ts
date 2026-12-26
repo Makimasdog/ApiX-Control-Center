@@ -1312,7 +1312,11 @@ function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): str
   let note: string;
   if (!status) note = '';
   else if (!status.isRepo) note = '当前项目不是 Git 仓库。';
-  else if (!canWrite) note = '当前项目只读或 Git 不可写，无法暂存与提交。';
+  else if (!canWrite) {
+    const mode = projectMode(state.snapshot);
+    const reason = mode === 'ask_approval' ? '当前项目为逐次确认模式' : mode === 'read_only' ? '当前项目为只读模式' : '当前 Git 不可写';
+    note = `${reason}，无法暂存与提交。`;
+  }
   else if (conflictsCount > 0) note = `存在 ${conflictsCount} 个未解决的合并冲突，请先在源代码管理中解决后再提交。`;
   else if (stagedCount + unstagedCount === 0) note = '暂存与提交在变更出现后可用。';
   else note = `已暂存 ${stagedCount} 个文件，${unstagedCount} 个未暂存${status.truncated ? '（变更列表已截断）' : ''}。`;

@@ -454,20 +454,8 @@
   }
 
   .task-telemetry-summary {
-    flex-wrap: nowrap;
     gap: 4px;
     padding: 4px 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .task-telemetry-summary::-webkit-scrollbar {
-    display: none;
-  }
-
-  .task-telemetry-chip {
-    flex: none;
-    white-space: nowrap;
   }
 }
 

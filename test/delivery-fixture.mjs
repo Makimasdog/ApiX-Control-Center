@@ -27,7 +27,7 @@ export async function startDeliveryFixture({fresh=false,setup,decide,channelRepl
  const env={...process.env,PORT:String(port),APIX_DATA_DIR:join(dir,'data'),APIX_LEGACY_API:legacy?'1':'0',APIX_PI_ENTRY:join(resolve('.'),'test/fake-pi.mjs'),APIX_CODEX_ENTRY:join(resolve('.'),'test/fake-codex.mjs'),APIX_CLAUDE_ENTRY:join(resolve('.'),'test/fake-claude.mjs'),...serverEnv,...runtimeEntries};const start=async()=>{const launchEnv={...env,...serverEnv};child=spawn(process.execPath,[...nodeArgs,'server.mjs',...serverArgs],{cwd:resolve('.'),env:launchEnv,windowsHide:true,stdio:['ignore','pipe','pipe']});await waitServiceReady(serviceDiagnostics(child,launchEnv),origin+'/api/manager/providers',{timeoutMs:startupMs});};await start();
  const modelUrl=`http://127.0.0.1:${modelPort}/v1`;
  if(!fresh)await request('/api/manager/settings',{baseUrl:modelUrl,model:'delivery-local-protocol',apiType:'openai-completions',apiKeyEnv:''});
- const projectId=(await request('/api/projects',{name,path:project})).id;
+ const projectId=fresh==='empty'?'':(await request('/api/projects',{name,path:project})).id;
  if(!fresh)await request('/api/permissions',{projectId,subject:'apix',mode:'full_access',version:0});
  return {origin,dir,project,projectId,modelUrl,request,calls,close,restart:async(beforeStart=()=>{})=>{await stopService(child);await beforeStart();await start();},authorize:page=>authorizePage(page,origin),async idle(id){const end=Date.now()+idleMs;while(Date.now()<end){if(failure)throw failure;const s=await request('/api/assistant/sessions/'+id);if(!s.busy&&s.status!=='running')return s;await new Promise(r=>setTimeout(r,10));}throw new Error('delivery fixture deadline fired');}};
  }catch(e){await close();throw e;}

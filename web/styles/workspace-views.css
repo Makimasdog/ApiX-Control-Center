@@ -926,8 +926,7 @@
   .wv-board-body { overflow-y: auto; }
   .wv-board-scroll {
     flex: none;
-    overflow: auto;
-    max-height: 40dvh;
+    overflow: visible;
     padding: 10px 12px;
   }
   .wv-board-grid { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); }

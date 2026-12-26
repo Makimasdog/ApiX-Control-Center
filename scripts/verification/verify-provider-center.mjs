@@ -9,16 +9,27 @@ const fixture=await startDeliveryFixture({startupMs:20000}),out=resolve('.tmp/ve
 try{
   await verifyInitialProbe(fixture);
   await mkdir(out,{recursive:true});const employee=await fixture.request('/api/employees',{name:'测试需求分析员',runtime:'codex',role:'需求分析'});
+  await fixture.request('/api/permissions',{projectId:fixture.projectId,subject:'apix',mode:'ask_approval',version:1});
   browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1440,height:1100}}),errors=[];
   // 旧表单用例只有虚构域名，避免自动检测发起外部请求。真实读取由目录验收覆盖。
   await page.route('**/api/agent-providers/preview',route=>route.fulfill({status:400,json:{error:'测试供应商离线'}}));
   page.on('pageerror',e=>errors.push(e.message));await fixture.authorize(page);await page.goto(fixture.origin,{waitUntil:'load'});
-  await page.locator('#sidebar-quick-new').click();
+  await page.locator('[data-choose-conversation-model]').filter({hasText:'delivery-local-protocol'}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('#assistant-execution-mode').value==='ask_approval');
+  await page.locator('[data-choose-conversation-model]').click();
   await page.waitForFunction(()=>document.querySelector('#assistant-model input')?.value==='delivery-local-protocol');
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(),'ask_approval');
   await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="settings"]').first().click();
   const root=page.locator('.provider-center'),routes=page.locator('#settings-panel-routing');
   const selectTab=id=>page.locator(`[data-settings-tab="${id}"]`).click();
+  await selectTab('scheduling');
+  await page.getByText(/USD 用美分/).waitFor();
+  await selectTab('providers');
+  const reopen=async id=>{
+    await root.locator('[data-provider-drawer]').waitFor({state:'hidden'});
+    await root.locator('[data-provider-edit="'+id+'"]').click();
+  };
   await root.locator('[data-provider-add]').click();
   await root.locator('[data-provider-template="codex-login"]').click();
   assert.equal(await root.locator('[name="apiType"]').inputValue(),'codex-login');
@@ -65,7 +76,10 @@ try{
   await form.locator('[name="model"]').fill('claude-fixture');await form.locator('[name="baseUrl"]').fill('https://claude.invalid');await form.locator('[name="apiKey"]').fill('claude-fixture-private-key');
   await form.locator('[data-provider-save-apply]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('已保存并应用'));
   const applied=await fixture.request('/api/agent-providers'),claudeProvider=applied.providers.find(p=>p.model==='claude-fixture');assert.equal(applied.agents.find(a=>a.id===claude.id).providerId,claudeProvider.id);
+  await reopen(claudeProvider.id);
+  await form.locator('[name="applyTarget"]').selectOption(claude.id);
   await form.locator('[name="name"]').fill('修改已绑定 Claude');await form.locator('[data-provider-save-apply]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('已保存并应用'));
+  await reopen(claudeProvider.id);
   await root.locator('[data-provider-editor]').selectOption('');await form.locator('[name="applyTarget"]').selectOption(employee.id);await form.locator('[name="apiType"]').selectOption('openai-completions');assert.equal(await form.locator('[data-provider-save-apply]').isDisabled(),true);
   await form.locator('[name="name"]').fill('通用 Chat');await form.locator('[name="model"]').fill('chat-fixture');await form.locator('[name="baseUrl"]').fill('https://{workspaceid}.example.com/v1');await form.locator('[name="apiKey"]').fill('chat-fixture-private-key');await form.getByRole('button',{name:'保存供应商',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('占位符'));
   await form.locator('[name="baseUrl"]').fill('https://chat.invalid/v1');await form.locator('[name="apiKey"]').fill('chat-fixture-private-key');await form.getByRole('button',{name:'保存供应商',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('供应商已保存；未绑定'));
@@ -74,12 +88,16 @@ try{
   const staleBinding=route=>route.continue({postData:JSON.stringify({...route.request().postDataJSON(),version:0})});
   await page.route('**/api/agent-providers/bind',staleBinding);await form.locator('[data-provider-save-apply]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('供应商已保存，但应用失败')).catch(async()=>{throw Error('partial status: '+await root.locator('[data-provider-status]').innerText());});
   await page.unroute('**/api/agent-providers/bind',staleBinding);
+  assert(await form.isVisible());
   const partial=await fixture.request('/api/agent-providers');assert(partial.providers.some(p=>p.model==='partial-fixture'));assert.equal(partial.agents.find(a=>a.id===employee.id).providerId,p.id);assert.equal(await form.locator('[name="apiKey"]').inputValue(),'');
   await root.locator('[data-provider-editor]').selectOption(p.id);
   await form.locator('[data-provider-discard]').click();
   await form.locator('[name="applyTarget"]').selectOption('apix');await form.locator('[data-provider-save-apply]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('已保存并应用到 ApiX'));
   await page.waitForFunction(model=>document.querySelector('#assistant-model input')?.value===model,p.model);
+  await reopen(p.id);
+  await form.locator('[name="applyTarget"]').selectOption('apix');
   await form.locator('[name="name"]').fill('已绑定 ApiX 配置更新');await form.locator('[data-provider-save-apply]').click();await page.waitForFunction(()=>document.querySelector('[data-provider-status]')?.textContent.includes('已保存并应用到 ApiX'));assert.equal((await fixture.request('/api/agent-providers')).agents.find(a=>a.id==='apix').providerId,p.id);
+  await reopen(p.id);
   const drawer=page.locator('[data-provider-drawer]');
   await drawer.locator('.provider-test summary').click();
   let testRequests=0;
