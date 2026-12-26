@@ -75,7 +75,7 @@ export function escalationConfirmMessage(from:string):string{
     +`选择「取消」将保持「${fromLabel}」，不会写入任何权限变更。`;
 }
 // 主对话悬停说明里明确作用范围。
-export const projectScopeNote='此执行方式作用于当前项目，并与「应用与协作设置 → 执行与并发 → 项目执行方式」保持同一档位。';
+export const projectScopeNote='此执行方式作用于当前项目，并与「应用与协作设置 → 执行与并发 → 项目执行方式」保持同一档位；切换后会在下次发送消息时写入项目授权，取消提升不会写入。';
 
 export interface ModeChangeOutcome{
   /** 下拉框最终应显示的档位 */
@@ -93,10 +93,11 @@ export function resolveModeChange(
   confirmed:string|null|undefined,
   next:string,
   confirm:(message:string)=>boolean,
+  previousDirty=false,
 ):ModeChangeOutcome{
   const current=typeof confirmed==='string'&&confirmed?confirmed:'';
   if(needsEscalationConfirm(current,next)){
-    if(!confirm(escalationConfirmMessage(current))) return {mode:current,confirmed:current,dirty:false,asked:true};
+    if(!confirm(escalationConfirmMessage(current))) return {mode:current,confirmed:current,dirty:previousDirty,asked:true};
     return {mode:next,confirmed:next,dirty:true,asked:true};
   }
   return {mode:next,confirmed:next,dirty:true,asked:false};

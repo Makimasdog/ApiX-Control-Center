@@ -313,6 +313,39 @@ try {
   assert.match(escalation.accepted[0], /逐次确认（请求批准）」提升为「自动执行（完全访问）」/, '提升确认文案必须写清从哪一档到哪一档');
   assert.match(escalation.accepted[0], /选择「取消」将保持/, '提升确认文案必须说明取消语义');
   escalation.assertNoUnexpected();
+  // 服务端当前为 full_access：先在主对话切到只读但未发送，再尝试切回自动执行并取消。
+  // 必须保持只读、不写入权限、提示待应用与作用范围/生效时机，且刷新轮询后不回跳自动执行。
+  const appliedFull = [];
+  const trackApply = request => {
+    if (request.method() === 'POST' && request.url().includes('/api/permissions')) {
+      appliedFull.push(request.postDataJSON());
+    }
+  };
+  page.on('request', trackApply);
+  pushFastReply('已按自动执行发送。');
+  await input.fill('先让自动执行落盘');
+  await input.press('Enter');
+  await page.getByText('已按自动执行发送。', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+  appliedFull.length = 0;
+  await page.locator('#assistant-execution-mode').selectOption('read_only');
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(), 'read_only');
+  assert.match(await page.locator('#assistant-mode-hint').innerText(), /待应用.*下次发送时写入当前项目/, '待应用提示必须说明作用范围与生效时机');
+  escalation.dismissNext();
+  await page.locator('#assistant-execution-mode').selectOption('full_access');
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(), 'read_only', '取消提升后必须保留先前待应用的只读选择');
+  assert.deepEqual(appliedFull, [], '取消提升不得写入任何权限变更');
+  // 等待至少一次轮询刷新，确认不会把只读覆盖回服务端自动执行。
+  await page.waitForTimeout(1600);
+  assert.equal(await page.locator('#assistant-execution-mode').inputValue(), 'read_only', '刷新事件后不得回跳为自动执行');
+  assert.match(await page.locator('#assistant-mode-hint').innerText(), /待应用.*自动执行/, '刷新后仍应保留待应用提示');
+  // 真正发送消息时，必须先将待应用的只读选择写入服务端。
+  pushFastReply('已按只读模式回复。');
+  await input.fill('按只读模式继续');
+  await input.press('Enter');
+  await page.getByText('已按只读模式回复。', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+  assert(appliedFull.some(body => body?.mode === 'read_only'), `发送前必须先应用待保存的只读权限：${JSON.stringify(appliedFull)}`);
+  page.off('request', trackApply);
+  escalation.assertNoUnexpected();
   page.off('request', trackPermissions);
   checked.push('approval-and-risk-hint-preserved');
 

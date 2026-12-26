@@ -440,10 +440,13 @@ function showExecutionRisk(){
   const shell=executionMode.closest('label');
   if(!shell)return;
   shell.dataset.risk=risk;
-  shell.title=`${detail}${projectScopeNote}`;
+  const serverMode=current?.policy.mode;
+  const pending=modeDirty&&serverMode&&executionMode.value!==serverMode;
+  const pendingNote=pending?`（待应用：下次发送时写入当前项目；当前服务端仍为「${permissionShortLabel(serverMode)}」）`:'';
+  shell.title=`${detail}${pendingNote}${projectScopeNote}`;
   const hint=$('#assistant-mode-hint');
-  hint.textContent=shortText;
-  hint.title=`${detail}${projectScopeNote}`;
+  hint.textContent=`${shortText}${pendingNote}`;
+  hint.title=`${detail}${pendingNote}${projectScopeNote}`;
 }
 // 载入会话前先按服务端默认值显示；拿到会话后由 policy.mode 覆盖。
 executionMode.value='full_access';confirmedMode=executionMode.value;
@@ -467,8 +470,8 @@ function renderPolicySource(s:Session){
 }
 $('#assistant-execution-mode').addEventListener('change',()=>{
   const next=executionMode.value;
-  // ISS-011：从受限档位切到「自动执行」是提升权限，必须先确认；取消则原样回退且不产生任何写入。
-  const outcome=resolveModeChange(confirmedMode,next,message=>window.confirm(message));
+  // ISS-011：从受限档位切到「自动执行」是提升权限，必须先确认；取消则原样回退且保留先前尚未应用的受限选择。
+  const outcome=resolveModeChange(confirmedMode,next,message=>window.confirm(message),modeDirty);
   confirmedMode=outcome.confirmed;
   modeDirty=outcome.dirty;
   if(outcome.mode!==next)executionMode.value=outcome.mode;
@@ -1123,7 +1126,7 @@ function render(s:Session){
   $('#assistant-transcript').dataset.busy=String(sessionBusy);
   if(active&&current?.id!==s.id)document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:s.id,kind:'assistant'}}));
   if(current?.id!==s.id||current?.promptStrategy!==s.promptStrategy){$('#assistant-prompt-strategy').hidden=s.promptSettingsVersion===undefined;$<HTMLSelectElement>('#assistant-optimization [name=promptStrategy]').value=s.promptStrategy??'legacy';}if(current?.id!==s.id){$('#assistant-usage').textContent='点击刷新任务用量查看当前任务。';$('#assistant-optimization-status').textContent='';$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=s.optimizationMode??'standard';}if(current?.optimizationMode!==s.optimizationMode)$<HTMLSelectElement>('#assistant-optimization [name=mode]').value=s.optimizationMode??'standard';if(current&&current.id!==s.id){olderEvents=[];olderCursor=undefined;notesSignature='';}
-  if(modeProject!==s.project_id){modeProject=s.project_id;}if(!modeDirty){executionMode.value=s.policy.mode;confirmedMode=s.policy.mode;showExecutionRisk();}renderPolicySource(s);
+  if(modeProject!==s.project_id){modeProject=s.project_id;}if(!modeDirty){executionMode.value=s.policy.mode;confirmedMode=s.policy.mode;}showExecutionRisk();renderPolicySource(s);
   if(current?.task_id!==s.task_id)$('#assistant-usage').textContent='任务已切换，请刷新任务用量。';current=s;threadId=s.id;if(agentSelect.value==='builtin')lastDraftSlot={scope:'assistant',projectId:s.project_id,sessionId:s.id};if(s.bot_id&&(!botsReady||botCatalog.bots.some(bot=>bot.id===s.bot_id)))activeBotId=s.bot_id;renderBotHeader(s.bot_id??activeBotId);if(botDialog.open||quick.matches(':popover-open')){renderBotCurrent();renderBotList();}root.classList.toggle('assistant-external-session',Boolean(s.message_channel));$('#assistant-channel-hint').hidden=!s.message_channel;localStorage.setItem('apix.assistant.'+projectId,s.id);workspaceStateStore.patch(projectId,{assistantSessionId:s.id});setStatus(({idle:'等待消息',running:'正在执行',waiting_user:'需要你的决定',waiting_agents:'等待子流程结果',completed:'本轮完成',attention:'需要检查',stopped:'已停止'} as Record<string,string>)[s.status]??s.status,s.status);
   updateWorkMode();
   $('#assistant-project').textContent=s.title?.trim()||'主对话';
@@ -1296,7 +1299,10 @@ $('#assistant-task-form').addEventListener('submit',event=>{event.preventDefault
 async function sendMessage(s:Session,content:string,format='plain',attachments:Awaited<ReturnType<typeof readAttachments>>=[],requestId?:string){
   const version=generation;if(s.project_id!==projectId)throw new Error('项目已切换，请重新发送');
   const mode=executionMode.value;
-  if(modeDirty&&s.policy.mode!==mode){const policy=await api<Session['policy']>('/api/permissions',{projectId:s.project_id,subject:'apix',mode,version:s.policy.version});s.policy=policy;modeDirty=false;}
+  if(modeDirty){
+    if(s.policy.mode!==mode){const policy=await api<Session['policy']>('/api/permissions',{projectId:s.project_id,subject:'apix',mode,version:s.policy.version});s.policy=policy;}
+    modeDirty=false;
+  }
   if(version!==generation||s.project_id!==projectId)throw new Error('项目已切换，消息尚未发送');
   return api<Session>('/api/assistant/sessions/'+s.id+'/channel-messages',{content,format,attachments,requestId:requestId??crypto.randomUUID()});
 }

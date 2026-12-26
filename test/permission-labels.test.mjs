@@ -109,6 +109,7 @@ test('确认文案讲清来源档位、后果与取消语义',()=>{
   assert.notEqual(fromReadOnly,message);
   assert.match(projectScopeNote,/当前项目/);
   assert.match(projectScopeNote,/项目执行方式/);
+  assert.match(projectScopeNote,/下次发送|发送消息/);
 });
 
 test('取消提升：下拉回到原档且不标记待保存，因此不会写入权限',()=>{
@@ -138,6 +139,17 @@ test('取消提升：下拉回到原档且不标记待保存，因此不会写�
   const readOnlyCancel=resolveModeChange('read_only','full_access',()=>false);
   assert.equal(readOnlyCancel.mode,'read_only');
   assert.equal(readOnlyCancel.dirty,false);
+
+  // 服务端是自动执行时，主对话先切到只读（未发送，dirty=true），再尝试提权并取消：
+  // 必须停在只读，且 dirty 保持 true，防止刷新事件把待应用的受限选择覆盖回自动执行。
+  const pendingReadOnly=resolveModeChange('full_access','read_only',()=>false,false);
+  assert.equal(pendingReadOnly.mode,'read_only');
+  assert.equal(pendingReadOnly.dirty,true);
+  const cancelAfterPending=resolveModeChange(pendingReadOnly.confirmed,'full_access',()=>false,pendingReadOnly.dirty);
+  assert.equal(cancelAfterPending.mode,'read_only');
+  assert.equal(cancelAfterPending.confirmed,'read_only');
+  assert.equal(cancelAfterPending.dirty,true,'取消提升不得丢掉先前尚未应用的受限选择');
+  assert.equal(cancelAfterPending.asked,true);
 });
 
 test('三处显示都从集中映射取文案，源码里不再残留旧标签',()=>{
