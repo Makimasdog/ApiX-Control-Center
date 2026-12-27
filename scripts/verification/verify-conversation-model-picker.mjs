@@ -77,6 +77,7 @@ try{
   await page.locator('#assistant-transcript[data-busy=false]').waitFor();
   await trigger.click();await trigger.fill('manual-id');await trigger.press('Enter');
   await page.locator('#assistant-model [role=status]').filter({hasText:'已保存'}).waitFor();
+  assert.match(await page.locator('#assistant-model [role=status]').innerText(),/尚未验证可用性/);
   const manual=await h.request(path+a.id);assert.equal(manual.settings.model,'manual-id');assert.equal(manual.settings.contextWindow,null);
   await trigger.click();await options.nth(5).waitFor();
   await h.request(path+a.id,{version:manual.version,model:'changed-elsewhere'});
