@@ -246,9 +246,10 @@ export function createScheduling(store: Store, dependencies: {
     if(Date.now()-Date.parse(account.observedAt)>p.quotaMaxAgeMinutes*60000 || account.resetsAt && Date.parse(account.resetsAt)<=Date.now())return 'stale';
     return account.remainingPercent<=account.reservePercent?'insufficient':'known';
   }
+  const effectiveAmountSql="CASE WHEN state='settled' THEN actual WHEN state IN ('reserved','unmeasured') THEN amount END";
   /** 计算已用费用（已结算的实际费用 + 预留的估算费用） */
   function usage(projectId: string, accountId: string | null) {
-    return row<{committed:number}>(`SELECT COALESCE(SUM(CASE WHEN state='settled' THEN actual WHEN state IN ('reserved','unmeasured') THEN amount ELSE 0 END),0) AS committed FROM scheduling_reservations WHERE ${accountId?'account_id=?':'project_id=?'}`,accountId ?? projectId)!.committed;
+    return row<{committed:number}>(`SELECT COALESCE(SUM(${effectiveAmountSql}),0) AS committed FROM scheduling_reservations WHERE ${accountId?'account_id=?':'project_id=?'}`,accountId ?? projectId)!.committed;
   }
   /**
    * check - 综合检查员工是否可执行指定任务
@@ -466,7 +467,7 @@ export function createScheduling(store: Store, dependencies: {
     db.prepare("UPDATE scheduling_attempts SET observed_model=CASE WHEN observed_model IS NULL OR observed_model=? THEN ? ELSE '[mixed models]' END WHERE run_id=?").run(model,model,runId);
   }
   /** 查看项目调度全景（策略、账户、档案、预留记录） */
-  function view(projectId:string) {const p=policy(projectId);const currencies=rows<{currency:string}>("SELECT DISTINCT currency FROM scheduling_reservations WHERE project_id=? AND amount IS NOT NULL AND state!='released'",projectId);return {strategy:'balanced',policy:p,accounts:accounts().map(a=>({...a,source:'manual',confidence:'user_reported',quotaState:quota(a,p),pause:row('SELECT * FROM scheduling_account_pauses WHERE account_id=?',a.id)??null,committedMinor:usage(projectId,a.id)})),profiles:dependencies.employees().map(e=>({employeeId:e.id,...profile(e.id)})),committedMinor:currencies.length>1?null:usage(projectId,null),ledger:rows('SELECT * FROM scheduling_reservations WHERE project_id=? ORDER BY rowid DESC LIMIT 100',projectId)};}
+  function view(projectId:string) {const p=policy(projectId);const currencies=rows<{currency:string|null}>(`SELECT DISTINCT currency FROM scheduling_reservations WHERE project_id=? AND (${effectiveAmountSql}) IS NOT NULL`,projectId);return {strategy:'balanced',policy:p,accounts:accounts().map(a=>({...a,source:'manual',confidence:'user_reported',quotaState:quota(a,p),pause:row('SELECT * FROM scheduling_account_pauses WHERE account_id=?',a.id)??null,committedMinor:usage(projectId,a.id)})),profiles:dependencies.employees().map(e=>({employeeId:e.id,...profile(e.id)})),committedMinor:currencies.length>1?null:usage(projectId,null),ledger:rows('SELECT * FROM scheduling_reservations WHERE project_id=? ORDER BY rowid DESC LIMIT 100',projectId)};}
   /** 获取计划的调度报告（每个任务的画像和决策） */
   function reports(planId:string) {return rows<{task_id:string;body:string;decision:string}>('SELECT s.* FROM scheduling_tasks s JOIN tasks t ON t.id=s.task_id WHERE t.plan_id=?',planId).map(r=>({taskId:r.task_id,profile:JSON.parse(r.body),decision:JSON.parse(r.decision)}));}
   /**
