@@ -1768,6 +1768,58 @@
       ],
       "migrations": []
     },
+    "arena_check_results": {
+      "columns": [
+        {
+          "name": "fingerprint",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "results_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        },
+        {
+          "name": "slot_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "tested_at",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
+    "arena_checks": {
+      "columns": [
+        {
+          "name": "arena_id",
+          "type": "text",
+          "notnull": false,
+          "default": null,
+          "pk": 1
+        },
+        {
+          "name": "commands_json",
+          "type": "text",
+          "notnull": true,
+          "default": null,
+          "pk": 0
+        }
+      ],
+      "migrations": []
+    },
     "arena_slots": {
       "columns": [
         {

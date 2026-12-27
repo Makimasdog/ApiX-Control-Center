@@ -3,8 +3,18 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { compareArenaSlots } from '../src/coordination/arena.mjs';
 import { git } from '../src/projects/git.mjs';
 import { startDeliveryFixture } from './delivery-fixture.mjs';
+
+test('Arena 同币种比实付，未知或异币跳过费用，完全相同并列', () => {
+  const a = { id: 'a', status: 'completed', testStatus: 'passed', diffFingerprint: 'a', reportedCurrency: 'USD', reportedCostMinor: 20, durationMs: 5, filesAdded: 1, filesModified: 0, filesDeleted: 0, linesAdded: 1, linesDeleted: 0 };
+  const b = { ...a, id: 'b', reportedCostMinor: 0, durationMs: 10 };
+  assert.deepEqual(compareArenaSlots([a, b]).slotIds, ['b']);
+  assert.deepEqual(compareArenaSlots([a, { ...b, reportedCurrency: 'CNY' }]).slotIds, ['a']);
+  assert.deepEqual(compareArenaSlots([a, { ...b, reportedCostMinor: null }]).slotIds, ['a']);
+  assert.deepEqual(compareArenaSlots([a, { ...a, id: 'b' }]).slotIds, ['a', 'b']);
+});
 
 async function createArenaFakeClis(dir) {
   const codexFile = join(dir, 'arena-fake-codex.mjs');
@@ -122,11 +132,16 @@ console.log('arena verify passed');
     testCommand: 'node verify.mjs && rm -rf /',
   }, 400);
 
+  await h.request(baseUrl, {
+    prompt: '拒绝链式检查', employeeIds: [codexEmp.id, piEmp.id], checks: ['node verify.mjs && node other.js'],
+  }, 400);
+
   // 1. 创建草稿（Codex 给预估上限 250 分，Pi 留空 -> 必须保持未知，不伪造为 0）
   const draft = await h.request(baseUrl, {
     prompt: '实现 solution.js 中的 answer = 42',
     employeeIds: [codexEmp.id, piEmp.id],
     testCommand: 'node verify.mjs',
+    checks: ['node --check solution.js'],
     currency: 'USD',
     totalLimitMinor: 500,
     slotEstimates: {
@@ -186,13 +201,35 @@ console.log('arena verify passed');
   assert.equal(await readFile(join(h.project, 'solution.js'), 'utf8'), 'export const answer = -1;\n');
 
   // 4. 运行统一测试
-  const tested = await h.request(`${baseUrl}/${draft.arena.id}/test`, {});
+  const testUrl = `${baseUrl}/${draft.arena.id}/test`;
+  const permission = { confirmed: true, snapshotHash: current.arena.snapshotHash };
+  assert.deepEqual(current.recommendation.slotIds, []);
+  await h.request(testUrl, {}, 400);
+  await h.request(testUrl, { ...permission, snapshotHash: 'wrong' }, 400);
+  await h.request(testUrl, { ...permission, testCommand: 'node other.js' }, 400);
+  await h.request(testUrl, { ...permission, slotId: 'foreign' }, 400);
+  await h.request(`/api/projects/${otherProject.id}/arenas/${draft.arena.id}/test`, permission, 400);
+  await h.request('/api/permissions', { projectId: h.projectId, subject: 'apix', mode: 'read_only', version: 3 });
+  await h.request(testUrl, permission, 400);
+  await h.request('/api/permissions', { projectId: h.projectId, subject: 'apix', mode: 'full_access', version: 4 });
+  assert.ok((await h.request(`${baseUrl}/${draft.arena.id}`)).slots.every((s) => !s.results.length));
+  const tested = await h.request(testUrl, permission);
   const testedCodex = tested.slots.find((s) => s.id === codexSlot.id);
   const testedPi = tested.slots.find((s) => s.id === piSlot.id);
   assert.equal(testedCodex.testStatus, 'passed');
   assert.equal(testedCodex.testExitCode, 0);
   assert.equal(testedPi.testStatus, 'failed');
   assert.equal(testedPi.testExitCode, 1);
+
+  assert.deepEqual(tested.recommendation.slotIds, [codexSlot.id]);
+  assert.deepEqual(testedPi.results.map((r) => r.exitCode), [1, 0]);
+  assert.match(testedPi.results[0].output, /expected answer/);
+  assert.ok(testedCodex.results.every((r) => Number.isFinite(r.durationMs)));
+  await writeFile(join(piSlot.worktreePath, 'solution.js'), 'export const answer = 42;\n');
+  const stale = await h.request(`${baseUrl}/${draft.arena.id}`);
+  assert.equal(stale.slots[1].testStatus, 'stale');
+  assert.deepEqual(stale.recommendation.slotIds, []);
+  await writeFile(join(piSlot.worktreePath, 'solution.js'), 'export const answer = 0; // pi-fail\n');
 
   // 5. 获取真实 Diff
   const diffA = await h.request(`${baseUrl}/${draft.arena.id}/slots/${codexSlot.id}/diff`);
@@ -215,6 +252,7 @@ console.log('arena verify passed');
   const cleanPreview = await h.request(`${baseUrl}/${draft.arena.id}/slots/${codexSlot.id}/preview-apply`, {});
   assert.equal(cleanPreview.canApply, true);
   await h.request(`${baseUrl}/${draft.arena.id}/slots/${codexSlot.id}/apply`, { confirmed: false }, 400);
+  await h.request(`${baseUrl}/${draft.arena.id}/slots/${codexSlot.id}/apply`, { confirmed: true }, 400);
   const applied = await h.request(`${baseUrl}/${draft.arena.id}/slots/${codexSlot.id}/apply`, {
     confirmed: true,
     previewHash: cleanPreview.previewHash,
@@ -222,6 +260,12 @@ console.log('arena verify passed');
   });
   assert.equal(applied.arena.status, 'applied');
   assert.ok(applied.arena.appliedCommit);
+  const history = await h.request(baseUrl);
+  assert.deepEqual(history.arenas[0].recommendation.slotIds, []);
+  assert.equal(history.leaderboard[0].employeeId, codexEmp.id);
+  assert.equal(history.leaderboard[0].wins, 1);
+  assert.equal(history.arenas[0].slots[0].results.length, 2);
+  assert.deepEqual((await h.request(`/api/projects/${otherProject.id}/arenas`)).leaderboard, []);
   assert.match(await readFile(join(h.project, 'solution.js'), 'utf8'), /codex-pass/);
   assert.equal((await readFile(join(h.project, 'added-a.txt'), 'utf8')).replace(/\r\n/g, '\n'), 'scheme-a\n');
 
