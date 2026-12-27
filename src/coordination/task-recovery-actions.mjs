@@ -1,4 +1,4 @@
-import {relayPreview} from './task-relay.mjs';
+import {relayPreview, relayDigest} from './task-relay.mjs';
 import {redactHandoffText} from '../../dist/src/agents/session-handoff.js';
 import {isSubagent} from '../../dist/src/coordination/permissions.js';
 
@@ -326,7 +326,8 @@ export function createTaskRecoveryActions(deps) {
     const git = task.workspace_path ? null : await deps.gitStatus(task.project_id).catch(() => null);
     const check = row('SELECT body FROM autonomy_checks WHERE task_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1', task.id, state.latestRun?.id ?? null);
     const brief = task.plan_id && row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
-    const preview = relayPreview({task, state, target, delivery, git, checks: parseJson(check?.body, null),
+    const mandatory = task.plan_id ? await deps.relayContext(task, employeeId) : '';
+    const preview = relayPreview({task, state, target, delivery, git, mandatory, checks: parseJson(check?.body, null),
       requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : ''});
     if (input.action === 'relay-preview') return {...preview, target: target.name, plan: Boolean(task.plan_id)};
     if (input.authorized !== true) fail('请明确授权目标 Agent 接手', 'CONFIRMATION_REQUIRED');
@@ -335,7 +336,8 @@ export function createTaskRecoveryActions(deps) {
     if (input.fingerprint !== preview.fingerprint || current.updatedAt !== state.updatedAt || current.latestRun?.id !== state.latestRun?.id) fail('来源、目标或工作区已变化，请重新预览', 'RELAY_STALE', 409);
     const draft = typeof input.draft === 'string' ? redactHandoffText(input.draft.trim()).text : '';
     if (!draft || draft.length > preview.maxLength) fail('请核对接力内容及长度');
-    return doRetry(task, {employeeId}, current, {prompt: preview.source + '\n\n' + draft, delivery});
+    const prompt = preview.source + '\n\n' + draft;
+    return doRetry(task, {employeeId}, current, {prompt, delivery, digest: relayDigest(employeeId, prompt, mandatory)});
   }
 
   async function doRetry(task, input, state, relayData) {
@@ -377,7 +379,7 @@ export function createTaskRecoveryActions(deps) {
         reviewed: true,
         confirmedStopped: confirmedForBackend,
         ...(input.continuation ? {continuation: input.continuation} : {}),
-      }, 'user', prompt);
+      }, 'user', prompt, relayData?.digest);
       closeGatesForTask(task.id, '已重新发起恢复任务，原失败待办收起', task.project_id);
       try { pumpTasks(); } catch { /* 调度泵失败由轮询兜底 */ }
       return {

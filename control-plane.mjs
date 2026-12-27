@@ -94,6 +94,7 @@ import { normalizeWorkerEvent } from "./dist/src/agents/worker-events.js";
 import { createAgentMailbox } from "./dist/src/messaging/agent-mailbox.js";
 import { activityInsights } from "./dist/src/agents/activity-insights.js";
 import { createEmployeeInsights } from "./dist/src/agents/employee-insights.js";
+import {mandatoryRelayContext, relayDigest} from './src/coordination/task-relay.mjs';
 import { workerPrompt } from "./dist/src/agents/worker-context.js";
 import {createScheduling,overlaps,taskProfile} from './dist/src/coordination/scheduling.js';
 import { consultClaude } from './src/models/consultation.mjs';
@@ -677,7 +678,18 @@ async function launch(task) {
   let skipGitRepoCheck;
   try {
     if(task.recovery_fingerprint){const actual=task.workspace_path?(await codeHandoffs.inspect(task)).fingerprint:'head:'+(await projectSourceVersion(sourcePath,dataDir));if(actual!==task.recovery_fingerprint)throw new Error('恢复检查后工作区或源仓库已变化，请重新检查并批准');}
-    const workerInstructions=await projectIo('projectInstructions',[sourcePath,projectMemory.settings(task.project_id)]);if(workerInstructions.length)context.push({priority:'required',text:JSON.stringify(workerInstructions)});({prompt,truncated,requiredTruncated,promptPressure}=workerPrompt(task.prompt,approvedContext,context));
+    const relay = task.plan_id && row("SELECT payload FROM apix_ledger WHERE project_id=? AND aggregate_id=? AND kind='task.relay_authorized' ORDER BY sequence DESC LIMIT 1",task.project_id,task.id);
+    if (!relay && task.plan_id && task.prompt.startsWith('跨 Agent 接力 · 来源 ')) throw new Error('旧接力任务缺少完整上下文授权，请重新预览');
+    if (relay) {
+      // 接力的完整输入只来自核准正文与可见约束，不能再合并普通计划的原需求或参考资料。
+      const mandatory = await relayContext(task, task.employee_id);
+      if (JSON.parse(relay.payload).digest !== relayDigest(task.employee_id, task.prompt, mandatory)) throw new Error('接力内容或强制约束已变化，请重新预览并授权');
+      ({prompt,truncated,requiredTruncated,pressure:promptPressure}=workerPrompt(task.prompt,mandatory,[]));
+    } else {
+      const workerInstructions=await projectIo('projectInstructions',[sourcePath,projectMemory.settings(task.project_id)]);
+      if(workerInstructions.length)context.push({priority:'required',text:JSON.stringify(workerInstructions)});
+      ({prompt,truncated,requiredTruncated,promptPressure}=workerPrompt(task.prompt,approvedContext,context));
+    }
     assertStarting();cwd=await workspaceFor(task,project,assertStarting);
     skipGitRepoCheck=task.runtime==='codex'&&!(await gitRoot(cwd));assertStarting();
     const waiting=executionControl.admission(row('SELECT * FROM tasks WHERE id=?',task.id));
@@ -2287,7 +2299,7 @@ export function settleSchedulingCost(projectId,input){const result=scheduling.se
  * 4. 人工确认（unknown 状态需确认已停止）
  * 5. 创建新审批并启动
  */
-export async function recoverTask(id,input,source='user',repairPrompt) {
+export async function recoverTask(id,input,source='user',repairPrompt,approvedRelayDigest) {
   if(input.useExistingAuthorization===true&&source==='user'){
     const projectId=row('SELECT project_id FROM tasks WHERE id=?',id)?.project_id;
     const employeeId=repairEmployee(projectId,id);
@@ -2317,7 +2329,7 @@ export async function recoverTask(id,input,source='user',repairPrompt) {
   if(input.continuation==='native'){if(source!=='user'||input.resumeFromRunId!==checked.latestRun?.id)throw new Error('请明确选择当前运行作为延续来源');runtimeController.continuation(task.id,input.resumeFromRunId,input.employeeId??task.employee_id);}else db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=?').run(task.id);
   if(checked.latestRun?.status==='unknown'){db.prepare("UPDATE runs SET status='cancelled',status_source='user-recovery-confirmed',ended_at=? WHERE id=?").run(now(),checked.latestRun.id);scheduling.settle(checked.latestRun.id,null);}
   db.prepare("UPDATE agent_messages SET status='rejected',error='旧运行已结束，恢复时不重放旧指导',completed_at=? WHERE target_task_id=? AND status IN ('queued','delivered','processing')").run(now(),id);
-  let approved;try{approved=coordinator.authorizeRetry(id,{...input,workspaceFingerprint},source,repairPrompt);}catch(error){db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=?').run(task.id);throw error;}
+  let approved;try{approved=coordinator.authorizeRetry(id,{...input,workspaceFingerprint},source,repairPrompt,approvedRelayDigest);}catch(error){db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=?').run(task.id);throw error;}
   let failure=null;
   try{(await resolveApproval(approved.approvalId,true));}catch(e){failure=String(e.message);}
   resumeBlocked(task.plan_id);
@@ -2325,6 +2337,19 @@ export async function recoverTask(id,input,source='user',repairPrompt) {
   return {session:coordinator.sessionDetails(approved.sessionId),failure};
 }
 // 异常恢复与看板就地处理：集中复用现有进程句柄、交付检查与重试授权，不绕过权限与审批状态机
+async function relayContext(task, employeeId) {
+  const project = row('SELECT path FROM projects WHERE id=?', task.project_id);
+  const repository = task.repository_id && row('SELECT path FROM project_repositories WHERE id=? AND project_id=?', task.repository_id, task.project_id);
+  const instructions = await projectIo('projectInstructions', [repository?.path ?? project.path, projectMemory.settings(task.project_id)]);
+  const brief = row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
+  return mandatoryRelayContext({
+    instructions, requirements: JSON.parse(brief.requirements_json),
+    policy: permissions.decision(task.project_id, employeeId),
+    profile: row('SELECT constraints FROM project_profiles WHERE project_id=?', task.project_id),
+    architecture: autonomy.context(task.id), role: scheduling.roleProfile(employeeId).rolePrompt,
+  });
+}
+
 const taskRecoveryActions=createTaskRecoveryActions({
   db,row,rows,now,permissions,runtimeController,scheduling,decisionGates,changeBus,
   isManagedActive:id=>!!id&&(running.has(id)||preparingRuns.has(id)||runtimeController.isActive(id)),
@@ -2332,7 +2357,7 @@ const taskRecoveryActions=createTaskRecoveryActions({
     ? createAgentSessionTurn({projectId:input.projectId,agentId:input.employeeId,prompt:input.prompt},linkSource)
     : createTask(input),
   gitStatus:projectId=>projectGit.getStatus(projectId),
-  recoverTask:(id,input,source,repairPrompt)=>recoverTask(id,input,source,repairPrompt),
+  recoverTask, relayContext,
   inspectTaskDelivery:(id)=>inspectTaskDelivery(id),
   recordTask:(...args)=>coordinator.recordTask(...args),
   appendMessageEvent:(...args)=>appendMessageEvent(...args),

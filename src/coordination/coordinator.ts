@@ -861,7 +861,7 @@ export function createCoordinator(deps: Dependencies) {
    * @param repairPrompt - 修复指令（可选）
    * @returns 审批 ID 和会话 ID
    */
-  function authorizeRetry(taskId:string,input:Record<string,unknown>,source:'user'|'policy'='user',repairPrompt?:string) {
+  function authorizeRetry(taskId:string,input:Record<string,unknown>,source:'user'|'policy'='user',repairPrompt?:string,relayDigest?:string) {
     const {s,task,employee}=assertRetry(taskId,input);
     if(source==='policy' && (!workflow.get(s.project_id).enabled || !workflow.get(s.project_id).employeeIds.includes(employee.id) || permissions.decision(s.project_id,employee.id)!=='allow'))throw new Error('自动修复员工授权已失效');
     const prompt=repairPrompt===undefined?task.prompt:text(repairPrompt,10000);
@@ -873,6 +873,7 @@ export function createCoordinator(deps: Dependencies) {
       db.prepare("UPDATE approvals SET status='revoked',resolved_at=? WHERE task_id=? AND status IN ('pending','approved')").run(now(),task.id);
       db.prepare("UPDATE tasks SET prompt=?,employee_id=?,runtime=?,status='awaiting_approval',queue_reason=NULL,recovery_fingerprint=?,delivery_commit=NULL,delivery_fingerprint=NULL,updated_at=? WHERE id=?").run(prompt,employee.id,employee.runtime,typeof input.workspaceFingerprint==='string'?input.workspaceFingerprint:null,now(),task.id);
       db.prepare('INSERT INTO approvals(id,task_id,action,status,created_at,target_path,prompt_hash) VALUES (?,?,?,?,?,?,?)').run(approvalId,task.id,'start-agent-in-project','pending',now(),repository?.path ?? project.path,createHash('sha256').update(prompt).digest('hex'));
+      if (relayDigest) memory.append(s.project_id,task.id,'task.relay_authorized',{approvalId,digest:relayDigest},'user');
       turn(s,source==='user'?'user':'apix','retry_approved',source==='policy'?`ApiX 已安排 ${employee.name} 修复当前任务，保留已有代码；修复进度、运行记录和验证结果见工作详情。`:`检查工作区和原进程后，用户重新批准员工 ${employee.name} 执行修复：${prompt}`);checkpoint(s.id);
     });
     return {approvalId,sessionId:s.id};
