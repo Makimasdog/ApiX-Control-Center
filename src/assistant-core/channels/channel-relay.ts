@@ -1,3 +1,4 @@
+import {createMobileTasks, type MobileRuntime} from './mobile-tasks.js';
 import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {object, type Store} from '../../coordination/contracts.js';
@@ -48,7 +49,10 @@ function channelConfigs(raw: string, env: NodeJS.ProcessEnv) {
     if (accounts.has(account) || credentials.has(credential)) throw new Error('同一渠道账号或令牌只能配置一次');
     accounts.add(account);
     credentials.add(credential);
-    return {channel, accountId, projectId, conversationId, peerId, token};
+    const {mobileTasks} = input;
+    if (mobileTasks !== undefined && (channel !== 'telegram' || conversationId !== peerId ||
+        (mobileTasks !== 'view' && mobileTasks !== 'control'))) throw new Error('手机任务仅支持指定用户私聊');
+    return {channel, accountId, projectId, conversationId, peerId, token, mobileTasks};
   });
 }
 
@@ -56,6 +60,7 @@ export function createChannelRelay(
   {db, row, rows, now}: Store,
   assistant: ChannelAssistant,
   fetcher: typeof fetch = fetch,
+  runtime?: MobileRuntime,
 ) {
   ensureModuleSchema(db, "assistant-core-channels");
   let lifecycle: AbortController | undefined;
@@ -112,6 +117,10 @@ export function createChannelRelay(
     const claim = db.prepare('INSERT OR IGNORE INTO assistant_channel_deliveries VALUES (?,?,?,?)')
       .run(route, message.id, reply ? 'sending' : 'no_reply', now());
     if (!claim.changes || !reply) return;
+    await deliver(adapter, route, message, reply, signal);
+  }
+
+  async function deliver(adapter: RemoteAdapter, route: string, message: RemoteMessage, reply: string, signal: AbortSignal) {
     // 未知出站结果保留给所有者核对，重启后不重复投递。
     let state = 'sent';
     try { await adapter.send(message, reply, signal); }
@@ -124,6 +133,7 @@ export function createChannelRelay(
     const adapter = adapters[config.channel](config, fetcher);
     db.prepare('INSERT OR IGNORE INTO assistant_channel_routes(route_key) VALUES (?)').run(route);
     let cursor = row<{cursor: string}>('SELECT cursor FROM assistant_channel_routes WHERE route_key=?', route)!.cursor;
+    const mobile = config.mobileTasks && runtime ? createMobileTasks({db,row,rows,now}, config, runtime, route) : null;
     while (!signal.aborted) {
       let wait = config.channel === 'discord' ? 5000 : 1000;
       try {
@@ -131,7 +141,16 @@ export function createChannelRelay(
         for (const item of batch.updates) {
           signal.throwIfAborted();
           const message = await adapter.normalize(item, signal);
-          if (message) await relay(config, adapter, route, message, signal);
+          if (!message) continue;
+          if (!mobile) await relay(config, adapter, route, message, signal);
+          else if (mobile.claim(message.id)) {
+            const reply = await mobile.handle(message).catch(() => '操作未确认，请在看板核对状态，勿重复发送。');
+            await deliver(adapter, route, message, reply, signal);
+          }
+        }
+        for (const notice of mobile?.completed() ?? []) {
+          signal.throwIfAborted();
+          if (mobile!.claim(notice.id)) await deliver(adapter, route, notice, notice.text, signal);
         }
         if (batch.cursor !== cursor) {
           db.prepare('UPDATE assistant_channel_routes SET cursor=? WHERE route_key=?').run(batch.cursor, route);
@@ -154,6 +173,7 @@ export function createChannelRelay(
     try {
       const configs = channelConfigs(raw, env);
       for (const config of configs) {
+        if (config.mobileTasks && !runtime) throw new Error('手机任务运行接口未配置');
         if (!row('SELECT id FROM projects WHERE id=?', config.projectId)) throw new Error('渠道目标项目不存在');
       }
       lifecycle = new AbortController();

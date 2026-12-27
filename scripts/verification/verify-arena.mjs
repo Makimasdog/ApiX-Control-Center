@@ -82,8 +82,12 @@ console.log('ok');
   if (await page.locator('#main-navigation').evaluate((el) => el.inert)) {
     await page.locator('#navigation-toggle').click();
   }
-  await page.locator(`#sidebar-projects [data-select-project="${projectId}"]`).click();
-  await page.waitForFunction((id) => localStorage.getItem('apix.selectedProject') === id, projectId).catch(() => {});
+  await page.locator(`#sidebar-projects [data-select-project="${projectId}"]`).waitFor({ state: 'attached' });
+  // 项目名先于异步刷新完成，等待选择回执，避免迟到的页面导航关闭 Arena。
+  const selected = await page.evaluate((id) => new Promise((resolve) => {
+    document.dispatchEvent(new CustomEvent('apix:select-project', { detail: { id, resolve } }));
+  }), projectId);
+  assert.equal(selected, true);
   await page.locator('#ws-side-project-name').filter({ hasText: 'Arena 浏览器验收' }).waitFor();
 
   // 点击侧栏「任务与协作 -> Arena 方案比较」进入 Arena
@@ -92,15 +96,17 @@ console.log('ok');
   await page.locator('[data-arena-action="open-create"]').click();
   // 显式只勾选 codex 与 pi（本验收注入的模拟 CLI），避免默认选中未模拟的运行时
   const empCount = await page.locator('input[data-arena-emp]').count();
+  const remaining = new Set(['codex', 'pi']);
   for (let i = 0; i < empCount; i++) {
     const chk = page.locator('input[data-arena-emp]').nth(i);
-    const labelText = (await chk.locator('xpath=ancestor::div[contains(@class,"arena-agent-option")]').innerText()).toLowerCase();
-    const want = labelText.includes('codex') || /\bpi\b/.test(labelText);
+    const runtime = await chk.locator('..').locator('.arena-mono').innerText();
+    const want = remaining.delete(runtime.trim().toLowerCase());
     if (want && !(await chk.isChecked())) await chk.check();
     else if (!want && (await chk.isChecked())) await chk.uncheck();
   }
   await page.locator('#arena-draft-prompt').fill('将 app.js 的 v 改为 42');
   await page.locator('#arena-draft-test').fill('node check.mjs');
+  await page.locator('#arena-checks').fill('node --check app.js');
   await page.locator('[data-arena-action="create-draft"]').click();
   await page.locator('#arena-auth-confirm').waitFor();
 
@@ -116,8 +122,60 @@ console.log('ok');
   }, undefined, { timeout: 35000 });
 
   // 运行统一测试并加载 Diff
+  await page.locator('[data-arena-action="blind"]').click();
+  assert.doesNotMatch(await page.locator('#arena-root').innerText(), /codex|\bpi\b/i);
+  assert.match(await page.locator('.arena-table').innerText(), /匿名 A/);
+  const checkPair = async () => {
+    const displayed = await page.locator('[data-arena-diff-slot]').evaluateAll((buttons) => buttons.map((b) => b.dataset.arenaDiffSlot));
+    assert.equal(displayed.length, 2);
+    assert.deepEqual(await Promise.all(['a', 'b'].map((side) => page.locator('#arena-diff-select-' + side).inputValue())), displayed);
+  };
+  await checkPair();
+  const first = await page.evaluate(async (id) => (await (await fetch(`/api/projects/${id}/arenas`)).json()).arenas[0], projectId);
+  const winner = first.slots.find((slot) => slot.runtime === 'codex');
+  const firstRow = page.locator(`[data-arena-select="${first.arena.id}"]`);
+  await page.locator('[data-arena-action="open-create"]').click();
+  await page.locator('#arena-draft-prompt').fill('切场用草稿');
+  await page.locator('[data-arena-action="create-draft"]').click();
+  await page.locator('#arena-auth-confirm').waitFor();
+  const refreshed = page.waitForResponse((res) => res.url().endsWith('/' + first.arena.id + '/refresh'), { timeout: 45000 });
+  await firstRow.click();
+  await checkPair();
+  await refreshed;
+  await checkPair();
+  await page.locator('[data-arena-action="refresh"]').click();
+  await page.locator('[data-arena-action="refresh"]:enabled').waitFor({ timeout: 45000 });
+  await checkPair();
+  page.once('dialog', (dialog) => dialog.dismiss());
   await page.locator('[data-arena-action="run-tests"]').click();
-  await page.locator('.arena-table .arena-badge-passed').first().waitFor({ timeout: 15000 });
+  assert.equal(await page.locator('.arena-table .arena-badge-passed').count(), 0);
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('[data-arena-action="run-tests"]').click();
+  await page.locator('.arena-table td > .arena-badge-passed').waitFor({ timeout: 15000 });
+  assert.match(await page.locator('[data-arena-recommendation]').innerText(), /推荐 匿名/);
+  assert.match(await page.locator('.arena-table').innerText(), /2\/2 项通过/);
+  const assertStale = async () => {
+    assert.match(await page.locator('[data-arena-recommendation]').innerText(), /暂不推荐/);
+    assert.equal(await page.locator('.arena-table .arena-badge-stale').count(), 1);
+    assert.doesNotMatch(await page.locator('.arena-table').innerText(), /2\/2 项通过/);
+  };
+  const source = join(winner.worktreePath, 'app.js');
+  await writeFile(source, 'export const v = 43; // diff-change\n');
+  await page.locator(`[data-arena-diff-slot="${winner.id}"]`).click();
+  await page.locator('.arena-diff-code').filter({ hasText: 'diff-change' }).first().waitFor();
+  await assertStale();
+  await writeFile(source, 'export const v = 42; // rechecked\n');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('[data-arena-action="run-tests"]').click();
+  await page.locator('.arena-table td > .arena-badge-passed').waitFor({ timeout: 45000 });
+  assert.match(await page.locator('[data-arena-recommendation]').innerText(), /推荐 匿名/);
+  await writeFile(source, 'export const v = 44; // preview-change\n');
+  await page.locator(`[data-arena-preview-slot="${winner.id}"]`).click();
+  await page.locator('#arena-apply-preview').filter({ hasText: 'preview-change' }).waitFor({ timeout: 45000 });
+  await assertStale();
+  await page.locator('[data-arena-action="blind"]').click();
+  await checkPair();
+  assert.match(await page.locator('.arena-table').innerText(), /codex/i);
   await page.locator('[data-arena-action="load-diffs"]').click();
   await page.locator('.arena-diff-line-add').first().waitFor({ timeout: 10000 });
 

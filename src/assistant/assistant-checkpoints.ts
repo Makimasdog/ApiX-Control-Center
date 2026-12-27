@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import type {Store} from '../coordination/contracts.js';
+import {taskVersions, taskSelection} from './task-restore.js';
 import {ToolError} from './tool-governance.js';
 
 export const checkpointLimits = {
@@ -196,6 +197,14 @@ function safeProjectFilePath(root: string, relPath: string): string {
   const target = resolve(resolvedRoot, normalized);
   if (target !== resolvedRoot && !target.startsWith(resolvedRoot + sep)) {
     throw new ToolError('PATH_OUTSIDE_PROJECT', '目标路径超出项目根目录', 'correct_input', {}, 400);
+  }
+  let cursor = resolvedRoot;
+  for (const part of normalized.split('/')) {
+    cursor = join(cursor, part);
+    const stat = lstatSync(cursor, {throwIfNoEntry:false});
+    if (stat?.isSymbolicLink() || (stat && (cursor === target ? !stat.isFile() : !stat.isDirectory()))) {
+      throw new ToolError('INVALID_PATH', '路径含链接或文件类型已变化', 'correct_input', {}, 409);
+    }
   }
   return target;
 }
@@ -590,6 +599,7 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       currentHead: readGitHeadReadOnly(deps.rootFor(s.project_id)),
       limits: checkpointLimits,
       checkpoints: summaries,
+      taskVersions: taskVersions(deps,s),
     };
   }
 
@@ -740,18 +750,20 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
     s: SessionRow,
     targetId: string,
     input: {file?: string; compareTo?: string} = {},
+    task?: ReturnType<typeof taskSelection>,
   ) {
     const manifest = readManifest(s.project_id, s.id);
-    const target = findCheckpoint(manifest, targetId);
-    const baseline = resolveBaseline(manifest, target, input.compareTo);
+    const checkpoint = task ? null : findCheckpoint(manifest, targetId);
+    const baseline = checkpoint ? resolveBaseline(manifest, checkpoint, input.compareTo) : null;
+    const selected = new Map(task?.files.map(f=>[f.path,f]));
     const ws = scanWorkspace(s.project_id, false);
     const root = deps.rootFor(s.project_id);
     const policy = deps.policyFor(s.project_id);
     const singleFile = input.file ? normalizeRelPath(input.file) : null;
 
-    const candidateSet = singleFile
+    const candidateSet = task ? new Set(selected.keys()) : singleFile
       ? new Set([singleFile])
-      : new Set([...Object.keys(target.files), ...Object.keys(ws.files), ...(baseline ? Object.keys(baseline.files) : [])]);
+      : new Set([...Object.keys(checkpoint!.files), ...Object.keys(ws.files), ...(baseline ? Object.keys(baseline.files) : [])]);
     const sortedPaths = [...candidateSet].sort();
 
     const files: RestorePreviewFile[] = [];
@@ -768,7 +780,15 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       }
 
       const skippedWs = ws.skipped.find(item => item.path === rel);
-      const tEntry = target.files[rel];
+      const revision = selected.get(rel);
+      if (revision) {
+        const abs = safeProjectFilePath(root,rel);
+        if (normalizeRelPath(rel)!==rel || rel.split('/').some(part=>EXCLUDED_DIRS.has(part.toLowerCase())) ||
+            skippedWs || (!ws.files[rel] && existsSync(abs))) {
+          throw new ToolError('OUTSIDE_SCOPE','所选文件超出检查点备份范围','correct_input',{},409);
+        }
+      }
+      const tEntry = checkpoint?.files[rel];
       const wEntry = ws.files[rel];
       const bEntry = baseline?.files[rel];
 
@@ -783,10 +803,10 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       }
 
       const currentSha = wEntry?.sha256 ?? null;
-      const targetSha = tEntry?.sha256 ?? null;
-      const baselineSha = bEntry?.sha256 ?? null;
+      const targetSha = revision ? revision.original : tEntry?.sha256 ?? null;
+      const baselineSha = revision ? revision.delivered : bEntry?.sha256 ?? null;
 
-      if (currentSha === targetSha) {
+      if (!revision && currentSha === targetSha) {
         if (singleFile) {
           files.push({
             path: rel, action: 'keep', status: 'unchanged',
@@ -798,7 +818,7 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       }
 
       // 检查目标 blob 是否存在
-      if (targetSha && !readBlob(s.project_id, targetSha)) {
+      if (!revision && targetSha && !readBlob(s.project_id, targetSha)) {
         files.push({
           path: rel, action: 'skip', status: 'missing_blob',
           reason: '目标检查点缺少该文件快照内容，无法还原', protected: true,
@@ -811,7 +831,7 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       // 1) 目标不存在而当前存在（新增文件）：若基线里也没有，说明是人工新增的未跟踪文件 → 保护不删！
       // 2) 目标与当前不同，且基线存在且当前不等于基线 → 说明检查点后有人工编辑 → 保护不覆盖！
       const isManuallyAdded = !targetSha && !!currentSha && !baselineSha;
-      const isModifiedSinceBaseline = !!baseline && currentSha !== baselineSha;
+      const isModifiedSinceBaseline = (!!baseline || !!revision) && currentSha !== baselineSha;
       const isConflict = isManuallyAdded || isModifiedSinceBaseline;
 
       let previewDiff: string | null = null;
@@ -820,7 +840,7 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       if (includeDiff && !wEntry?.binary && !tEntry?.binary) {
         try {
           const curBuf = currentSha ? readFileSync(safeProjectFilePath(root, rel)) : null;
-          const tgtBuf = targetSha ? readBlob(s.project_id, targetSha) : null;
+          const tgtBuf = revision ? Buffer.from(revision.content ?? '') : targetSha ? readBlob(s.project_id, targetSha) : null;
           const computed = unifiedTextDiff(curBuf ? curBuf.toString('utf8') : '', tgtBuf ? tgtBuf.toString('utf8') : '');
           previewDiff = computed.diff;
           diffTruncated = computed.truncated;
@@ -865,19 +885,19 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
     return {
       sessionId: s.id,
       projectId: s.project_id,
-      checkpointId: target.id,
-      label: target.label,
-      phase: target.phase,
-      turnId: target.turnId,
+      checkpointId: targetId,
+      label: task?.label ?? checkpoint!.label,
+      phase: task ? 'manual' : checkpoint!.phase,
+      turnId: task?.taskId ?? checkpoint!.turnId,
       baselineCheckpointId: baseline?.id ?? null,
-      scope: singleFile ? 'single_file' as const : 'full_checkpoint' as const,
+      scope: task ? 'task' as const : singleFile ? 'single_file' as const : 'full_checkpoint' as const,
       file: singleFile,
       files,
       restorableCount,
       conflictCount,
       unchangedCount,
       skippedCount,
-      canRestore: !permissionWarning && (restorableCount > 0 || conflictCount > 0),
+      canRestore: !permissionWarning && (task ? restorableCount === selected.size : restorableCount > 0 || conflictCount > 0),
       permissionMode: policy.mode,
       permissionWarning,
     };
@@ -901,7 +921,11 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
     const s = resolveSession(sessionId, typeof input.projectId === 'string' ? input.projectId : undefined);
     const file = typeof input.file === 'string' && input.file.trim() ? input.file.trim() : undefined;
     const compareTo = typeof input.compareTo === 'string' && input.compareTo.trim() ? input.compareTo.trim() : undefined;
-    return computePreview(s, checkpointId, {file, compareTo});
+    if ('paths' in input && !checkpointId.startsWith('task-')) {
+      throw new ToolError('INVALID_SELECTION','多文件选择仅限任务交付版本','correct_input',{},400);
+    }
+    const task = checkpointId.startsWith('task-') ? taskSelection(deps,s,checkpointId,input) : undefined;
+    return computePreview(s, checkpointId, {file, compareTo}, task);
   }
 
   function restore(sessionId: string, checkpointId: string, input: Record<string, unknown> = {}) {
@@ -922,9 +946,16 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
       ? input.expectedCurrent as Record<string, string | null>
       : null;
 
-    const preview = computePreview(s, checkpointId, {file, compareTo});
-    const manifest = readManifest(s.project_id, s.id);
-    const target = findCheckpoint(manifest, checkpointId);
+    if ('paths' in input && !checkpointId.startsWith('task-')) {
+      throw new ToolError('INVALID_SELECTION','多文件选择仅限任务交付版本','correct_input',{},400);
+    }
+    const task = checkpointId.startsWith('task-') ? taskSelection(deps,s,checkpointId,input) : undefined;
+    const preview = computePreview(s, checkpointId, {file, compareTo},task);
+    if (task && (!preview.canRestore || !expectedCurrent || Object.keys(expectedCurrent).length!==task.files.length ||
+        preview.files.some(f=>expectedCurrent[f.path]!==f.currentSha256))) {
+      throw new ToolError('RESTORE_CONFLICT','所选文件有冲突或预览已变化，未执行恢复，请重新预览','correct_input',{},409);
+    }
+    const target = task ?? findCheckpoint(readManifest(s.project_id, s.id), checkpointId);
     const root = deps.rootFor(s.project_id);
 
     const candidates = preview.files.filter(f => {
@@ -969,10 +1000,10 @@ export function createAssistantCheckpoints(deps: CheckpointDeps) {
           continue;
         }
         if (item.action === 'restore' && item.targetSha256) {
-          const data = readBlob(s.project_id, item.targetSha256);
+          const data = task ? Buffer.from(task.files.find(f=>f.path===item.path)!.content!) : readBlob(s.project_id, item.targetSha256);
           if (!data) throw new Error('快照内容缺失或校验失败');
           if (bytes + data.length > checkpointLimits.maxPreviewBytes) throw new Error('单次恢复体积超过 32 MiB 上限');
-          const mode = target.files[item.path]?.mode;
+          const mode = 'taskId' in target ? lstatSync(abs,{throwIfNoEntry:false})?.mode : target.files[item.path]?.mode;
           atomicWriteFile(abs, data, mode);
           bytes += data.length;
           restored.push(item.path);

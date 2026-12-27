@@ -1,4 +1,5 @@
 import { html } from './html.js';
+import { sceneStore } from './workspace-continuity.js';
 import { mountFileReader, readerKindFromPath } from './file-reader.js';
 import {
   languageFromPath,
@@ -465,7 +466,16 @@ export function mountProjectEditor(
       tabSize: 2,
     });
     primaryDecorations = primaryEditor.createDecorationsCollection([]);
-    primaryEditor.onDidChangeCursorSelection(() => syncSelectionBar());
+    const editor = primaryEditor;
+    const remember = () => {
+      const buf = getActiveBuffer();
+      const pos = editor.getPosition();
+      if (pos && buf && buf.model === editor.getModel()) {
+        sceneStore.saveCursor(buf.projectId, buf.path, pos.lineNumber, pos.column, editor.getScrollTop());
+      }
+    };
+    editor.onDidChangeCursorSelection(() => { syncSelectionBar(); remember(); });
+    editor.onDidScrollChange(remember);
     bindEditorActions(primaryEditor, api);
     return { api, editor: primaryEditor };
   }
@@ -644,6 +654,7 @@ export function mountProjectEditor(
 
     const { api, editor } = await ensureMonaco();
     if (bufferKey(buf.projectId, buf.path) !== activeKey) return;
+    const saved = !buf.model && !jump?.line ? sceneStore.cursor(buf.projectId, buf.path) : undefined;
     const model = buf.model ?? createBufferModel(api, buf);
     editor.setModel(model);
     editor.updateOptions({ readOnly: buf.readOnly });
@@ -660,6 +671,11 @@ export function mountProjectEditor(
       editor.revealLineInCenter(jump.line);
     }
     editor.layout();
+    if (saved) {
+      const line = Math.min(saved.line, model.getLineCount());
+      editor.setSelection({startLineNumber:line, endLineNumber:line, startColumn:saved.column, endColumn:saved.column});
+      editor.setScrollTop(saved.top);
+    }
     syncSelectionBar();
     void refreshGitMarkers();
   }

@@ -8,6 +8,7 @@ export interface RemoteConfig {
   conversationId: string;
   peerId: string;
   token: string;
+  mobileTasks?: 'view' | 'control';
 }
 
 export interface RemoteMessage extends MessageEnvelope {

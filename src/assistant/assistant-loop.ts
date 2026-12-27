@@ -38,6 +38,7 @@ import {CommandSafetyError} from './assistant-commands.js';
 import {commandCapabilities} from '../execution/command-capabilities.js';
 import {hostResultSummary} from './assistant-result.js';
 import {diagnoseNodeProject} from '../validation/node-project.js';
+import {IndependentReview} from './independent-review.js';
 import {createAssistantDelivery} from './assistant-delivery.js';
 import {createTokenUsage} from './token-usage.js';
 import {optimizedCatalog} from './context-optimizer.js';
@@ -75,7 +76,7 @@ interface Dependencies extends Store,ToolDispatchHost {
   reuseAgentSetup?(projectId:string,args:Record<string,unknown>):unknown;
   autoDeliveryVersion?(projectId:string,contract:VerificationContract|null):string|null;
   describe(session:AssistantSession):unknown;
-  infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor,onDelta?:AnswerDelta,onSummary?:AnswerDelta):Promise<string>;
+  infer(projectId:string,prompt:string,signal?:AbortSignal,sessionId?:string,usagePurpose?:string,promptDescriptor?:PromptDescriptor,onDelta?:AnswerDelta,onSummary?:AnswerDelta,reviewModel?:string):Promise<string>;
   fingerprint(projectId:string):string|Promise<string>;
   child(id:string):{status:string;complete:boolean;cancelled?:boolean;details:unknown};
   attentionSession?(projectId:string,excludeId:string|null):{childSessionId:string;reason:string;taskId:string|null;fingerprint?:string|null;title?:string;unlinked?:boolean;canResume?:boolean}|null;
@@ -199,6 +200,8 @@ function ordinaryChat(value:string){
  * 核心循环：run() 中 while 循环不断「组装上下文 → 调用 LLM → 解析动作 → 执行工具」直到 finish/ask/clarify。
  */
 export function createAssistantLoop(deps:Dependencies){
+  const reviews=new Map<string,IndependentReview>();
+  const startingReviews=new Map<string,{requestId:string;params:Record<string,unknown>;ready:Promise<void>}>();
   // === 初始化阶段：创建数据库表、并发控制结构、子模块实例 ===
   const {db,row,rows,now}=deps;
   /** busy Set — 进程内会话互斥锁，防止同一次慢推理被并发请求打断 [→ 见记忆: ApiX 并发控制架构] */
@@ -282,6 +285,7 @@ export function createAssistantLoop(deps:Dependencies){
       (name!=='delegate'||available)&&(name!=='delegate_subagent'||!s.child_session_id&&!deps.temporaryUnavailable?.()));
   }
   function assertToolMode(s:AssistantSession,tool:string,args:Record<string,unknown>){
+    if(reviews.has(s.id)&&['delegate','delegate_subagent'].includes(tool))throw new Error('独立审查返工仅允许原开发会话处理');
     if(s.message_channel)throw new ToolError('TOOL_FORBIDDEN','外部渠道仅支持文字对话','request_owner',{},403);
     const denied=!modeAllows(s.work_mode,tool)||s.work_mode==='solo'&&['run_command','verify'].includes(tool)&&launchesAgent(args);
     const unavailable=denied?null:tool==='delegate'?deps.delegationUnavailable?.(s.project_id):
@@ -379,7 +383,7 @@ export function createAssistantLoop(deps:Dependencies){
     const chatRecoveryAvailable=!changed&&recoverableChat(s),modelBlocked=s.status==='attention'&&modelConfigurationBlocked(id);
     // 模型故障详情：认证/配置阻塞时按原口径给出，其它可恢复模型故障同样给出，供界面合并成一处提示。
     const modelDetail=modelBlocked?modelConfigurationDetail(id):(!changed&&modelFailureDetail(id))||null;
-    return {...s,todos:sessionTodos(db,s),streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:modelBlocked,...(modelDetail?{modelConfigurationDetail:modelDetail}:{}),streamRetryAvailable:!changed&&streamRetryAvailable(s),turnToolsStarted:!changed&&turnToolsStarted(id),recoveryRequired:unconfirmedRecovery(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
+    return {...s,todos:sessionTodos(db,s),streamVersion:1,...(chatRecoveryAvailable?{chatRecoveryAvailable}:{}),...(liveAnswer?{liveAnswer}:{}),workMode:s.work_mode,...projection.settings(id),optimizationMode:saving(id)?'saving':'standard',status:unsavedSafety.has(id)?'attention':s.status,modelConfigurationBlocked:modelBlocked,...(modelDetail?{modelConfigurationDetail:modelDetail}:{}),streamRetryAvailable:!changed&&streamRetryAvailable(s),turnToolsStarted:!changed&&turnToolsStarted(id),recoveryRequired:unconfirmedRecovery(id),attentionReason:attentionReason(s),completionReview:completionReview(s),childAttention:childAttention(s)??projectAttention(s),verification:verification.verificationStatus==='verified'?s.verification:null,...verification,independentActive:reviews.has(id),independentReports:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='independent_review' AND json_extract(body,'$.taskId')=? ORDER BY id DESC LIMIT 12",id,review.task?.id??'').map(r=>JSON.parse(r.body)),acceptanceStatus:review.latestDelivery?.status==='accepted'?'accepted':'not_accepted',review,capabilities:commandCapabilities(),bot:deps.botInfo?.(s.bot_id??null)??null,runtimeSafety:unsavedSafety.has(id)?{persisted:false,error:unsavedSafety.get(id)}:null,pending:s.pending?redactPending(JSON.parse(s.pending)):null,workerInteractions:workerInteractions(s),busy:busy.has(id)||changed,limits:progress.settings(s.project_id),policy:deps.policy(s.project_id),policySource:deps.policyProvenance?.(s.project_id)??null,...eventPage(id),notes:notes(s.project_id)};
     }
     throw new Error('会话状态仍在变化，请刷新后重试');
   }
@@ -499,14 +503,62 @@ export function createAssistantLoop(deps:Dependencies){
       event(id,'system','error',{error:message,fault,modelConfiguration,...(modelFault?{modelFault:1,modelRetry:modelRetry?1:0}:{}),...(modelConfiguration||modelFault||status===401||status===403?{status,model:deps.modelConfig?.(id)?.model??null}:{})});update(id,'attention');
     }
   }catch(recordError){recordSafety(id,recordError,'recovery_state');}});}
-  /**
-   * message - 处理用户发送的新消息，启动主循环
-   * @param id - 会话 ID
-   * @param input - 包含 content 和可选 requestId 的输入对象
-   * 设计意图：幂等性通过 requestId + contentHash 保证，防止网络重试导致重复消息
-   */
-  async function message(id:string,input:Record<string,unknown>){
+  async function reviewDelivery(id:string,input:Record<string,unknown>){
+    const s=get(id);
+    if(input.action==='stop_review'){
+      const review=reviews.get(id);
+      if(!review)throw new Error('没有进行中的独立审查');
+      review.controller.abort();
+      if(get(id).status==='running')await stop(id);
+      return details(id);
+    }
+    if(input.action!=='independent'){
+      if(reviews.has(id))throw new Error('请先停止独立审查');
+      await deliveries.decide(s,input);return details(id);
+    }
+    const receipt=deliveries.independentRequest(s,input);
+    if(receipt.replay)return details(id);
+    const starting=startingReviews.get(id);
+    if(starting?.requestId===receipt.requestId){
+      if(Object.entries(receipt.params).some(([key,value])=>starting.params[key]!==value))throw new Error('重复请求内容不匹配');
+      await starting.ready;return details(id);
+    }
+    if(reviews.has(id))throw new Error('请先停止独立审查');
+    const review=new IndependentReview({
+      current:async()=>{
+        const session=get(id);admitReview(session);
+        if(session.message_channel||session.status!=='completed')throw new Error('仅支持已完成的主对话交付');
+        const {latestDelivery}=await deliveries.state(session);
+        if(get(id).version!==session.version)throw new Error('会话版本已变化');
+        return {delivery:latestDelivery,version:session.version};
+      },
+      developers:task=>rows<{model:string}>("SELECT DISTINCT model FROM model_token_usage WHERE session_id=? AND task_id=? AND purpose IN ('assistant_loop','format_repair')",id,task).map(r=>r.model),
+      developer:()=>deps.modelConfig?.(id).model??'',
+      infer:(prompt,model,signal)=>deps.infer(s.project_id,prompt,signal,id,'independent_review',undefined,undefined,undefined,model),
+      revise:async(d,version,comment)=>{
+        await deliveries.decide(get(id),{version,deliveryId:d.id,deliveryVersion:d.version,requestId:randomUUID(),action:'request_changes',comment});
+        review.controller.signal.throwIfAborted();
+        if(get(id).version!==version+1)throw new Error('返工前会话已变化');
+        await message(id,{content:'请核实本任务保存的独立审查意见，仅修复属实的中高严重度缺陷。重新运行可信检查并交付，有异议请暂停询问。'},review);
+      },
+      status:()=>busy.has(id)?'running':get(id).status,
+      record:data=>event(id,'system','independent_review',data),
+    },input);
+    reviews.set(id,review);
+    // 准入检查期间共享同一次校验，首个推理请求发出前先持久化回执。
+    const ready=review.initial().then(initial=>{
+      receipt.save();
+      void review.run(initial).finally(()=>{reviews.delete(id);changedStream(id);}).catch(error=>recordSafety(id,error,'independent_review'));
+    });
+    startingReviews.set(id,{...receipt,ready});
+    try{await ready;}catch(error){reviews.delete(id);throw error;}
+    finally{startingReviews.delete(id);}
+    return details(id);
+  }
+  async function message(id:string,input:Record<string,unknown>,review?:IndependentReview){
     const envelope=await webAdapter.normalize({sessionId:id,body:input});
+    if(reviews.get(id)!==review)throw new Error('请先停止独立审查再发送消息');
+    review?.controller.signal.throwIfAborted();
     if(!envelope)throw new Error('消息格式无效');
     await acceptMessage(id,envelope);
     return await details(id);
@@ -612,6 +664,13 @@ export function createAssistantLoop(deps:Dependencies){
           if(deferred)event(id,'system','task_baseline_required',{taskId:task.id});
           try{await deliveries.ensureBaseline(get(id));}catch(e){event(id,'system','task_baseline_limited',{taskId:task.id,reason:safeError(e)});}
         }
+      }
+    }
+    if(!s.message_channel&&get(id).status==='running'&&memory.settings(s.project_id).enabled){
+      const check=memory.decisions.context(s.project_id,messageText,id,false);
+      if(check?.conflicts.length){
+        request(id,{kind:'choice',question:'请核对项目决策差异（仅本轮，不修改项目记录）\n'+check.conflicts.join('\n'),options:['沿用项目决策','本轮按消息中的新值'],multiple:false});
+        return;
       }
     }
     kick(id);
@@ -735,12 +794,12 @@ export function createAssistantLoop(deps:Dependencies){
       const allRules=contextControl.listRules(s.project_id);
       const allRefs=rawProjectRoot?contextControl.resolvePins(s.id,s.project_id,rawProjectRoot):[];
       const excludedIds=contextControl.listExcludedIds(s.id,s.project_id);
-      const baseOverhead=estimateTokens(instruction)+estimateTokens(catalog(s).tools)+estimateTokens(recalled.index)+estimateTokens(memories)+estimateTokens((description as any)?.skills??[])+estimateTokens(s.summary)+256;
+      const baseOverhead=estimateTokens(instruction)+estimateTokens(catalog(s).tools)+estimateTokens(recalled.index)+(recalled.projectDecisions?estimateTokens(recalled.projectDecisions):0)+estimateTokens(memories)+estimateTokens((description as any)?.skills??[])+estimateTokens(s.summary)+256;
       const controlled=applyContextBudget({targetTokens:target,baseTokens:baseOverhead,rules:allRules,refs:allRefs,history,excludedIds});
       const effectiveHistory=stable(s.id)?history.filter(ev=>!excludedIds.has(ev.id)):controlled.activeHistory;
       const contextReferences=controlled.activeRefs.map(r=>({id:r.id,kind:r.kind,target:r.target,label:r.label,pinned:r.pinned,sha256:r.sha256,truncated:r.truncated,content:r.content}));
       const projectRules=controlled.activeRules.map(r=>({id:r.id,title:r.title,content:r.content,required:r.required===1}));
-      const value={todos:sessionTodos(db,s),progressReminder:progressReminder(s),workMode:s.work_mode,delegationUnavailable:s.work_mode==='solo'?'独立模式禁止委派':deps.delegationUnavailable?.(s.project_id)??null,toolAccess:governance.get(s.project_id),toolLimits:progress.settings(s.project_id),currentTask:deliveries.current(s.id),taskFeedback:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='delivery_changes_requested' ORDER BY id DESC LIMIT 5",s.id).map(e=>JSON.parse(e.body)).filter(e=>e.taskId===deliveries.current(s.id)?.id),capabilities:s.work_mode==='manager'?{managedCommands:{available:false,reason:'管理模式禁止自行执行命令'}}:commandCapabilities(),initialRequest:initial?.body===latest?.body?{sameAsLatest:true}:initial?JSON.parse(initial.body):null,latestUserRequest:latest?JSON.parse(latest.body):null,summary:s.summary,history:stable(s.id)?[]:outputs.history(s.id,trimHistory(effectiveHistory),fold,saving(s.id)),deferredTools:catalog(s).deferred,context:description,botContext:deps.botContext?.(s)??null,recalledMemories:memories,memoryIndex:recalled.index,projectRules,contextReferences,contextControlMeta:{excludedCount:controlled.excludedCount,truncatedCount:controlled.truncatedItems.length},outputIndex:outputs.index(s.id),policy:deps.policy(s.project_id),needsVerification:!!s.needs_verification,hasVerification:verification.verificationStatus==='verified',verificationState:{...verification,checks:verification.checks.map(c=>c?{...hostResultSummary(c),checkId:c.checkId,checkContractVersion:c.checkContractVersion,projectFingerprint:c.projectFingerprint,...(c.npmValidation?{npmValidation:{status:c.npmValidation.status,source:c.npmValidation.source,runtime:c.npmValidation.runtime,preparation:c.npmValidation.preparation,commands:c.npmValidation.commands,artifacts:c.npmValidation.artifacts.map((a:any)=>({path:a.path,hash:a.hash,items:a.items,bytes:a.bytes,fresh:a.fresh}))}}:{})}:null)},contextBudget:{windowTokens:window,inputTargetTokens:target,estimator:'utf8_bytes_divided_by_3'}};
+      const value={todos:sessionTodos(db,s),progressReminder:progressReminder(s),workMode:s.work_mode,delegationUnavailable:s.work_mode==='solo'?'独立模式禁止委派':deps.delegationUnavailable?.(s.project_id)??null,toolAccess:governance.get(s.project_id),toolLimits:progress.settings(s.project_id),currentTask:deliveries.current(s.id),taskFeedback:rows<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='delivery_changes_requested' ORDER BY id DESC LIMIT 5",s.id).map(e=>JSON.parse(e.body)).filter(e=>e.taskId===deliveries.current(s.id)?.id),capabilities:s.work_mode==='manager'?{managedCommands:{available:false,reason:'管理模式禁止自行执行命令'}}:commandCapabilities(),initialRequest:initial?.body===latest?.body?{sameAsLatest:true}:initial?JSON.parse(initial.body):null,latestUserRequest:latest?JSON.parse(latest.body):null,summary:s.summary,history:stable(s.id)?[]:outputs.history(s.id,trimHistory(effectiveHistory),fold,saving(s.id)),deferredTools:catalog(s).deferred,context:description,botContext:deps.botContext?.(s)??null,projectDecisions:recalled.projectDecisions,recalledMemories:memories,memoryIndex:recalled.index,projectRules,contextReferences,contextControlMeta:{excludedCount:controlled.excludedCount,truncatedCount:controlled.truncatedItems.length},outputIndex:outputs.index(s.id),policy:deps.policy(s.project_id),needsVerification:!!s.needs_verification,hasVerification:verification.verificationStatus==='verified',verificationState:{...verification,checks:verification.checks.map(c=>c?{...hostResultSummary(c),checkId:c.checkId,checkContractVersion:c.checkContractVersion,projectFingerprint:c.projectFingerprint,...(c.npmValidation?{npmValidation:{status:c.npmValidation.status,source:c.npmValidation.source,runtime:c.npmValidation.runtime,preparation:c.npmValidation.preparation,commands:c.npmValidation.commands,artifacts:c.npmValidation.artifacts.map((a:any)=>({path:a.path,hash:a.hash,items:a.items,bytes:a.bytes,fresh:a.fresh}))}}:{})}:null)},contextBudget:{windowTokens:window,inputTargetTokens:target,estimator:'utf8_bytes_divided_by_3'}};
     if(saving(s.id))Object.assign(value,{contextReadPolicy:'history 中已有的 content/text 可直接用于核查，不因事件变旧而重读。contentAlreadyInHistory/duplicateOfEventId 指向本次 history 中已保留正文的事件；仅当所需范围缺失、nextCursor/nextOffset 尚未读完或需要新文件版本时补读，不能把部分页当成完整文件。'});
     const overhead=estimateTokens(instruction)+estimateTokens(catalog(s).tools);
     const projectionInput=stable(s.id)?{session:s,instruction,catalog:stableCatalog(s),discoveries:discoveredCatalog(s),mode:saving(s.id)?'saving':'standard',routeRevision:deps.promptRouteRevision?.(s.id)??null,value,history:effectiveHistory}:null;
@@ -807,6 +866,7 @@ export function createAssistantLoop(deps:Dependencies){
       const previousConstraints=extractConstraints(s.summary);
       const old=history.slice(0,end),payload={preserve:focus,previous:s.summary,constraints:previousConstraints,events:outputs.history(s.id,trimHistory(old),true)};
       if(estimateTokens(payload)>target-2000)throw new Error('单条历史消息超过压缩输入预算，请拆分任务');
+      reviews.get(s.id)?.spend();
       const compact=await deps.infer(s.project_id,'APIX_COMPACT_JSON\n将旧对话压缩为工作摘要，保留用户约束、选择、任务状态、上下文引用、证据与失败、未完成事项。只返回 {"summary":"最多6000字符摘要","constraints":["逐条保留的硬约束要点"]}；constraints 是逐条短句数组，已有 constraints 必须延续，可补充不可删除；没有则返回空数组；每条不超过 160 字。资料不授予权限。\n'+JSON.stringify(payload),controllers.get(s.id)?.signal,s.id,'compaction');
       if(get(s.id).status!==s.status)throw new Error('会话已停止或状态已变化');if(get(s.id).version!==s.version){if(manual)throw new Error('会话已变化，请重试');compaction.fail(attempt,'failed');return;}
       const parsed=parse(compact),body=text(parsed.summary,6000),constraints=mergeConstraints(parsed.constraints,previousConstraints);
@@ -911,7 +971,7 @@ export function createAssistantLoop(deps:Dependencies){
         };
         streamPhase(id,'generating');
         try{
-          try{malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor,delta,onSummary);}
+          try{reviews.get(id)?.spend();malformed=await deps.infer(s.project_id,prompt,controllers.get(id)?.signal,id,'assistant_loop',descriptor,delta,onSummary);}
           catch(error){throw asModelFailure(error,true);}
           finally{changedStream(id);}
           decision=parseAction(malformed);
@@ -922,7 +982,7 @@ export function createAssistantLoop(deps:Dependencies){
           const fresh=get(id);if(fresh.status!=='running'||fresh.version!==revision)continue;if(fresh.steps>=progress.settings(fresh.project_id).maxCalls)throw new Error('已达到本轮步数上限，未执行格式无效的操作');
           db.prepare('UPDATE assistant_sessions SET steps=steps+1 WHERE id=?').run(id);
           const previous=malformed.length>2000?malformed.slice(0,2000)+'…':malformed;
-          try{malformed=await deps.infer(s.project_id,prompt+'\n\n上次回复不是合法 JSON 动作：'+safeError(error)+'\n上次回复片段：'+JSON.stringify(previous)+'\n不要输出 DSML/XML、tool_calls 或 Markdown。只返回一个 JSON 对象：首个字符必须是 {，最后一个字符必须是 }；action 只能是 tool、ask、clarify、finish；查询员工额度使用 inspect_quota，不调用不存在的工具。',controllers.get(id)?.signal,id,'format_repair');decision=parseAction(malformed);}catch(repairError){if(repairError instanceof SyntaxError)throw asModelFailure(new Error('模型连续两次未返回有效 JSON 动作；没有执行未识别操作，请检查模型协议兼容性后继续'),false);throw asModelFailure(repairError,true);}
+          try{reviews.get(id)?.spend();malformed=await deps.infer(s.project_id,prompt+'\n\n上次回复不是合法 JSON 动作：'+safeError(error)+'\n上次回复片段：'+JSON.stringify(previous)+'\n不要输出 DSML/XML、tool_calls 或 Markdown。只返回一个 JSON 对象：首个字符必须是 {，最后一个字符必须是 }；action 只能是 tool、ask、clarify、finish；查询员工额度使用 inspect_quota，不调用不存在的工具。',controllers.get(id)?.signal,id,'format_repair');decision=parseAction(malformed);}catch(repairError){if(repairError instanceof SyntaxError)throw asModelFailure(new Error('模型连续两次未返回有效 JSON 动作；没有执行未识别操作，请检查模型协议兼容性后继续'),false);throw asModelFailure(repairError,true);}
         }
         // TOCTOU 复查：LLM 推理耗时数十秒，必须重新检查会话状态和版本
         s=get(id);if(s.status!=='running')break;if(s.version!==revision)continue;knowledge?.assertSession(id,s.project_id);
@@ -1013,7 +1073,7 @@ export function createAssistantLoop(deps:Dependencies){
             update(id,'attention');break;
           }
           let eligibleDelivery:typeof delivery=null;
-          if(delivery?.requiresVerification&&autoDeliveryVersion&&deps.autoDeliveryVersion?.(s.project_id,finalVerification.contract)===autoDeliveryVersion&&deps.policy(s.project_id).version===policyVersion&&!effects.pendingProject(s.project_id)){
+          if(!reviews.has(id)&&delivery?.requiresVerification&&autoDeliveryVersion&&deps.autoDeliveryVersion?.(s.project_id,finalVerification.contract)===autoDeliveryVersion&&deps.policy(s.project_id).version===policyVersion&&!effects.pendingProject(s.project_id)){
             try{admitReview(s,true);eligibleDelivery=delivery;}catch{/* 保留交付，等待人工核对未完成的操作。 */}
           }
           db.exec('SAVEPOINT assistant_finish');try{
@@ -1073,7 +1133,7 @@ export function createAssistantLoop(deps:Dependencies){
     if(p.kind==='approval'&&input.approved){busy.add(id);controllers.set(id,new AbortController());void (async()=>{try{await execute(id,String(p.tool),object(p.args),true);}catch(error){if((error as {code?:string})?.code==='COMMAND_LIFECYCLE_UNKNOWN'){recordSafety(id,error,error instanceof CommandSafetyError?error.resource:'command_operation');}else if(get(id).status==='running'){event(id,'system','error',{error:safeError(error),fault:classifyFault(error)});update(id,'attention');}}finally{busy.delete(id);controllers.delete(id);kick(id);}})();}else kick(id);return (await details(id));
   }
   /** stop - 停止会话，中断正在进行的 LLM 推理和工具执行 */
-  async function stop(id:string){const s=get(id);update(id,'stopped');db.prepare('UPDATE assistant_sessions SET pending=NULL WHERE id=?').run(id);controllers.get(id)?.abort();if(s.child_session_id){try{deps.stopChild(s.child_session_id);}catch(error){event(id,'system','child_stop_error',{error:'已停止主循环；子流程需要检查：'+safeError(error)});}}event(id,'user','stopped',{});return (await details(id));}
+  async function stop(id:string){reviews.get(id)?.controller.abort();const s=get(id);update(id,'stopped');db.prepare('UPDATE assistant_sessions SET pending=NULL WHERE id=?').run(id);controllers.get(id)?.abort();if(s.child_session_id){try{deps.stopChild(s.child_session_id);}catch(error){event(id,'system','child_stop_error',{error:'已停止主循环；子流程需要检查：'+safeError(error)});}}event(id,'user','stopped',{});return (await details(id));}
   /** resume - 恢复被中断的会话（从 attention/stopped 状态重新进入 running） */
   async function resume(id:string,input:Record<string,unknown>){const s=get(id);
     if(input.retryModel===true){
@@ -1209,5 +1269,5 @@ export function createAssistantLoop(deps:Dependencies){
     kick(session.id);
     return {woken:true,sessionId:session.id};
   }
-  return {turnStream,streamPhase,setWorkMode,setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,contextCandidates,projectContextCandidates,upsertContextPin,removeContextPin,setContextExcluded,listContextRules,saveContextRule,removeContextRule,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery:async (id:string,input:Record<string,unknown>)=>{(await deliveries.decide(get(id),input));return (await details(id));},delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
+  return {turnStream,streamPhase,setWorkMode,setOptimization,setBot,wakeForBot,isBusy:(id:string)=>{get(id);return busy.has(id);},contextInfo,contextCandidates,projectContextCandidates,upsertContextPin,removeContextPin,setContextExcluded,listContextRules,saveContextRule,removeContextRule,compact,projectDiagnosis,approveNpm,npmProposal,create,createChannelSession,acceptChannelMessage:acceptMessage,details,list,desktopWorkerRequests,message,readMedia:media.read,reply,stop,resume,tick,notify,notes,remember,editMemory,eventPage,startTask,reviewDelivery,delivery:(id:string,deliveryId:string)=>deliveries.get(get(id),deliveryId),deliveryFile:(id:string,deliveryId:string,args:Record<string,unknown>)=>deliveries.readFile(get(id),deliveryId,args),readOutput:(id:string,args:Record<string,unknown>)=>{get(id);return outputs.read(id,args);}};
 }

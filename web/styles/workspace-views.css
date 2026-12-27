@@ -995,6 +995,11 @@
   border: 1px solid var(--border); border-radius: var(--r-control);
   background: var(--surface); color: var(--text-primary); font-size: var(--fs-caption);
 }
+.task-relay-dialog { width: min(620px, 92vw); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; color: var(--text-primary); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.task-relay-dialog form { display: grid; gap: 12px; }
+.task-relay-dialog :is(h2,p) { margin: 0; }
+.task-relay-dialog textarea { width: 100%; min-width: 0; max-height: 40dvh; box-sizing: border-box; padding: 10px; color: inherit; background: inherit; border: 1px solid var(--border); resize: vertical; }
+.task-relay-dialog::backdrop { background: rgb(0 0 0 / 40%); }
 .wv-retry-box { display: grid; gap: 8px; margin: 6px 0; min-width: 0; }
 .wv-interaction-wrap { display: grid; gap: 8px; }
 .wv-interaction-card { border-style: dashed; margin-top: 6px; }

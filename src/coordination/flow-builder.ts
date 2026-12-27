@@ -14,6 +14,7 @@ import type { SQLInputValue } from 'node:sqlite';
 import { type Store, object, text } from './contracts.js';
 import type { Permissions } from './permissions.js';
 import { ensureModuleSchema } from '../infrastructure/schema.js';
+import { definitionFromPlan, successfulPlans } from './successful-plan.js';
 import { classifyFault } from '../recovery/fault-policy.js';
 
 export type FlowNodeType = 'agent' | 'gate';
@@ -843,7 +844,7 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
       updatedAt: pack.created_at,
     }));
 
-    return { templates: [...saved, ...builtins] };
+    return { templates: [...saved, ...builtins], successfulPlans: successfulPlans(store, projectId, FLOW_MAX_NODES) };
   }
 
   function getTemplate(projectId: string, id: string, version?: number) {
@@ -869,9 +870,13 @@ export function createFlowBuilder(store: Store, deps: FlowBuilderDeps) {
     const id = cleanString(input.id, 60);
     if (!TEMPLATE_ID_PATTERN.test(id)) throw new Error('模板 ID 仅允许小写字母、数字和短横线（2–60 位）');
     const name = text(input.name, 100);
-    const description = cleanString(input.description, 500);
+    const fromPlan = input.sourcePlanId !== undefined;
+    const description = fromPlan ? '复用成功计划结构，每个节点须重新审批。' : cleanString(input.description, 500);
+    const definition = fromPlan
+      ? definitionFromPlan(store, projectId, text(input.sourcePlanId, 120), FLOW_MAX_NODES, FLOW_MAX_RETRY)
+      : input.definition;
     const available = deps.availableEmployees();
-    const validation = validateFlowDefinition(input.definition, (empId) => {
+    const validation = validateFlowDefinition(definition, (empId) => {
       const emp = available.find((item) => item.id === empId);
       if (!emp) return null;
       return { runtime: emp.runtime, backend: getBackend(emp.id), projectDecision: deps.permissions.decision(projectId, emp.id) };

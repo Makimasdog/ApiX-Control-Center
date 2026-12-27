@@ -2,6 +2,8 @@ import {projectExecutionMode,sessionAccess,supportsDirectChat} from './session-t
 import {mountSessionHandoff} from './session-handoff.js';
 import {mountWorkspaceIde} from './workspace-ide.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
+import {mountWorkspaceResume} from './workspace-resume.js';
+import {sceneStore} from './workspace-continuity.js';
 import {mountTaskTelemetry} from './task-telemetry.js';
 import {draftStore,externalDraftId,failedDrafts,showOldDrafts,externalTargetCandidates,workspaceStateStore,type DraftScope,type RightPanelKind} from './workspace-continuity.js';
 import {systemMessage} from './display-terms.js';
@@ -32,7 +34,7 @@ type Bot={id:string;name:string;purpose:string;template:string;status:string;hom
 type BotCatalog={bots:Bot[];templates:{id:string;label:string;description:string}[];defaultBotId:string};
 const workModes={solo:'ApiX 独立完成，不委派',manager:'ApiX 拆分任务，团队执行',hybrid:'ApiX 按需独立完成或委派'};
 type WorkMode=keyof typeof workModes;
-type Session={liveAnswer?:string;todos?:SessionTodo[];workMode?:WorkMode;bot_id?:string|null;bot?:{id:string;name:string;purpose?:string;template?:string;status?:string}|null;completionReview?:string|null;modelConfigurationBlocked?:boolean;modelConfigurationDetail?:{status:number|null;failedModel:string|null;model:string;followsManager:boolean;category:string};streamRetryAvailable?:boolean;turnToolsStarted?:boolean;recoveryRequired?:boolean;childAttention?:ChildAttention|null;promptStrategy?:'legacy'|'stable-prefix-v1';promptSettingsVersion?:number;generation?:string|null;message_channel?:'wechat'|'telegram'|'discord'|null;optimizationMode?:'standard'|'saving';task_id?:string|null;limits?:{maxCalls:number};review?:any;capabilities?:{managedCommands:{available:boolean;reason:string|null}};verificationStatus?:string;acceptanceStatus?:string;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;child_session_id:string|null;busy:boolean;pending:Pending|null;workerInteractions?:RuntimeInteraction[];previousEventId:number|null;events:{id:number;role:string;kind:string;body:Record<string,unknown>}[];notes:{title:string;content:string;source:string;version:number;kind:string;status:string}[];policy:{mode:string;version:number};policySource?:{source:string;at?:string|null;actor?:string|null;previousMode?:string|null;note?:string}|null};
+type Session={independentActive?:boolean;independentReports?:unknown[];liveAnswer?:string;todos?:SessionTodo[];workMode?:WorkMode;bot_id?:string|null;bot?:{id:string;name:string;purpose?:string;template?:string;status?:string}|null;completionReview?:string|null;modelConfigurationBlocked?:boolean;modelConfigurationDetail?:{status:number|null;failedModel:string|null;model:string;followsManager:boolean;category:string};streamRetryAvailable?:boolean;turnToolsStarted?:boolean;recoveryRequired?:boolean;childAttention?:ChildAttention|null;promptStrategy?:'legacy'|'stable-prefix-v1';promptSettingsVersion?:number;generation?:string|null;message_channel?:'wechat'|'telegram'|'discord'|null;optimizationMode?:'standard'|'saving';task_id?:string|null;limits?:{maxCalls:number};review?:any;capabilities?:{managedCommands:{available:boolean;reason:string|null}};verificationStatus?:string;acceptanceStatus?:string;id:string;project_id:string;title:string;status:string;version:number;steps:number;summary:string;child_session_id:string|null;busy:boolean;pending:Pending|null;workerInteractions?:RuntimeInteraction[];previousEventId:number|null;events:{id:number;role:string;kind:string;body:Record<string,unknown>}[];notes:{title:string;content:string;source:string;version:number;kind:string;status:string}[];policy:{mode:string;version:number};policySource?:{source:string;at?:string|null;actor?:string|null;previousMode?:string|null;note?:string}|null};
 const root=document.querySelector<HTMLElement>('#page-assistant')!;
 root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-main"><header class="assistant-header"><div class="assistant-header-context"><button id="assistant-menu" type="button" class="icon-button" aria-label="打开导航" aria-expanded="false" aria-controls="main-navigation"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button><button id="workspace-back" type="button" aria-label="返回上一个标签" title="返回上一个标签"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button><div id="workspace-tabs" role="tablist" aria-label="打开的会话和文件、终端"></div><button id="assistant-new" type="button" aria-label="新对话" title="新对话"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button></div><div class="assistant-header-actions"><button id="workspace-terminal" type="button" aria-label="新建本机终端" title="新建本机终端 (Ctrl+&#96;)" aria-keyshortcuts="Control+&#96;"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg></button><button id="assistant-bot" type="button" class="text-action" aria-controls="bot-quick" aria-expanded="false" aria-label="智能体 · ApiX 助手" title="当前智能体"><svg class="icon" aria-hidden="true"><use href="#icon-cube"/></svg><span class="action-label">智能体 · ApiX 助手</span></button>
   <div id="bot-quick" popover="auto" role="group" aria-label="智能体快捷操作">
@@ -114,9 +116,10 @@ let restoringProjectState=false,restoredScrollFor='',secretToastShown='';
 let mentionPicker:ComposerMentionHandle|null=null;
 const ide=mountWorkspaceIde(root);
 const inIde=()=>document.body.dataset.workspaceView==='IDE';
-const tabs=mountWorkspaceTabs(root,tab=>{
-  if(tab.kind==='file') { void filesController.openFile(tab.id); return; }
-  if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict'); return; }
+const updateResume=mountWorkspaceResume(root);
+const tabs=mountWorkspaceTabs(root,(tab,restore)=>{
+  if(tab.kind==='file') { void filesController.openFile(tab.id,restore); return; }
+  if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict',restore); return; }
   if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:tab.id,title:tab.title||'主对话'});
   if(tab.id===threadId) tabs.chat(projectId,threadId,current?.title);
   else {
@@ -190,7 +193,7 @@ export const filesController=mountProjectFiles($('#assistant-files-pane'),{
   onStatus:message=>toast(message),
   onFileRestoreFailed:(path,message)=>{
     if(projectId)workspaceStateStore.removeOpenFile(projectId,path);
-    tabs.returnToChat();
+    tabs.unavailable('file',path);
     toast(`上次打开的文件不可用，已回到对话：${path}（${message}）`);
   },
   onPreviewScroll:(path,scrollTop)=>{
@@ -220,9 +223,8 @@ const gitController=mountProjectGit($('#assistant-git-pane'),{
     tabs.closeDiff(id);
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
   },
-  onDiffRestoreFailed:(_scope,path,message)=>{
-    if(projectId)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
-    tabs.returnToChat();
+  onDiffRestoreFailed:(scope,path,message)=>{
+    tabs.unavailable('diff',`${scope}:${path}`);
     toast(`上次查看的差异已失效，已回到对话：${path}（${message}）`);
   },
   onDiffScroll:(scope,path,scrollTop)=>{
@@ -1134,7 +1136,7 @@ function render(s:Session){
   $('#assistant-project').textContent=s.title?.trim()||'主对话';
   $('#assistant-inspect-status').textContent=`${({verified:s.acceptanceStatus==='accepted'?'可信检查通过 · 当前交付已验收':'可信检查通过 · 尚未正式验收',needs_review:'未验证 · 待审查',unverified:'尚缺可信检查',failed:'可信检查失败',unknown:'检查结果未知',not_required:'本轮无需代码验证'} as Record<string,string>)[s.verificationStatus??'']??'未验证'} · 本轮 ${s.steps}/${s.limits?.maxCalls??24} 步 · ${s.policy.mode==='full_access'?'项目完全访问':s.policy.mode==='read_only'?'只读':'按次批准'}`;
   if(s.capabilities?.managedCommands.available===false)$('#assistant-inspect-status').textContent+=' · '+s.capabilities.managedCommands.reason;
-  const reviewKey=JSON.stringify([s.id,s.review,s.busy,s.version]);if(reviewSignature!==reviewKey){const previousDelivery=root.querySelector<HTMLElement>('[data-reviewed-delivery]')?.dataset.reviewedDelivery;const draft=root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??'';root.querySelector<HTMLElement>('#assistant-delivery')!.innerHTML=deliveryView(s.review,sessionBusy||Boolean(s.message_channel));const field=root.querySelector<HTMLTextAreaElement>('#delivery-feedback');if(field&&previousDelivery===s.review?.latestDelivery?.id)field.value=draft;reviewSignature=reviewKey;}
+  const reviewKey=JSON.stringify([s.id,s.review,s.busy,s.version,s.independentActive,s.independentReports]);if(reviewSignature!==reviewKey){const previousDelivery=root.querySelector<HTMLElement>('[data-reviewed-delivery]')?.dataset.reviewedDelivery;const draft=root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??'';root.querySelector<HTMLElement>('#assistant-delivery')!.innerHTML=deliveryView({...s.review,independentActive:s.independentActive,independentReports:s.independentReports},sessionBusy||Boolean(s.message_channel||s.independentActive));const field=root.querySelector<HTMLTextAreaElement>('#delivery-feedback');if(field&&previousDelivery===s.review?.latestDelivery?.id)field.value=draft;reviewSignature=reviewKey;}
   renderTranscript(s);
   $('#assistant-context').textContent=s.summary||'暂无压缩摘要；原始记录持续保存。';
   $('#assistant-activity').innerHTML=s.events.filter(e=>['tool_started','tool_result'].includes(e.kind)).slice(-10).map(e=>html`<div class="assistant-tool-row ${e.kind==='tool_result'&&!toolResultSucceeded(e.body)?'failed':''}"><span>${e.kind==='tool_started'?'↗':toolResultSucceeded(e.body)?'✓':'!'}</span>${e.body.tool}</div>`).join('')||'<p>工具调用会显示在这里。</p>';
@@ -1363,7 +1365,7 @@ async function executeLocalSend(item:LocalSend,files:File[],version:number,mode:
   }finally{setPosting(false);}
 }
 // 统一输入区选外部 Agent 时，默认新建，也可明确选择续接同项目、同 Agent 的已有直聊。
-type AgentData=Parameters<typeof sessionAccess>[0] & {conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null}[];taskImports?:{task_id:string}[]};
+type AgentData=Parameters<typeof sessionAccess>[0] & {runs?:import('./task-feedback-model.js').FeedbackRun[];conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null;status:string;prompt?:string;result?:string;updated_at?:string}[];taskImports?:{task_id:string}[]};
 const agentSelect=$<HTMLSelectElement>('#assistant-agent-select');
 const agentTargetWrap=$<HTMLElement>('#assistant-agent-target-wrap');
 const agentTargetSelect=$<HTMLSelectElement>('#assistant-agent-target');
@@ -1694,7 +1696,7 @@ root.addEventListener('click',event=>{const target=event.target;if(!(target inst
   const undo=target.closest<HTMLButtonElement>('[data-undo-changes]');if(undo&&current&&!posting){const id=current.id;if(!window.confirm('把本会话文件工具改过的文件还原到本轮之前？改动后被再次修改的文件会跳过。'))return;undo.disabled=true;void api<{restored:string[];skipped:{path:string;reason:string}[]}>('/api/assistant/sessions/'+id+'/changes/undo',{confirm:true}).then(result=>{if(current?.id!==id)return;const box=$('#assistant-changes');box.innerHTML=html`<p>已还原 ${result.restored.length} 个文件。</p>`+(result.skipped.length?html`<p class="assistant-evidence-warning">跳过 ${result.skipped.length} 个：${result.skipped.map(item=>item.path+'（'+item.reason+'）').join('；')}</p>`:'')+html`<button type="button" class="text-action" data-refresh-changes>重新检查</button>`;void refresh();}).catch(error).finally(()=>{undo.disabled=false;});}
   const downgrade=target.closest('[data-downgrade-mode]');if(downgrade&&current&&!posting){const s=current;if(!window.confirm(`把本项目的执行方式降为「${permissionLabels.ask_approval}」？运行中的任务会按停止请求处理。`))return;setPosting(true);void api<Session['policy']>('/api/permissions',{projectId:s.project_id,subject:'apix',mode:'ask_approval',version:s.policy.version}).then(policy=>{s.policy={mode:policy.mode,version:policy.version};modeDirty=false;executionMode.value=policy.mode;confirmedMode=policy.mode;showExecutionRisk();renderPolicySource(s);void refresh();}).catch(error).finally(()=>setPosting(false));}
   const historical=target.closest<HTMLButtonElement>('[data-delivery-history]');if(historical&&current){const id=current.id,revision=generation;void api<any>('/api/assistant/sessions/'+id+'/deliveries/'+historical.dataset.deliveryHistory).then(d=>{if(current?.id!==id||generation!==revision)return;const viewer=root.querySelector<HTMLElement>('#delivery-history-view');if(viewer){viewer.innerHTML='<h4>冻结历史版本（只读回看）</h4>'+deliveryView({task:{id:d.taskId,description:d.description},latestDelivery:d},true,true);}}).catch(error);}
-  const decision=target.closest<HTMLButtonElement>('[data-delivery-action]');if(decision&&current&&!posting){const s=current;setPosting(true);void api<Session>('/api/assistant/sessions/'+s.id+'/delivery-review',{version:s.version,deliveryId:decision.dataset.deliveryId,deliveryVersion:Number(decision.dataset.deliveryVersion),action:decision.dataset.deliveryAction,requestId:crypto.randomUUID(),comment:root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??''}).then(applyCurrent).catch(error).finally(()=>setPosting(false));}
+  const decision=target.closest<HTMLButtonElement>('[data-delivery-action]');if(decision&&current&&!posting){const s=current;setPosting(true);void api<Session>('/api/assistant/sessions/'+s.id+'/delivery-review',{version:s.version,deliveryId:decision.dataset.deliveryId,deliveryVersion:Number(decision.dataset.deliveryVersion),action:decision.dataset.deliveryAction,...(decision.dataset.deliveryAction==='independent'?{reviewer:$<HTMLInputElement>('#review-model').value.trim(),maxRepairs:$<HTMLInputElement>('#review-repairs').valueAsNumber,callBudget:$<HTMLInputElement>('#review-budget').valueAsNumber}:{}),requestId:crypto.randomUUID(),comment:root.querySelector<HTMLTextAreaElement>('#delivery-feedback')?.value??''}).then(applyCurrent).catch(error).finally(()=>setPosting(false));}
   if(target.closest('#delivery-next-task')&&current&&!posting){
     const field=$<HTMLInputElement>('#assistant-task-form [name=description]');
     field.closest('details')!.open=true;
@@ -1837,6 +1839,7 @@ document.addEventListener('apix:page',((event:CustomEvent<string>)=>{
 document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:AgentData & {projects:{id:string;name:string}[]}}>)=>{
   const id=event.detail.projectId;
   agentData=event.detail.data;
+  updateResume(id,agentData.tasks??[],agentData.runs??[]);
   const candidates=agentData.agentConnections.filter(a=>id&&supportsDirectChat(a));
   const options=html`<option value="builtin">内置助手 ApiX</option>`+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
   if(agentSelect.dataset.options!==options){
@@ -1861,6 +1864,8 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
   if(id!==projectId){
     modeProject=id;modeDirty=false;
     const savedState=workspaceStateStore.get(id);
+    const layout=sceneStore.layout(id);
+    if(layout)savedState.activeTab=layout.selected??null;
     const savedSession=savedState.assistantSessionId||localStorage.getItem('apix.assistant.'+id)||'';
     restoringProjectState=true;
     try{

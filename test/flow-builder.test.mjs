@@ -15,6 +15,7 @@ import {
   extractStructuredOutputs,
   FLOW_MAX_RETRY,
 } from '../dist/src/coordination/flow-builder.js';
+import { ensureModuleSchema } from '../dist/src/infrastructure/schema.js';
 import { createPermissions } from '../dist/src/coordination/permissions.js';
 import { createDecisionGates } from '../src/coordination/decision-gates.mjs';
 import { createTaskScheduler } from '../src/coordination/task-scheduler.mjs';
@@ -40,6 +41,7 @@ function setupFixture(overrides = {}) {
     INSERT INTO employees VALUES ('emp-acp', 'ACP 代理', 'omp', 'dev', '', 1, '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', NULL);
     INSERT INTO workflow_packs VALUES ('development', 1, '软件开发协作', '{"steps":[{"prompt":"分析：{goal}","dependsOn":[]},{"prompt":"实现：{goal}","dependsOn":[0]}]}', '2026-12-22T00:00:00Z');
   `);
+  ensureModuleSchema(db, 'coordination-autonomy');
   const store = {
     db,
     row: (sql, ...args) => db.prepare(sql).get(...args),

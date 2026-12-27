@@ -1,3 +1,5 @@
+import {relayPreview, relayDigest} from './task-relay.mjs';
+import {redactHandoffText} from '../../dist/src/agents/session-handoff.js';
 import {isSubagent} from '../../dist/src/coordination/permissions.js';
 
 /**
@@ -296,7 +298,49 @@ export function createTaskRecoveryActions(deps) {
     return {ok: true, action: 'abandon', changed: true, message: '已放弃并退入历史归档，看板提醒和决策队列已同步消退。', state: getState(task.id)};
   }
 
-  async function doRetry(task, input, state) {
+  function assertRelayStopped(task, state) {
+    if (state.managedActive) fail('原运行仍在执行', 'PROCESS_STILL_ACTIVE', 409);
+    const run = state.latestRun;
+    const terminal = !run || ['failed','cancelled','completed'].includes(run.status);
+    const stopped = !run || state.definitelyExited || (!state.processMayExist && ['quiescent','user-confirmed'].includes(run.stopEvidence));
+    if (['unknown','stopping'].includes(task.status) || !terminal || !stopped) {
+      fail('请先核实原进程并安全结束，再从历史任务发起接力', 'STOP_UNVERIFIED', 409);
+    }
+  }
+
+  function assertRelayReady(task, state) {
+    assertRelayStopped(task, state);
+    if (state.supersedingTaskId || !['failed','cancelled','needs_revision','blocked'].includes(task.status) ||
+        (!state.canPlanRecover && !state.canDirectRetry) || isSubagent(task.employee_id)) {
+      fail('任务已接续或不支持接力，请刷新看板', 'RELAY_UNAVAILABLE', 409);
+    }
+  }
+
+  async function relay(task, input, state) {
+    assertRelayReady(task, state);
+    const employeeId = input.employeeId;
+    if (typeof employeeId !== 'string' || employeeId === task.employee_id || isSubagent(employeeId)) fail('请选择其他可接手的 Agent');
+    const target = assertEmployeeAllowed(task.project_id, employeeId);
+    const delivery = await inspectTaskDelivery(task.id);
+    if (!delivery.recoveryFingerprint) fail('无法核对交付指纹，请检查工作区和冲突');
+    const git = task.workspace_path ? null : await deps.gitStatus(task.project_id).catch(() => null);
+    const check = row('SELECT body FROM autonomy_checks WHERE task_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1', task.id, state.latestRun?.id ?? null);
+    const brief = task.plan_id && row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
+    const mandatory = task.plan_id ? await deps.relayContext(task, employeeId) : '';
+    const preview = relayPreview({task, state, target, delivery, git, mandatory, checks: parseJson(check?.body, null),
+      requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : ''});
+    if (input.action === 'relay-preview') return {...preview, target: target.name, plan: Boolean(task.plan_id)};
+    if (input.authorized !== true) fail('请明确授权目标 Agent 接手', 'CONFIRMATION_REQUIRED');
+    const current = getState(task.id);
+    assertRelayReady(getTask(task.id), current);
+    if (input.fingerprint !== preview.fingerprint || current.updatedAt !== state.updatedAt || current.latestRun?.id !== state.latestRun?.id) fail('来源、目标或工作区已变化，请重新预览', 'RELAY_STALE', 409);
+    const draft = typeof input.draft === 'string' ? redactHandoffText(input.draft.trim()).text : '';
+    if (!draft || draft.length > preview.maxLength) fail('请核对接力内容及长度');
+    const prompt = preview.source + '\n\n' + draft;
+    return doRetry(task, {employeeId}, current, {prompt, delivery, digest: relayDigest(employeeId, prompt, mandatory)});
+  }
+
+  async function doRetry(task, input, state, relayData) {
     if (state.managedActive) fail('原进程仍在本服务运行，请先停止原运行再重试，避免两个进程同时修改项目', 'PROCESS_STILL_ACTIVE', 409);
     if (!RETRYABLE.has(task.status)) fail('当前任务状态不支持重试，请先核实任务状态');
     if (isSubagent(task.employee_id)) fail('子代理任务请通过主助手重新委派，不能直接重试');
@@ -305,6 +349,7 @@ export function createTaskRecoveryActions(deps) {
     if (!employeeId) fail('请为任务选择一个可执行的 Agent');
     assertEmployeeAllowed(task.project_id, employeeId);
 
+    if (!relayData && employeeId !== task.employee_id) assertRelayStopped(task, state);
     const needsStopConfirm = task.status === 'unknown' || task.status === 'stopping' || (state.latestRun && state.latestRun.status === 'unknown');
     if (needsStopConfirm && input.confirmedStopped !== true && !state.definitelyExited) {
       fail('原进程状态未知，重试前须确认已停止（可先点「核实状态」或勾选确认已停止）', 'CONFIRMATION_REQUIRED');
@@ -314,7 +359,7 @@ export function createTaskRecoveryActions(deps) {
     const fresh = getState(task.id);
     const instruction = typeof input.instruction === 'string' ? input.instruction.trim().slice(0, 4000) : '';
     if (task.plan_id && fresh.canPlanRecover) {
-      const checked = await inspectTaskDelivery(task.id);
+      const checked = relayData?.delivery ?? await inspectTaskDelivery(task.id);
       const afterInspect = getTask(task.id);
       if (!['failed', 'unknown', 'needs_revision', 'blocked', 'cancelled', 'queued'].includes(afterInspect.status)) {
         fail('检查期间任务状态已变化，请刷新后重试');
@@ -325,7 +370,7 @@ export function createTaskRecoveryActions(deps) {
       if (!checked.recoveryFingerprint) fail('未能取得工作区恢复指纹，请先处理代码冲突或检查环境');
       const brief = row('SELECT session_id,revision FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
       if (!brief) fail('该任务缺少协作会话绑定，不能按计划恢复');
-      const prompt = instruction ? task.prompt + '\n补充说明：' + instruction : undefined;
+      const prompt = relayData?.prompt ?? (instruction ? task.prompt + '\n补充说明：' + instruction : undefined);
       const result = await recoverTask(task.id, {
         revision: brief.revision,
         employeeId,
@@ -334,7 +379,7 @@ export function createTaskRecoveryActions(deps) {
         reviewed: true,
         confirmedStopped: confirmedForBackend,
         ...(input.continuation ? {continuation: input.continuation} : {}),
-      }, 'user', prompt);
+      }, 'user', prompt, relayData?.digest);
       closeGatesForTask(task.id, '已重新发起恢复任务，原失败待办收起', task.project_id);
       try { pumpTasks(); } catch { /* 调度泵失败由轮询兜底 */ }
       return {
@@ -350,7 +395,7 @@ export function createTaskRecoveryActions(deps) {
     const sameAgent = employeeId === task.employee_id;
     const conversationId = sameAgent ? task.conversation_id : null;
     const canLinkResume = sameAgent && ['failed', 'cancelled', 'unknown', 'needs_revision'].includes(task.status);
-    const prompt = '继续上次未完成的目标：' + task.prompt + '\n补充要求：' + (instruction || '先核对当前目录已有改动与运行结果，不要重复执行已确认完成的副作用操作。');
+    const prompt = relayData?.prompt ?? '继续上次未完成的目标：' + task.prompt + '\n补充要求：' + (instruction || '先核对当前目录已有改动与运行结果，不要重复执行已确认完成的副作用操作。');
     if (task.status === 'unknown' || task.status === 'stopping') {
       // 直聊旧任务确认结束后退入历史，保持会话内最新一条仍是新重试任务
       concludeStoppedTask(task, getState(task.id), {source: confirmedForBackend && input.confirmedStopped !== true ? 'retry-verified-exited' : 'retry-user-confirmed', note: '重试前确认原进程已结束'});
@@ -361,7 +406,10 @@ export function createTaskRecoveryActions(deps) {
       employeeId,
       prompt: prompt.length > 20000 ? prompt.slice(0, 19900) : prompt,
       ...(canLinkResume ? {resumesTaskId: task.id} : {}),
-    });
+    }, relayData ? id => {
+      // 跨会话只绑定来源，不复用旧会话凭证。事务回调同时要求新任务单独审批。
+      db.prepare('UPDATE tasks SET resumes_task_id=? WHERE id=?').run(task.id, id);
+    } : undefined);
     rejectStaleDeliveriesForRetryOnly(task.id, state.latestRun ? state.latestRun.id : null);
     closeGatesForTask(task.id, '原任务已由新的重试任务接续，旧提醒收起', task.project_id);
     const switched = !sameAgent;
@@ -389,6 +437,7 @@ export function createTaskRecoveryActions(deps) {
       const task = getTask(taskId);
       assertWritable(task.project_id);
       const state = getState(taskId);
+      if (action === 'relay-preview' || action === 'relay') return relay(task, input, state);
       if (action === 'verify') return doVerify(task, state);
       if (action === 'confirm-stopped') return doConfirmStopped(task, input, state);
       if (action === 'abandon' || action === 'cancel') return doAbandon(task, input, state);

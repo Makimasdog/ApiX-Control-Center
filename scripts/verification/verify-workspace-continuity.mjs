@@ -73,13 +73,19 @@ try {
   browser = await chromium
     .launch({headless: true, channel: process.env.APIX_BROWSER_CHANNEL})
     .catch(() => chromium.launch({headless: true, channel: 'msedge'}));
-  const page = await browser.newPage({viewport: {width: 1366, height: 900}, reducedMotion: 'reduce'});
+  const context = await browser.newContext({viewport: {width: 1366, height: 900}, reducedMotion: 'reduce'});
+  const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', error => { console.error('PAGEERROR:', error.message); errors.push(error.message); });
   page.on('console', msg => { if (msg.type() === 'error') console.error('CONSOLE:', msg.text()); });
 
   await fixture.authorize(page);
+  // 固定首个会话，避免初始快照自动选中最新会话后才收到显式打开事件。
+  await page.addInitScript(({project,session})=>{
+    const key='apix.assistant.'+project;
+    if(!localStorage.getItem(key)) localStorage.setItem(key,session);
+  },{project:projA,session:sA1.id});
   await page.goto(origin);
 
   const loc = s => page.locator(s);
@@ -182,10 +188,28 @@ try {
   await switchProject(projA);
   await switchView('A');
   await loc('#assistant-files-toggle').click();
-  await loc('[data-tree-file="notes.txt"]').waitFor();
+  await loc('[data-tree-file="alpha.txt"]').click();
+  await loc('[data-editor-primary] .view-lines').getByText('alpha-after').waitFor();
+  await loc('#assistant-git-toggle').click();
+  await loc('[data-git-group="staged"] [data-git-diff-path="alpha.txt"]').click();
+  const diffTab = '[data-tab="diff:staged:alpha.txt"]';
+  await loc(diffTab+'[aria-selected=true]').waitFor();
+  await page.reload();
+  await loc(diffTab+'[aria-selected=true]').waitFor();
+  await loc('.git-diff-code-wrap').first().waitFor();
+  await loc('#assistant-files-toggle').click();
   await loc('[data-tree-file="notes.txt"]').click();
-  await loc('[data-editor-path]').filter({hasText:'notes.txt'}).waitFor();
-  await page.waitForTimeout(200);
+  await loc('[data-editor-primary] .view-lines').getByText('line 1:',{exact:false}).first().waitFor();
+  await page.evaluate(async () => {
+    const api=await (await import('/dist/web/monaco-loader.js')).loadMonaco();
+    const instance=api.editor.getEditors()[0];
+    instance.setPosition({lineNumber:84,column:6});
+    instance.setScrollTop(1400);
+  });
+  const tabOrder=()=>loc('#workspace-tabs [data-tab]').evaluateAll(items=>items.map(item=>item.dataset.tab));
+  const expected=[`chat:${sA1.id}`,`chat:${sA2.id}`,'file:alpha.txt','diff:staged:alpha.txt','file:notes.txt'];
+  assert.deepEqual(await tabOrder(),expected);
+  await page.evaluate(()=>sessionStorage.clear());
   await page.screenshot({path: join(output, 'desktop-before-reload.png'), animations: 'disabled'});
 
   // 刷新浏览器：验证主对话草稿、外部直聊草稿、Git 草稿、右栏、文件标签、阅读位置恢复，且终端未自动启动
@@ -197,6 +221,14 @@ try {
   assert.equal(await loc('#ws-terminal-dock').getAttribute('data-open'), 'false', '刷新后终端不得自动重启');
   await loc('[data-editor-path]').filter({hasText:'notes.txt'}).waitFor();
   assert.equal(await loc('[data-editor-path]').innerText(), 'notes.txt', '刷新后应恢复打开的文件标签');
+
+  await loc('[data-editor-primary] .view-lines').first().waitFor();
+  assert.deepEqual(await tabOrder(),expected);
+  assert.deepEqual(await page.evaluate(async () => {
+    const api=await (await import('/dist/web/monaco-loader.js')).loadMonaco();
+    const instance=api.editor.getEditors()[0];
+    return [instance.getPosition().lineNumber,instance.getPosition().column,instance.getScrollTop()];
+  }),[84,6,1400]);
 
   // 切回对话标签后再操作统一输入区，验证外部直聊草稿恢复
   const chats = loc('#workspace-tabs [data-tab^="chat:"]');
@@ -226,6 +258,9 @@ try {
   await page.waitForFunction(() => document.querySelector('#wv-commit-message')?.value === '');
 
   // 5) 文件失效安全降级：删除 notes.txt 后刷新应安全回到对话，不抛页面错误
+  await switchView('A');
+  await loc('[data-tab="file:notes.txt"]').click();
+  await loc('[data-tab="file:notes.txt"][aria-selected=true]').waitFor();
   await unlink(join(projAPath, 'notes.txt'));
   await page.reload();
   await loc('#assistant-input').waitFor({state: 'attached'});
@@ -247,6 +282,89 @@ try {
     await agentSelect.selectOption('builtin');
   }
 
+  // 新页面没有旧 sessionStorage。保留真实任务 ID，仅替换快照中该任务的执行状态和结果。
+  const task=(await request('/api/snapshot')).tasks.find(t=>t.conversation_id===extA.conversationId);
+  assert.ok(task);
+  await page.close();
+  let status='running';
+  async function reopen() {
+    const next=await context.newPage();
+    next.setDefaultTimeout(15000);
+    next.on('pageerror',error=>errors.push(error.message));
+    await fixture.authorize(next);
+    await next.route('**/api/snapshot',async route=>{
+      const snapshot=await request('/api/snapshot');
+      Object.assign(snapshot.tasks.find(t=>t.id===task.id),{status,result:status==='completed'?'回归结果摘要':''});
+      await route.fulfill({json:snapshot});
+    });
+    await next.goto(origin);
+    await next.locator('[data-tab="file:alpha.txt"]').waitFor();
+    assert.equal(await next.locator('[data-tab="file:notes.txt"]').count(),0);
+    await next.locator('#workspace-resume').click();
+    return next;
+  }
+  const unfinished=await reopen();
+  await unfinished.locator(`[data-resume-task="${task.id}"]`).filter({hasText:'执行中'}).waitFor();
+  await unfinished.keyboard.press('Escape');
+  // 同一轮事件内模拟页面可见性及项目快照，避免实际轮询插入两次状态切换之间。
+  const observed=await unfinished.evaluate(({data,taskId,a,b})=>{
+    const target=data.tasks.find(t=>t.id===taskId);
+    const snapshot=(projectId,status)=>{
+      target.status=status;
+      target.result=status==='completed'?'回归结果摘要':'';
+      document.dispatchEvent(new CustomEvent('apix:snapshot',{detail:{projectId,data}}));
+    };
+    const visible=hidden=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const row=()=>document.querySelector(`[data-resume-task="${taskId}"]`)?.textContent??'';
+    snapshot(a,'completed');
+    const foreground=row();
+    snapshot(a,'running');
+    visible(true);
+    snapshot(a,'completed');
+    visible(false);
+    const hidden=row();
+    // 两种顺序都在恢复可见后才交付终态快照，仅改变运行结束时间。
+    const now=Date.now;
+    const delayed=(offset)=>{
+      snapshot(a,'running');
+      const start=now();
+      Date.now=()=>start;
+      visible(true);
+      Date.now=()=>start+1000;
+      visible(false);
+      Date.now=()=>start+2000;
+      data.runs.unshift({id:'delayed-run',task_id:taskId,status:'completed',ended_at:new Date(start+offset).toISOString()});
+      snapshot(a,'completed');
+      data.runs.shift();
+      Date.now=now;
+      return row();
+    };
+    const beforeReturn=delayed(500);
+    const afterReturn=delayed(1500);
+    delete document.hidden;
+    snapshot(a,'running');
+    snapshot(b,'running');
+    snapshot(b,'completed');
+    const foreign=row();
+    snapshot(a,'completed');
+    const switched=row();
+    snapshot(a,'running');
+    return {foreground,hidden,foreign,switched,beforeReturn,afterReturn};
+  },{data:await request('/api/snapshot'),taskId:task.id,a:projA,b:projB});
+  assert.match(observed.beforeReturn,/回归结果摘要/);
+  assert.equal(observed.afterReturn,'');
+  assert.equal(observed.foreground,'');
+  assert.match(observed.hidden,/回归结果摘要/);
+  assert.equal(observed.foreign,'');
+  assert.match(observed.switched,/回归结果摘要/);
+  await unfinished.close();
+  status='completed';
+  const returned=await reopen();
+  await returned.locator(`[data-resume-task="${task.id}"]`).filter({hasText:'回归结果摘要'}).click();
+  await returned.locator(`[data-wv-view="B"] .wv-card.is-active[data-task-id="${task.id}"]`).waitFor();
   assert.deepEqual(errors, [], `页面出现未捕获错误: ${errors.join(' | ')}`);
   console.log('verify-workspace-continuity PASSED');
 } finally {

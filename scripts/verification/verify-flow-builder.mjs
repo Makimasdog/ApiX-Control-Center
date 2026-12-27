@@ -165,6 +165,65 @@ try {
     }
   }
 
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const runs = `/api/projects/${fixture.projectId}/flow-runs`;
+  const { run } = await fixture.request(runs, { goal: '旧目标', definition: {
+    nodes: [{ id: 'approval', type: 'gate', label: '审批' }], edges: [],
+  } });
+  await fixture.request(`${runs}/${run.id}/nodes/approval/gate`, { approved: true });
+  await click('[data-fb-refresh]');
+  await page.locator('[data-fb-source]').selectOption(run.planId);
+  await click('[data-fb-add="agent"]');
+  await page.locator('[data-fb-prop="label"]').fill('草稿节点');
+  await page.locator('[data-fb-connect-source]').selectOption('plan-1');
+  await click('[data-fb-connect-add]');
+  await page.locator('[data-fb-goal]').fill('草稿目标');
+  await page.locator('[data-fb-run-name]').fill('草稿流程');
+  await page.locator('[data-fb-template-name]').fill('草稿模板');
+  const draft = () => page.evaluate(() => ({
+    fields: ['goal', 'run-name', 'template-name', 'template-id', 'template-select'].map(key => document.querySelector(`[data-fb-${key}]`).value),
+    nodes: [...document.querySelectorAll('[data-fb-node]')].map(el => [el.dataset.fbNode, el.getAttribute('aria-label')]),
+    edges: [...document.querySelectorAll('[data-fb-edge]')].map(el => el.dataset.fbEdge),
+  }));
+  const original = await draft();
+  const added = original.nodes.find(([, label]) => label.includes('草稿节点'));
+  assert.ok(added && original.edges.includes(`plan-1->${added[0]}`));
+  const prompts = [];
+  for (const accept of [false, true]) {
+    await page.locator('[data-fb-new-name]').fill(accept ? '复用审批' : '仅保存审批');
+    page.once('dialog', async dialog => {
+      prompts.push(dialog.message());
+      if (accept) await dialog.accept();
+      else await dialog.dismiss();
+    });
+    await click('[data-fb-convert]');
+    await idle();
+    if (!accept) {
+      assert.deepEqual(await draft(), original);
+      assert.match(await page.locator('[data-fb-template-select]').innerText(), /仅保存审批/);
+    }
+  }
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts.every(text => text.includes('替换当前画布') && text.includes('保留当前草稿')));
+  assert.deepEqual((await draft()).nodes.map(([id]) => id), ['step-1']);
+  assert.deepEqual((await draft()).edges, []);
+  assert.equal(await page.locator('[data-fb-run-name]').inputValue(), '');
+  assert.equal(await page.locator('[data-fb-template-name]').inputValue(), '复用审批');
+  assert.equal(await page.locator('[data-fb-goal]').inputValue(), '');
+  await page.locator('[data-fb-run-name]').fill('本次审批');
+  await page.locator('[data-fb-goal]').fill('本次目标');
+  const dialogs = [];
+  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });
+  const before = (await fixture.request(runs)).runs.length;
+  await click('[data-fb-preview]');
+  assert.equal((await fixture.request(runs)).runs.length, before);
+  await click('[data-fb-generate-run]');
+  await idle();
+  assert.equal(dialogs.length, 2);
+  assert.ok(dialogs.every(text => text.includes('本次审批') && text.includes('本次目标') && !text.includes('旧目标')));
+  const created = (await fixture.request(runs)).runs.find(item => item.name === '本次审批');
+  assert.equal(created.status, 'awaiting_approval');
+  assert.notEqual(created.planId, run.planId);
   assert.deepEqual(errors, [], '页面不应有运行时 JS 错误');
   console.log(JSON.stringify({ passed: true, mockModelCalls: fixture.calls.length - baselineCalls, output }));
 } finally {

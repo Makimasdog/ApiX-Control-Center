@@ -1032,6 +1032,8 @@ test('queued reassignment requires fresh inspection and respects paused executio
 test('read-only ApiX can draft a plan but cannot launch consultation or execution workers',async()=>harness(async h=>{
   const {projectId,employeeId,s}=await setup(h);await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:1});
   const p=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});assert.equal(p.status,'plan_review');
+  assert.ok(p.schedulingTasks.length>0);
+  for(const report of p.schedulingTasks)assert.deepEqual(report.dispatch,[],'只读管理者不提供可选的执行推荐');
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:p.planVersion},400);
   await h.request(`/api/coordination/sessions/${s.id}/planning-meetings`,{revision:p.revision,planVersion:p.planVersion,approved:true,participants:[{employeeId}]},400);
   assert.equal((await h.request('/api/snapshot')).runs.length,0);
@@ -1083,6 +1085,62 @@ async function setup(h,runtime='pi') {
   s=await h.request(`/api/coordination/sessions/${s.id}/messages`,{revision:s.revision,content:JSON.stringify(answers)});
   return {projectId,employeeId,s};
 }
+
+test('同版计划刷新验收排名和撤权时保留人工调度草稿',{skip:!process.env.APIX_BROWSER_EXECUTABLE},async()=>harness(async h=>{
+  const {projectId,employeeId:a,s}=await setup(h);
+  const b=(await h.request('/api/employees',{name:'第二员工',runtime:'pi',role:'测试'})).id;
+  const base=`/api/coordination/sessions/${s.id}`;
+  const initial=await h.request(base+'/confirm',{revision:s.revision});
+  const plan=await h.request(base+'/plan',{revision:initial.revision,planVersion:initial.planVersion,steps:[
+    {employeeId:a,prompt:'检查',dependsOn:[],scheduling:{kind:'testing'}},
+    {employeeId:a,prompt:'汇总',dependsOn:[0],scheduling:{kind:'testing'}},
+  ]});
+  const {chromium}=await import(process.env.APIX_PLAYWRIGHT_MODULE?pathToFileURL(process.env.APIX_PLAYWRIGHT_MODULE).href:'playwright');
+  const browser=await chromium.launch({headless:true,executablePath:process.env.APIX_BROWSER_EXECUTABLE});
+  const db=new DatabaseSync(join(h.dir,'data','apix.sqlite'));
+  try {
+    const now=new Date().toISOString();
+    for(const id of [a,b]){
+      db.prepare("INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id) VALUES (?,?,'pi','history','completed',?,?,?)").run(id,projectId,now,now,id);
+      db.prepare("INSERT INTO runs(id,task_id,runtime,status,status_source,started_at) VALUES (?,?,'pi','completed','process',?)").run(id,id,now);
+      db.prepare("INSERT INTO scheduling_attempts(run_id,employee_id,model,kind) VALUES (?,?,'','testing')").run(id,id);
+    }
+    const review=(id,accepted)=>db.prepare("INSERT INTO events(run_id,source,kind,payload,created_at) VALUES (?,'user','task_reviewed',?,?)").run(id,JSON.stringify({accepted}),now);
+    review(a,true);review(b,false);
+    const page=await browser.newPage();
+    page.setDefaultTimeout(15000);
+    await authorizePage(page,h.origin);
+    await page.goto(h.origin);
+    await page.locator('#sidebar-projects [data-select-project]').first().waitFor({state:'attached'});
+    await page.locator('[data-page-target="coordinator"]').first().evaluate(el=>el.click());
+    const refresh=()=>page.evaluate(()=>document.dispatchEvent(new CustomEvent('apix:page',{detail:'coordinator'})));
+    const step=page.locator('#coord-plan [data-step]').last();
+    const button=id=>step.locator(`[data-pick-worker="${id}"]`);
+    await button(a).waitFor({state:'attached'});
+    await step.evaluate(el=>{
+      el.closest('details').open=true;
+      el.querySelector('[data-dispatch]').open=true;
+    });
+    await step.locator('[data-prompt]').fill('未保存的任务');
+    await step.locator('[data-employee]').selectOption(b);
+    await step.locator('[data-deps]').fill('');
+    await page.locator('#coord-plan [data-scheduling]').first().evaluate(el=>{el.value='{';el.dispatchEvent(new Event('input',{bubbles:true}));});
+    review(a,false);review(b,true);
+    await refresh();
+    await button(b).waitFor({state:'visible'});
+    assert.equal(await button(a).count(),0);
+    await h.request('/api/permissions',{projectId,subject:b,mode:'read_only',version:0});
+    await refresh();
+    await button(b).waitFor({state:'detached'});
+    assert.equal((await h.request(base)).planVersion,plan.planVersion);
+    assert.equal(await step.locator('[data-prompt]').inputValue(),'未保存的任务');
+    assert.equal(await step.locator('[data-employee]').inputValue(),b);
+    assert.equal(await step.locator('[data-deps]').inputValue(),'');
+    assert.equal(await page.locator('#coord-plan [data-scheduling]').first().inputValue(),'{');
+    assert.equal(await page.locator('#coord-plan [data-step]').first().locator('[data-dispatch]').count(),0);
+    assert.ok(await page.locator('#coord-plan').evaluate(el=>el.hasAttribute('data-modified')));
+  } finally {db.close();await browser.close();}
+}));
 
 test('conversation acceptance requires an inspected fingerprint and actually unblocks dependent tasks',async()=>harness(async h=>{
   let {s}=await setup(h);

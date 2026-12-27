@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createScheduling,taskProfile,overlaps} from '../dist/src/coordination/scheduling.js';
+import {budgetLine} from '../dist/web/agent-monitor.js';
 import {createPlanningMeetings} from '../dist/src/coordination/planning-meetings.js';
 import {createEmployeeInsights} from '../dist/src/agents/employee-insights.js';
 import {createRuntimeAdapters} from '../dist/src/agents/runtime-adapters.js';
@@ -66,6 +67,28 @@ test('capability gates, quota freshness and new model history remain explainable
   assert.equal(s.candidates('p',spec).find(c=>c.employeeId==='a').eligible,false);assert.equal(s.view('p').accounts[0].quotaState,'stale');
   deny();assert.match(s.candidates('p',spec)[0].reasons.join(','),/只读/);
 }));
+for(const currency of ['EUR','USD'])test(`无估价结算 USD 100 和 ${currency} 200 按有效金额判定项目币种`,()=>fixture(s=>{
+  s.saveAccount(account('one',null));
+  s.saveAccount({...account('two',null),currency});
+  s.saveProfile('a',profile('one'));s.saveProfile('b',profile('two'));
+  s.reserve('released','p','b',taskProfile({estimateMinor:90}));s.settle('released',null,true);
+  s.reserve('first','p','a',taskProfile({}));s.settle('first',100);
+  s.reserve('second','p','b',taskProfile({}));s.settle('second',null);
+  assert.equal(s.view('p').committedMinor,100);
+  const result=s.settleReported('p',{id:'second',actualMinor:200,reviewed:true});
+  assert.deepEqual(result.ledger.filter(r=>r.state==='settled').map(r=>r.amount),[null,null]);
+  assert.deepEqual(Object.fromEntries(result.accounts.map(a=>[a.id,a.committedMinor])),{one:100,two:200});
+  const line=budgetLine({...result,policy:{currency:'USD',limitMinor:350}});
+  if(currency==='EUR'){
+    assert.doesNotMatch(line,/300|预警|已达上限/);
+    assert.equal(result.committedMinor,null);
+    assert.match(line,/已结算及预留 未知/);
+  }else{
+    assert.equal(result.committedMinor,300);
+    assert.match(line,/预算预警.*300/);
+  }
+}));
+
 test('shared account reservations prevent overspend across projects and unknown fees remain held',()=>fixture(s=>{
   s.saveAccount(account());s.saveProfile('a',profile());s.saveProfile('b',profile());
   s.reserve('first','p','a',taskProfile({estimateMinor:60}));

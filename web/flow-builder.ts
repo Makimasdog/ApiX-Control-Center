@@ -318,6 +318,8 @@ function initFlowBuilder(container: HTMLElement) {
   let projectId = localStorage.getItem('apix.flowBuilder.project') ?? localStorage.getItem('apix.selectedProject') ?? '';
   let employees: EmployeeOption[] = [];
   let templates: FlowTemplate[] = [];
+  let successfulPlans: { id: string; completedAt: string; steps: number }[] = [];
+  let runName = '';
   let runs: FlowRun[] = [];
   let capabilities: FlowCapabilities | null = null;
   let definition: FlowDefinition = defaultFlow();
@@ -372,7 +374,15 @@ function initFlowBuilder(container: HTMLElement) {
           <button type="button" class="outline-button" data-fb-save-template>保存模板</button>
           <button type="button" class="outline-button" data-fb-delete-template>删除模板</button>
         </div>
+        <div class="fb-toolbar-group">
+          <select data-fb-source aria-label="已成功完成的计划"></select>
+          <input data-fb-new-name maxlength="100" placeholder="新模板名称" aria-label="新模板名称" />
+          <button type="button" class="outline-button" data-fb-convert>转为项目模板</button>
+          <span class="coord-muted">仅复用结构和角色，逐步重新审批</span>
+        </div>
         <div class="fb-toolbar-group fb-goal-input">
+          <input data-fb-run-name maxlength="100" placeholder="本次流程名称" aria-label="本次流程名称" />
+          <button type="button" class="outline-button" data-fb-preview>预览流程</button>
           <input type="text" data-fb-goal class="fb-goal-input" placeholder="输入工作流目标（将替换提示词中的 {goal}）" aria-label="工作流目标" />
           <button type="button" class="outline-button" data-fb-validate>校验 DAG</button>
           <button type="button" class="outline-button" data-fb-generate>生成计划</button>
@@ -479,6 +489,9 @@ function initFlowBuilder(container: HTMLElement) {
       ? projects.map((p) => html`<option value="${p.id}" ${p.id === projectId ? 'selected' : ''}>${p.name}</option>`).join('')
       : html`<option value="">暂无项目</option>`;
 
+    q<HTMLInputElement>('[data-fb-run-name]').value = runName;
+    q('[data-fb-source]').innerHTML = html`<option value="">${successfulPlans.length ? '选择成功计划…' : '暂无可复用计划'}</option>` +
+      successfulPlans.map(p => html`<option value="${p.id}">${new Date(p.completedAt).toLocaleString()} · ${p.steps} 步 · ${p.id.slice(0, 8)}</option>`).join('');
     const tplSelect = q<HTMLSelectElement>('[data-fb-template-select]');
     tplSelect.innerHTML =
       html`<option value="">选择模板…</option>` +
@@ -764,11 +777,14 @@ function initFlowBuilder(container: HTMLElement) {
         projectId = projects[0]?.id ?? '';
       }
       if (projectId) {
+        const requestedProject = projectId;
         const [wf, tplRes, runRes] = await Promise.all([
           api<{ employees: { id: string; mode: string }[] }>(`/api/projects/${encodeURIComponent(projectId)}/workflow`).catch(() => ({ employees: [] })),
-          api<{ templates: FlowTemplate[] }>(`/api/projects/${encodeURIComponent(projectId)}/flow-templates`),
+          api<{ templates: FlowTemplate[]; successfulPlans: typeof successfulPlans }>(`/api/projects/${encodeURIComponent(projectId)}/flow-templates`),
           api<{ runs: FlowRun[] }>(`/api/projects/${encodeURIComponent(projectId)}/flow-runs`),
         ]);
+        if (requestedProject !== projectId) return;
+        successfulPlans = tplRes.successfulPlans ?? [];
         const modeMap = new Map((wf.employees ?? []).map((e) => [e.id, e.mode]));
         employees = employees.map((e) => ({ ...e, mode: modeMap.get(e.id) }));
         templates = tplRes.templates ?? [];
@@ -878,6 +894,37 @@ function initFlowBuilder(container: HTMLElement) {
     serverValidation = null;
     renderCanvas();
     renderInspector();
+  }
+
+  function loadTemplate(tpl: FlowTemplate) {
+    goalDraft = runName = '';
+    userEditedEmployees = true;
+    definition = structuredClone(tpl.definition);
+    if (tpl.source === 'builtin' && employees.length > 0) {
+      for (const n of definition.nodes) {
+        if (!n.employeeId) n.employeeId = employees[0]!.id;
+      }
+    }
+    activeTemplateId = tpl.source === 'project' ? tpl.id : '';
+    activeTemplateVersion = tpl.source === 'project' ? tpl.version : null;
+    templateIdDraft = tpl.source === 'project' ? tpl.id : `${tpl.id}-copy`.slice(0, 60);
+    templateNameDraft = tpl.source === 'project' ? tpl.name : tpl.name.replace(/（内置模板）$/, '') + ' 副本';
+    templateDescDraft = tpl.description;
+    selectedNodeId = definition.nodes[0]?.id ?? null;
+    selectedEdgeKey = null;
+    serverValidation = null;
+    renderAll();
+  }
+
+  function preview() {
+    if (!goalDraft.trim()) throw new Error('请先输入工作流目标');
+    const steps = definition.nodes.map(node => {
+      const who = node.type === 'gate' ? '人工审批' : employees.find(e => e.id === node.employeeId)?.name ?? '未绑定';
+      const deps = definition.edges.filter(e => e.to === node.id).map(e => definition.nodes.find(n => n.id === e.from)?.label);
+      return [node.label, who, deps.length ? '依赖 ' + deps.join('、') : '起点', node.humanGate ? '需审批' : permissionLabel(node.permissionMode),
+        node.prompt.replaceAll('{goal}', goalDraft), node.acceptance, '重试上限 ' + node.retryMaxAttempts].filter(Boolean).join(' · ');
+    });
+    return [runName.trim() || templateNameDraft, goalDraft, ...steps].join('\n\n');
   }
 
   async function withBusy(fn: () => Promise<void>) {
@@ -1012,6 +1059,7 @@ function initFlowBuilder(container: HTMLElement) {
     const el = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
     if (el.matches('[data-fb-template-id]')) { templateIdDraft = el.value.trim(); return; }
     if (el.matches('[data-fb-template-name]')) { templateNameDraft = el.value; return; }
+    if (el.matches('[data-fb-run-name]')) { runName = el.value; return; }
     if (el.matches('[data-fb-goal]')) { goalDraft = el.value; return; }
     const node = definition.nodes.find((n) => n.id === selectedNodeId);
     if (!node) return;
@@ -1037,6 +1085,19 @@ function initFlowBuilder(container: HTMLElement) {
     const el = event.target as HTMLInputElement | HTMLSelectElement;
     if (el.id === 'fb-project-select') {
       projectId = el.value;
+      activeTemplateId = goalDraft = runName = templateDescDraft = '';
+      activeTemplateVersion = null;
+      templateIdDraft = 'custom-flow';
+      templateNameDraft = '自定义协作工作流';
+      q<HTMLInputElement>('[data-fb-new-name]').value = '';
+      templates = [];
+      successfulPlans = [];
+      runs = [];
+      definition = defaultFlow('');
+      userEditedEmployees = false;
+      selectedNodeId = definition.nodes[0]?.id ?? null;
+      selectedEdgeKey = serverValidation = null;
+      renderAll();
       localStorage.setItem('apix.flowBuilder.project', projectId);
       void loadProjectData();
       return;
@@ -1143,6 +1204,27 @@ function initFlowBuilder(container: HTMLElement) {
       void loadProjectData();
       return;
     }
+    if (button.hasAttribute('data-fb-convert')) {
+      void withBusy(async () => {
+        const sourcePlanId = q<HTMLSelectElement>('[data-fb-source]').value;
+        const name = q<HTMLInputElement>('[data-fb-new-name]').value.trim();
+        if (!sourcePlanId || !name) throw new Error('请选择成功计划并填写新模板名称');
+        const target = projectId;
+        const saved = await api<FlowTemplate>(`/api/projects/${encodeURIComponent(target)}/flow-templates`, {
+          sourcePlanId, name, id: `reuse-${crypto.randomUUID()}`,
+        });
+        if (target !== projectId) return;
+        templates.unshift(saved);
+        if (!window.confirm(`模板「${saved.name}」已保存。现在加载并替换当前画布吗？未保存的编辑将丢失。选择取消可保留当前草稿。`)) {
+          q<HTMLSelectElement>('[data-fb-template-select]').add(new Option(`${saved.name} (v${saved.version})`, saved.id), 1);
+          setNotice('模板已保存，已保留当前草稿。可稍后从模板列表加载。', 'ok');
+          return;
+        }
+        loadTemplate(saved);
+        setNotice('已保存并加载。请核对角色、检查与返工步骤，填写新目标后预览。', 'ok');
+      });
+      return;
+    }
     if (button.hasAttribute('data-fb-load-template')) {
       const id = q<HTMLSelectElement>('[data-fb-template-select]').value;
       const tpl = templates.find((t) => t.id === id);
@@ -1150,22 +1232,8 @@ function initFlowBuilder(container: HTMLElement) {
         setNotice('请先选择一个模板', 'warning');
         return;
       }
-      definition = structuredClone(tpl.definition);
-      if (tpl.source === 'builtin' && employees.length > 0) {
-        for (const n of definition.nodes) {
-          if (!n.employeeId) n.employeeId = employees[0]!.id;
-        }
-      }
-      activeTemplateId = tpl.source === 'project' ? tpl.id : '';
-      activeTemplateVersion = tpl.source === 'project' ? tpl.version : null;
-      templateIdDraft = tpl.source === 'project' ? tpl.id : `${tpl.id}-copy`.slice(0, 60);
-      templateNameDraft = tpl.source === 'project' ? tpl.name : tpl.name.replace(/（内置模板）$/, '') + ' 副本';
-      templateDescDraft = tpl.description;
-      selectedNodeId = definition.nodes[0]?.id ?? null;
-      selectedEdgeKey = null;
-      serverValidation = null;
+      loadTemplate(tpl);
       setNotice(`已加载模板「${tpl.name}」`, 'ok');
-      renderAll();
       return;
     }
     if (button.hasAttribute('data-fb-save-template')) {
@@ -1221,15 +1289,20 @@ function initFlowBuilder(container: HTMLElement) {
       });
       return;
     }
+    if (button.hasAttribute('data-fb-preview')) {
+      void withBusy(async () => { window.alert(preview()); });
+      return;
+    }
     if (button.hasAttribute('data-fb-generate') || button.hasAttribute('data-fb-generate-run')) {
       const authorizeRun = button.hasAttribute('data-fb-generate-run');
       void withBusy(async () => {
         if (!projectId) throw new Error('请先选择项目');
         if (!goalDraft.trim()) throw new Error('请先输入工作流目标');
+        if (authorizeRun && activeTemplateId && !window.confirm(preview() + '\n\n确认创建新计划并按当前权限运行？')) return;
         const res = await api<{ run: FlowRun; launched: string[]; waitingGates: string[]; blocked: { nodeId: string; reason: string }[] }>(
           `/api/projects/${encodeURIComponent(projectId)}/flow-runs`,
           {
-            name: templateNameDraft || goalDraft.slice(0, 40),
+            name: runName.trim() || templateNameDraft || goalDraft.slice(0, 40),
             goal: goalDraft,
             templateId: activeTemplateId || null,
             templateVersion: activeTemplateVersion,

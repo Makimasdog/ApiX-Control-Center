@@ -215,7 +215,7 @@ function normalizeFiles(raw: unknown): string[] {
   return unique;
 }
 
-function sanitizeAndRedactPacket(raw: Record<string, unknown>): {
+export function sanitizeAndRedactPacket(raw: Record<string, unknown>): {
   packet: HandoffPacket;
   redactionCount: number;
   redactedFields: string[];

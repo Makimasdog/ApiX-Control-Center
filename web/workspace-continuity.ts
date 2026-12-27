@@ -447,5 +447,50 @@ export function externalTargetCandidates(
   return result;
 }
 
+type TabRef = {kind:string; id:string};
+export function createSceneStore(storage = defaultStorage()) {
+  function read(key:string) {
+    try { return JSON.parse(safeRead(storage,key) ?? 'null'); }
+    catch { return null; }
+  }
+  const layoutKey = (project:string) => `apix.workspace.layout.v1:${project}`;
+  const cursorKey = (project:string,path:string) => `apix.workspace.cursor.v1:${JSON.stringify([project,path])}`;
+  return {
+    saveLayout(project:string, tabs:TabRef[], selected:string) {
+      if (!project) return;
+      const documents = tabs.filter(t=>t.kind!=='terminal').map(({kind,id})=>({kind,id}));
+      safeWrite(storage,layoutKey(project),JSON.stringify({tabs:documents,selected:documents.some(t=>`${t.kind}:${t.id}`===selected)?selected:'',terminals:tabs.length-documents.length}));
+    },
+    layout(project:string) {
+      const raw = read(layoutKey(project));
+      if (!Array.isArray(raw?.tabs)) return;
+      const tabs = new Map<string,RestorableTab>();
+      for (const item of raw.tabs) {
+        const tab = normalizeTab({kind:item?.kind,id:item?.id});
+        if (tab) tabs.set(`${tab.kind}:${tab.id}`,tab);
+      }
+      return {tabs,selected:tabs.get(raw.selected),terminals:Number.isSafeInteger(raw.terminals)&&raw.terminals>0?Number(raw.terminals):0};
+    },
+    saveCursor(project:string,path:string,line:number,column:number,top:number) {
+      safeWrite(storage,cursorKey(project,path),JSON.stringify({line,column,top}));
+    },
+    cursor(project:string,path:string) {
+      const pos = read(cursorKey(project,path));
+      if (Number.isSafeInteger(pos?.line) && pos.line>0 && Number.isSafeInteger(pos.column) && pos.column>0 && Number.isFinite(pos.top) && pos.top>=0) {
+        return {line:Number(pos.line),column:Number(pos.column),top:Number(pos.top)};
+      }
+      return undefined;
+    },
+    taskBaseline(project:string, entries:[string,string][]) {
+      const key = 'apix.workspace.tasks.v1:'+project;
+      const previous = read(key);
+      safeWrite(storage,key,JSON.stringify(entries));
+      if (Array.isArray(previous)) return new Map<string,string>(previous.filter(entry=>Array.isArray(entry)&&entry.length===2));
+      return undefined;
+    },
+  };
+}
+
+export const sceneStore = createSceneStore();
 export const draftStore = createDraftStore();
 export const workspaceStateStore = createWorkspaceStateStore();

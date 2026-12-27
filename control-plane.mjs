@@ -94,6 +94,7 @@ import { normalizeWorkerEvent } from "./dist/src/agents/worker-events.js";
 import { createAgentMailbox } from "./dist/src/messaging/agent-mailbox.js";
 import { activityInsights } from "./dist/src/agents/activity-insights.js";
 import { createEmployeeInsights } from "./dist/src/agents/employee-insights.js";
+import {mandatoryRelayContext, relayDigest} from './src/coordination/task-relay.mjs';
 import { workerPrompt } from "./dist/src/agents/worker-context.js";
 import {createScheduling,overlaps,taskProfile} from './dist/src/coordination/scheduling.js';
 import { consultClaude } from './src/models/consultation.mjs';
@@ -677,7 +678,18 @@ async function launch(task) {
   let skipGitRepoCheck;
   try {
     if(task.recovery_fingerprint){const actual=task.workspace_path?(await codeHandoffs.inspect(task)).fingerprint:'head:'+(await projectSourceVersion(sourcePath,dataDir));if(actual!==task.recovery_fingerprint)throw new Error('恢复检查后工作区或源仓库已变化，请重新检查并批准');}
-    const workerInstructions=await projectIo('projectInstructions',[sourcePath,projectMemory.settings(task.project_id)]);if(workerInstructions.length)context.push({priority:'required',text:JSON.stringify(workerInstructions)});({prompt,truncated,requiredTruncated,promptPressure}=workerPrompt(task.prompt,approvedContext,context));
+    const relay = task.plan_id && row("SELECT payload FROM apix_ledger WHERE project_id=? AND aggregate_id=? AND kind='task.relay_authorized' ORDER BY sequence DESC LIMIT 1",task.project_id,task.id);
+    if (!relay && task.plan_id && task.prompt.startsWith('跨 Agent 接力 · 来源 ')) throw new Error('旧接力任务缺少完整上下文授权，请重新预览');
+    if (relay) {
+      // 接力的完整输入只来自核准正文与可见约束，不能再合并普通计划的原需求或参考资料。
+      const mandatory = await relayContext(task, task.employee_id);
+      if (JSON.parse(relay.payload).digest !== relayDigest(task.employee_id, task.prompt, mandatory)) throw new Error('接力内容或强制约束已变化，请重新预览并授权');
+      ({prompt,truncated,requiredTruncated,pressure:promptPressure}=workerPrompt(task.prompt,mandatory,[]));
+    } else {
+      const workerInstructions=await projectIo('projectInstructions',[sourcePath,projectMemory.settings(task.project_id)]);
+      if(workerInstructions.length)context.push({priority:'required',text:JSON.stringify(workerInstructions)});
+      ({prompt,truncated,requiredTruncated,promptPressure}=workerPrompt(task.prompt,approvedContext,context));
+    }
     assertStarting();cwd=await workspaceFor(task,project,assertStarting);
     skipGitRepoCheck=task.runtime==='codex'&&!(await gitRoot(cwd));assertStarting();
     const waiting=executionControl.admission(row('SELECT * FROM tasks WHERE id=?',task.id));
@@ -926,7 +938,7 @@ export function snapshot(ifNoneMatch) {
     // 导入会话只带出短标识供列表展示；完整会话 ID 仍由 taskDetails 按 id 读取。
     taskImports: rows("SELECT task_id,substr(native_session_id,1,8) AS session_hint,source_task_id FROM agent_acp_session_imports"),
     approvals: rows("SELECT * FROM approvals ORDER BY created_at DESC"),
-    runs: rows("SELECT r.*,b.phase AS runtime_phase,(SELECT COUNT(*) FROM agent_runtime_interactions i WHERE i.run_id=r.id AND i.state='pending') AS pending_interactions FROM runs r LEFT JOIN agent_run_bindings b ON b.run_id=r.id ORDER BY r.started_at DESC").map((item) => ({ ...item, status_confidence: ["process-exit","native-runtime"].includes(item.status_source) ? "confirmed" : item.status_source === "recovery" ? "unavailable" : "observed" })),
+    runs: rows("SELECT r.*,b.phase AS runtime_phase,h.state AS health_state,h.misses AS probe_count,h.last_activity_at,c.state AS cost_state,c.actual AS actual_minor,c.amount AS reserved_minor,c.currency AS cost_currency,(SELECT COUNT(*) FROM agent_runtime_interactions i WHERE i.run_id=r.id AND i.state='pending') AS pending_interactions FROM runs r LEFT JOIN agent_run_bindings b ON b.run_id=r.id LEFT JOIN agent_health h ON h.run_id=r.id LEFT JOIN scheduling_reservations c ON c.id=r.id AND c.project_id=(SELECT project_id FROM tasks WHERE id=r.task_id) ORDER BY r.started_at DESC,r.rowid DESC").map((item) => ({ ...item, status_confidence: ["process-exit","native-runtime"].includes(item.status_source) ? "confirmed" : item.status_source === "recovery" ? "unavailable" : "observed" })),
     events: rows("SELECT * FROM events ORDER BY id DESC LIMIT 300").map((item) => ({ ...item, payload: JSON.parse(item.payload) })),
     artifacts: rows("SELECT * FROM artifacts ORDER BY created_at DESC LIMIT 200"),
     dependencies: rows("SELECT * FROM task_dependencies"),
@@ -1189,7 +1201,7 @@ function syncBotItemTask(taskId){
   catch(error){process.stderr.write(`Bot 工作项同步失败：${error instanceof Error?error.message:String(error)}\n`);}
 }
 
-export function createAgentSessionTurn({projectId, conversationId, agentId, prompt}) {
+export function createAgentSessionTurn({projectId, conversationId, agentId, prompt}, linkSource) {
   if (typeof projectId !== 'string' || !row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('请选择项目');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.trim().length > 20000) throw new Error('请输入 1–20000 字的任务内容');
   if (conversationId != null && (typeof conversationId !== 'string' || !row('SELECT id FROM conversations WHERE id=? AND project_id=?', conversationId, projectId))) throw new Error('会话不属于当前项目');
@@ -1216,7 +1228,7 @@ export function createAgentSessionTurn({projectId, conversationId, agentId, prom
     });
   }
   if (decision === 'ask' && commandFor(agent.runtime)?.protocol === 'amp') throw new Error('Amp 非交互模式不支持逐次确认，请选择兼容的 Agent');
-  return createTask({projectId, conversationId, employeeId:agent.id, prompt}, undefined, {approvalAction:sessionTurnApproval});
+  return createTask({projectId, conversationId, employeeId:agent.id, prompt}, linkSource, {approvalAction:sessionTurnApproval});
 }
 
 function directApprovalMatches(task, action) {
@@ -1253,6 +1265,10 @@ export function createMemory(input) {
 export function updateMemory(id,input){const old=projectMemory.list().find(n=>n.id===id);if(!old)throw new Error('记忆不存在');return projectMemory.save(old.project_id,{...input,id});}
 export function deleteMemory(id,input){const old=projectMemory.list().find(n=>n.id===id);if(!old)throw new Error('记忆不存在');projectMemory.remove(old.project_id,id,Number(input.version));}
 export function searchMemories(projectId,query){projectMemory.settings(projectId);const term=String(query??'').trim().toLowerCase();return term?projectMemory.list(projectId).filter(n=>(n.title+' '+n.content).toLowerCase().includes(term)).slice(0,50):[];}
+export function projectDecisions(projectId,input){
+  assistantProject(projectId);
+  return input===undefined?projectMemory.decisions.list(projectId):projectMemory.decisions.save(projectId,input);
+}
 export async function projectMemoryState(projectId){const project=assistantProject(projectId);const settings=projectMemory.settings(projectId);let instructions=[],instructionError='';try{instructions=(await projectIo('projectInstructions',[project.path,settings])).map(({content,...info})=>info);}catch{instructionError='指令文件不可加载：请检查文件路径、导入循环、敏感内容和 16KB/64KB 上限。';}return {settings,notes:projectMemory.list(projectId),usage:projectMemory.usage(projectId),instructions,instructionError};}
 export function saveProjectMemorySettings(projectId,input){projectMemory.saveSettings(projectId,input);return projectMemoryState(projectId);}
 
@@ -1956,7 +1972,16 @@ assistantWake=(botId,wake)=>{
 };
 export const personalMemory=createPersonalMemory(store,join(dataDir,'personal-memory'),{defaultBotId:botRegistry.defaultBotId()});
 export const assistantGateway=createAssistantGateway(store,id=>assistantProject(id).path);
-export const assistantChannels=createChannelRelay(store,assistant);
+export const assistantChannels=createChannelRelay(store,assistant,fetch,{
+  interactions:runtimeController.interactions,
+  send:runtimeController.send,
+  stop:stopRun,
+  authorize(task){
+    if(permissions.decision(task.project_id,taskPolicySubject(task))==='deny')throw new Error('当前任务只读');
+    coordinator.assertExecution(task);
+  },
+  async files(id){return (await inspectTaskDelivery(id)).inspection?.files;},
+});
 notifyAssistant=id=>assistant.notify(id);
 setInterval(()=>{void assistant.tick().catch(()=>process.stderr.write('Assistant loop 监督失败\n'));},1000).unref();
 // ===== 导出函数与 Agent 工具通道 =====
@@ -2274,7 +2299,7 @@ export function settleSchedulingCost(projectId,input){const result=scheduling.se
  * 4. 人工确认（unknown 状态需确认已停止）
  * 5. 创建新审批并启动
  */
-export async function recoverTask(id,input,source='user',repairPrompt) {
+export async function recoverTask(id,input,source='user',repairPrompt,approvedRelayDigest) {
   if(input.useExistingAuthorization===true&&source==='user'){
     const projectId=row('SELECT project_id FROM tasks WHERE id=?',id)?.project_id;
     const employeeId=repairEmployee(projectId,id);
@@ -2304,7 +2329,7 @@ export async function recoverTask(id,input,source='user',repairPrompt) {
   if(input.continuation==='native'){if(source!=='user'||input.resumeFromRunId!==checked.latestRun?.id)throw new Error('请明确选择当前运行作为延续来源');runtimeController.continuation(task.id,input.resumeFromRunId,input.employeeId??task.employee_id);}else db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=?').run(task.id);
   if(checked.latestRun?.status==='unknown'){db.prepare("UPDATE runs SET status='cancelled',status_source='user-recovery-confirmed',ended_at=? WHERE id=?").run(now(),checked.latestRun.id);scheduling.settle(checked.latestRun.id,null);}
   db.prepare("UPDATE agent_messages SET status='rejected',error='旧运行已结束，恢复时不重放旧指导',completed_at=? WHERE target_task_id=? AND status IN ('queued','delivered','processing')").run(now(),id);
-  let approved;try{approved=coordinator.authorizeRetry(id,{...input,workspaceFingerprint},source,repairPrompt);}catch(error){db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=?').run(task.id);throw error;}
+  let approved;try{approved=coordinator.authorizeRetry(id,{...input,workspaceFingerprint},source,repairPrompt,approvedRelayDigest);}catch(error){db.prepare('DELETE FROM agent_runtime_continuations WHERE task_id=?').run(task.id);throw error;}
   let failure=null;
   try{(await resolveApproval(approved.approvalId,true));}catch(e){failure=String(e.message);}
   resumeBlocked(task.plan_id);
@@ -2312,11 +2337,27 @@ export async function recoverTask(id,input,source='user',repairPrompt) {
   return {session:coordinator.sessionDetails(approved.sessionId),failure};
 }
 // 异常恢复与看板就地处理：集中复用现有进程句柄、交付检查与重试授权，不绕过权限与审批状态机
+async function relayContext(task, employeeId) {
+  const project = row('SELECT path FROM projects WHERE id=?', task.project_id);
+  const repository = task.repository_id && row('SELECT path FROM project_repositories WHERE id=? AND project_id=?', task.repository_id, task.project_id);
+  const instructions = await projectIo('projectInstructions', [repository?.path ?? project.path, projectMemory.settings(task.project_id)]);
+  const brief = row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
+  return mandatoryRelayContext({
+    instructions, requirements: JSON.parse(brief.requirements_json),
+    policy: permissions.decision(task.project_id, employeeId),
+    profile: row('SELECT constraints FROM project_profiles WHERE project_id=?', task.project_id),
+    architecture: autonomy.context(task.id), role: scheduling.roleProfile(employeeId).rolePrompt,
+  });
+}
+
 const taskRecoveryActions=createTaskRecoveryActions({
   db,row,rows,now,permissions,runtimeController,scheduling,decisionGates,changeBus,
   isManagedActive:id=>!!id&&(running.has(id)||preparingRuns.has(id)||runtimeController.isActive(id)),
-  createTask:(input)=>createTask(input),
-  recoverTask:(id,input,source,repairPrompt)=>recoverTask(id,input,source,repairPrompt),
+  createTask:(input,linkSource)=>linkSource
+    ? createAgentSessionTurn({projectId:input.projectId,agentId:input.employeeId,prompt:input.prompt},linkSource)
+    : createTask(input),
+  gitStatus:projectId=>projectGit.getStatus(projectId),
+  recoverTask, relayContext,
   inspectTaskDelivery:(id)=>inspectTaskDelivery(id),
   recordTask:(...args)=>coordinator.recordTask(...args),
   appendMessageEvent:(...args)=>appendMessageEvent(...args),

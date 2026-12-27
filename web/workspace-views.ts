@@ -13,6 +13,7 @@ import {confirmAction, emptyState, errorState, toast} from './ui.js';
 import type {GitFileEntry, GitStatusPayload} from './project-git.js';
 import {isReaderPreviewPath, mountFileReader, type FileReaderController} from './file-reader.js';
 import {buildHunkRevertConfirm, renderHunkDiffRows, renderHunkNotice, type GitDiffWithHunks, type ReviewHunkAction} from './workspace-review-hunks.js';
+import {editRelay, type RelayPreview} from './task-relay.js';
 import {BOARD_COLUMNS, classifyBoardColumn, isTaskNeedsMine, boardReasonText, buildSupersededSet, type BoardColumnId} from './task-recovery-model.js';
 
 export type WorkspaceView = 'A' | 'B' | 'C';
@@ -626,16 +627,18 @@ function conflictBlockHtml(task: Task, recovery: RecoveryState | null, busy: str
 }
 
 function retryPanelHtml(task: Task, busy: string, label = '重试任务'): string {
+  if (state.recovery?.taskId === task.id && state.recovery.supersedingTaskId) return '';
+  if (task.status === 'unknown' || task.status === 'stopping') return '<p class="wv-note">先核实并结束原进程，再从已结束归档中选择换 Agent 接力。</p>';
   const draft = retryDraftFor(task);
-  const employees = availableRetryEmployees(draft.employeeId || task.employee_id || '');
+  const employees = availableRetryEmployees(task.employee_id || '');
   const options = employees.map(employee => `<option value="${esc(employee.id)}" ${employee.id === draft.employeeId ? 'selected' : ''}>${esc(employee.name)}${employee.runtime ? ' · ' + esc(employee.runtime) : ''}</option>`).join('');
-  const alternative = employees.find(employee => employee.id !== task.employee_id);
+  const selected = employees.find(employee => employee.id === draft.employeeId);
+  const actionLabel = selected && selected.id !== task.employee_id ? '预览接力给 ' + selected.name : label;
   return `<div class="wv-retry-box">
-    <label class="wv-q-label"><span>执行 Agent（改选即可换 Agent）</span><select data-wv-retry-employee data-wv-focus="retry-emp-${esc(task.id)}" ${busy ? 'disabled' : ''}>${options}</select></label>
+    <label class="wv-q-label"><span>执行 Agent（保留原 Agent 重试，换人先预览接力）</span><select data-wv-retry-employee data-wv-focus="retry-emp-${esc(task.id)}" ${busy ? 'disabled' : ''}>${selected ? '' : '<option value="" selected disabled>请选择可用 Agent</option>'}${options}</select></label>
     <input type="text" class="wv-retry-input" data-wv-retry-instruction="${esc(task.id)}" maxlength="4000" placeholder="可选：补充重试要求、失败线索或修改意见…" value="${esc(draft.instruction)}" ${busy ? 'disabled' : ''}>
     <div class="wv-btn-row">
-      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : esc(label)}</button>
-      ${alternative ? `<button type="button" class="outline-button wv-btn-sm" data-wv-action="recovery-switch-retry" data-task-id="${esc(task.id)}" data-alt-employee="${esc(alternative.id)}" ${busy || !canReviewTask(task) ? 'disabled' : ''}>换 Agent（${esc(alternative.name)}）重试</button>` : ''}
+      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !selected || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : esc(actionLabel)}</button>
     </div>
   </div>`;
 }
@@ -786,6 +789,9 @@ function boardDockHtml(selected: Task | null): string {
       <div class="wv-dock-body" data-wv-scroll="task-detail">
         ${state.actionError ? `<div class="wv-inline-error" role="alert"><span>${esc(state.actionError)}</span></div>` : ''}
         <div class="wv-reason-box" data-wv-reason><strong>为什么在这里</strong><p>${esc(reason)}</p></div>
+        ${selected.resumes_task_id ? `<button type="button" class="outline-button wv-btn-sm" data-wv-action="relay-link" data-task-id="${esc(selected.resumes_task_id)}">回看来源任务</button>` : ''}
+        ${recovery?.supersedingTaskId ? `<button type="button" class="outline-button wv-btn-sm" data-wv-action="relay-link" data-task-id="${esc(recovery.supersedingTaskId)}">查看接手任务</button>` : ''}
+        ${selected.prompt.startsWith('跨 Agent 接力 ·') ? '<p class="wv-note">验收前请对照接力要求，核对下方运行记录、文件差异与测试结果。</p>' : ''}
         <p class="wv-task-prompt">${esc(selected.prompt || '（无任务描述）')}</p>
         ${selected.result?.trim() ? `<div class="wv-result"><div class="wv-subhead">最近结果与错误信息</div><pre>${esc(selected.result)}</pre></div>` : ''}
         <dl class="wv-meta-grid">
@@ -1573,6 +1579,9 @@ async function postStagePaths(project: string, gen: number, endpoint: 'stage' | 
 
 async function handleBoardClick(action: string, target: HTMLElement): Promise<void> {
   switch (action) {
+    case 'relay-link':
+      document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: target.dataset.taskId}}));
+      return;
     case 'select-task': {
       const taskId = target.dataset.taskId ?? '';
       if (!taskId || taskId === state.selectedTaskId) return;
@@ -1692,25 +1701,38 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
       await runRecoveryOp('recovery-abandon', task.id, 'abandon', task.status === 'unknown' ? {confirmedStopped: true} : {});
       return;
     }
-    case 'recovery-retry':
-    case 'recovery-switch-retry': {
+    case 'recovery-retry': {
       const taskId = target.dataset.taskId ?? state.selectedTaskId;
       const task = projectTasks().find(item => item.id === taskId);
       if (!task) return;
       const draft = retryDraftFor(task);
-      const isSwitch = action === 'recovery-switch-retry';
-      const altId = isSwitch ? (target.dataset.altEmployee || (availableRetryEmployees(task.employee_id ?? '').find(e => e.id !== task.employee_id)?.id ?? '')) : '';
-      const employeeId = altId || draft.employeeId || task.employee_id || '';
-      const altEmployee = projectTasks().length ? (state.snapshot?.employees ?? []).find(e => e.id === employeeId) : undefined;
-      const unknownConfirm = task.status === 'unknown' || task.status === 'stopping';
+      const employeeId = draft.employeeId;
+      if (!employeeId) return;
       const gen = state.generation;
+      if (employeeId !== task.employee_id) {
+        const payload = {employeeId, instruction: draft.instruction};
+        try {
+          const preview = await postJson<RelayPreview>('/api/tasks/' + encodeURIComponent(task.id) + '/recovery-action', {action: 'relay-preview', ...payload});
+          if (gen !== state.generation || state.selectedTaskId !== task.id) return;
+          const edited = await editRelay(preview);
+          if (!edited || gen !== state.generation || state.selectedTaskId !== task.id) return;
+          const result = await runRecoveryOp('relay', task.id, 'relay', {...payload, fingerprint: preview.fingerprint, draft: edited, authorized: true});
+          if (result && gen === state.generation) {
+            state.retryDrafts.delete(task.id);
+            if (result.taskId) document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: result.taskId}}));
+          }
+        } catch (error) {
+          if (gen === state.generation) { state.actionError = errorText(error); renderBoard(); }
+        }
+        return;
+      }
       const confirmed = await confirmAction({
-        title: employeeId !== task.employee_id ? '换 Agent 重试任务' : '重试任务',
-        message: '执行 Agent：' + (altEmployee?.name ?? employeeId) + '\\n' + (employeeId !== task.employee_id && task.conversation_id ? '直聊会话与原 Agent 绑定，换 Agent 将新建会话发起重试，原会话历史保留。\\n' : '') + (unknownConfirm ? '\\n该任务当前状态未知。点确认即表示你已核实/确认原进程已停止，同意结束后重试。' : '\\n重试前会重新核对工作区恢复指纹，并按当前权限与审批规则执行。'),
+        title: '重试任务',
+        message: '执行 Agent：' + (task.employee_name || employeeId) + '\n按当前权限与审批规则执行。',
         confirmLabel: '确认重试',
       });
       if (!confirmed || gen !== state.generation) return;
-      const result = await runRecoveryOp('recovery-retry', task.id, 'retry', {employeeId, instruction: draft.instruction, ...(unknownConfirm ? {confirmedStopped: true} : {})});
+      const result = await runRecoveryOp('recovery-retry', task.id, 'retry', {employeeId, instruction: draft.instruction});
       if (result && result.conversationId) {
         // 换 Agent 新开会话或直聊新任务创建后，草稿清理
         state.retryDrafts.delete(task.id);
@@ -1939,7 +1961,9 @@ function handleChange(event: Event): void {
   const target = event.target as HTMLElement | null;
   if (target instanceof HTMLSelectElement && target.hasAttribute('data-wv-retry-employee')) {
     const task = projectTasks().find(item => item.id === state.selectedTaskId);
-    if (task) state.retryDrafts.set(task.id, {...retryDraftFor(task), employeeId: target.value});
+    if (!task) return;
+    state.retryDrafts.set(task.id, {...retryDraftFor(task), employeeId: target.value});
+    renderBoard();
   }
 }
 

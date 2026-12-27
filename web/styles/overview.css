@@ -302,6 +302,14 @@
   margin-top: var(--s-5);
 }
 
+#agent-monitor .overview-section-head { flex-wrap: wrap; }
+#agent-monitor .overview-section-head > div { flex: 1 1 260px; }
+#agent-monitor details { color: var(--text-secondary); margin-bottom: var(--s-3); }
+#agent-monitor summary { cursor: pointer; }
+#monitor-list { max-height: 22rem; overflow: auto; }
+#monitor-list .overview-action { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; overflow-wrap: anywhere; }
+#monitor-list .monitor-warning { color: var(--warning, var(--text-primary)); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+
 .overview-filters {
   display: flex;
   gap: var(--s-3);

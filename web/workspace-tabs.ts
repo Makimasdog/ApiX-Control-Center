@@ -1,13 +1,13 @@
 import {mountTerminals} from './workspace-terminal.js';
 import {html} from './html.js';
-import {createProjectHistory} from './workspace-continuity.js';
+import {createProjectHistory,sceneStore} from './workspace-continuity.js';
 
 type Tab = {kind:'chat'|'file'|'terminal'|'diff'; id:string; title:string};
 const key = (tab:Tab) => `${tab.kind}:${tab.id}`;
 
 export function mountWorkspaceTabs(
   root:HTMLElement,
-  select:(tab:Tab)=>void,
+  select:(tab:Tab,restore?:boolean)=>void,
   options:{ canClose?: (tab:Tab)=>boolean } = {},
 ) {
   const list = root.querySelector<HTMLElement>('#workspace-tabs')!;
@@ -17,6 +17,18 @@ export function mountWorkspaceTabs(
   const switchDocuments = createProjectHistory<Tab>();
   let chatIds = new Set<string>();
   let restoringChats = false;
+  let savedOrder:string[] = [];
+  const unloaded = new Set<string>();
+  function orderedTabs() {
+    const ordered = new Map<string,Tab>();
+    for (const id of savedOrder) {
+      const tab = tabs.get(id);
+      if (tab) ordered.set(id,tab);
+      else if (id.startsWith('chat:') && chatIds.has(id.slice(5))) ordered.set(id,{kind:'chat',id:id.slice(5),title:'主对话'});
+    }
+    for (const [id,tab] of tabs) ordered.set(id,tab);
+    return ordered;
+  }
   const chatKey = (id:string) => 'apix.workspace.chats.v1:'+id;
   function saveChats() {
     if(!project) return;
@@ -43,7 +55,7 @@ export function mountWorkspaceTabs(
   }
   function selectTab(tab:Tab) {
     if(tab.kind==='terminal') open(tab);
-    else select(tab);
+    else select(tab,unloaded.has(key(tab)));
   }
   function revealActive() {
     const current = list.querySelector<HTMLElement>('[aria-selected=true]');
@@ -52,6 +64,8 @@ export function mountWorkspaceTabs(
   new ResizeObserver(revealActive).observe(list);
 
   function render() {
+    const selected = ide ? latest('file','diff') : latest('file','diff','chat');
+    sceneStore.saveLayout(project,[...orderedTabs().values()],selected?key(selected):active);
     back.disabled = recent.length < 2;
     const focused = list.contains(document.activeElement);
     const shown = ide ? latest('file','diff') : tabs.get(active);
@@ -71,6 +85,7 @@ export function mountWorkspaceTabs(
   }
   function open(tab:Tab) {
     active = key(tab);
+    unloaded.delete(active);
     tabs.set(active,tab);
     recent = [...recent.filter(id=>id!==active),active];
     if(tab.kind==='terminal') dockOpen = true;
@@ -79,6 +94,7 @@ export function mountWorkspaceTabs(
   }
   function remove(id:string) {
     if(id.startsWith('chat:') && chatIds.delete(id.slice(5))) saveChats();
+    unloaded.delete(id);
     tabs.delete(id);
     recent = recent.filter(item=>item!==id);
   }
@@ -129,6 +145,8 @@ export function mountWorkspaceTabs(
       else syncPanes();
     },
     savedChats(projectId:string) {
+      const layout = sceneStore.layout(projectId);
+      if (layout) return new Set([...layout.tabs.values()].filter(t=>t.kind==='chat'&&t.id).map(t=>t.id));
       try {
         const ids:unknown = JSON.parse(sessionStorage.getItem(chatKey(projectId))??'null');
         if(Array.isArray(ids) && ids.every(id=>typeof id==='string' && id)) return new Set<string>(ids);
@@ -147,6 +165,10 @@ export function mountWorkspaceTabs(
         tabs.set('chat:'+id,{kind:'chat',id,title:titles.get(id)||'主对话'});
       }
       for(const tab of others) tabs.set(key(tab),tab);
+      const ordered = orderedTabs();
+      savedOrder=[];
+      tabs.clear();
+      for (const [id,tab] of ordered) tabs.set(id,tab);
       recent=recent.filter(id=>tabs.has(id));
       for(const id of chatIds) if(!recent.includes('chat:'+id)) recent.unshift('chat:'+id);
       saveChats();
@@ -162,10 +184,19 @@ export function mountWorkspaceTabs(
         tabs.clear(); recent=[];
         tabs.set(key(chat),chat);
         // recent 决定 IDE 展示的文档，后台标签在点击加载前不能进入它。
-        for(const tab of switchDocuments(project,documents,projectId)) tabs.set(key(tab),tab);
+        const layout=sceneStore.layout(projectId);
+        const memory=switchDocuments(project,documents,projectId);
+        unloaded.clear();
+        savedOrder=layout?[...layout.tabs.keys()]:[];
+        for(const tab of layout?.tabs.values()??memory) {
+          if(tab.kind==='chat') continue;
+          tabs.set(key(tab),tab);
+          unloaded.add(key(tab));
+        }
         project=projectId;
         chatIds=savedChats??new Set<string>();
         restoringChats=chatIds.size>0;
+        if(!restoringChats) savedOrder=[];
       }
       if(id) {
         remove('chat:');
@@ -203,6 +234,12 @@ export function mountWorkspaceTabs(
       remove('chat:'+id);
       render();
       return latest('chat')?.id??'';
+    },
+    unavailable(kind:'file'|'diff',id:string) {
+      const target=kind+':'+id;
+      remove(target);
+      if(active===target) this.returnToChat();
+      else { syncPanes(); render(); }
     },
     returnToChat() {
       const id = recent.filter(item=>item.startsWith('chat:')).at(-1);
