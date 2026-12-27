@@ -13,6 +13,7 @@
  *   - 依赖 [→ 见 src/assistant/assistant-memory.ts] 的 recallNotes 记忆召回算法
  *   - 被 [→ 见 src/assistant/instruction-memory.ts] 调用 sensitiveMemory
  */
+import {createProjectDecisions} from './project-decisions.js';
 import {randomUUID} from 'node:crypto';
 import type {Store} from '../coordination/contracts.js';
 import {recallNotes,type RecallNote} from './assistant-memory.js';
@@ -77,6 +78,7 @@ export function createProjectMemory(store:Store){
   }catch(error){db.exec('ROLLBACK TO migrate_memory_v1');db.exec('RELEASE migrate_memory_v1');throw error;}
   /** invalidate - 使项目的所有会话版本递增（强制刷新缓存） */
   function invalidate(project:string){if(row("SELECT name FROM sqlite_master WHERE type='table' AND name='assistant_sessions'"))db.prepare('UPDATE assistant_sessions SET version=version+1 WHERE project_id=?').run(project);}
+  const decisions=createProjectDecisions(store,invalidate,sensitiveMemory);
   /** settings - 获取项目的记忆配置（含默认值合并） */
   function settings(project:string){if(!row('SELECT id FROM projects WHERE id=?',project))throw new Error('项目不存在');return {schema:1,version:0,enabled:true,autoConfirm:false,threshold:0.75,userFile:'',managedFile:'',externalApprovals:[] as string[],...JSON.parse(row<{value:string}>('SELECT value FROM assistant_memory_meta WHERE key=?','project:'+project)?.value??'{}')};}
   /** saveSettings - 保存项目记忆配置（带版本乐观锁） */
@@ -106,7 +108,8 @@ export function createProjectMemory(store:Store){
   function remove(project:string,id:string,version:number){const n=row<Note>('SELECT * FROM assistant_notes WHERE project_id=? AND id=?',project,id);if(!n||n.version!==version)throw new Error('记忆版本已变化');db.exec('SAVEPOINT note_delete');try{archive(n);db.prepare('DELETE FROM assistant_notes WHERE id=? AND version=?').run(id,version);invalidate(project);db.exec('RELEASE note_delete');}catch(e){db.exec('ROLLBACK TO note_delete');db.exec('RELEASE note_delete');throw e;}}
   /** context - 根据查询生成记忆上下文（索引 + 召回结果） */
   function context(project:string,query:string,session:string,agent='assistant',taskId?:string,record=true){
-    const notes=settings(project).enabled?list(project).filter(n=>n.status==='active'&&(n.scope==='project'||n.task_id===taskId)):[];
+    const enabled=settings(project).enabled;
+    const notes=enabled?list(project).filter(n=>n.status==='active'&&(n.scope==='project'||n.task_id===taskId)):[];
     const recalled=recallNotes(query,notes);
     // worker 仍只看召回与其任务范围的笔记，不因索引预算化而扩大可见范围。
     const eligible=agent==='assistant'?notes:notes.filter(n=>recalled.some(r=>r.title===n.title)||n.task_id===taskId&&taskId!==undefined);
@@ -118,8 +121,9 @@ export function createProjectMemory(store:Store){
     // memoryIndex 的实际遍历顺序是 pinned 之后所有非 pinned 笔记按时间倒序，按此还原真正入选的条目。
     const used=new Set([...[...pinned,...[...recalledNotes,...rest].sort(recent)].slice(0,index.lines-2).map(n=>n.id),...notes.filter(n=>recalled.some(r=>r.title===n.title)).map(n=>n.id)]);
     if(record)for(const n of notes.filter(n=>used.has(n.id)))db.prepare('INSERT OR IGNORE INTO assistant_memory_usage VALUES (?,?,?,?,?,?)').run(project,n.id,session,n.version,agent,now());
-    return {index,recalled,authority:'reference_only'};
+    const projectDecisions=enabled&&agent==='assistant'?decisions.context(project,query,session,record):undefined;
+    return {index,recalled,projectDecisions,authority:'reference_only'};
   }
-  return {list,read,save,remove,settings,saveSettings,context,usage:(project:string)=>rows('SELECT * FROM assistant_memory_usage WHERE project_id=? ORDER BY used_at DESC LIMIT 500',project)};
+  return {decisions,list,read,save,remove,settings,saveSettings,context,usage:(project:string)=>rows('SELECT * FROM assistant_memory_usage WHERE project_id=? ORDER BY used_at DESC LIMIT 500',project)};
 }
 export type ProjectMemory=ReturnType<typeof createProjectMemory>;

@@ -1253,6 +1253,10 @@ export function createMemory(input) {
 export function updateMemory(id,input){const old=projectMemory.list().find(n=>n.id===id);if(!old)throw new Error('记忆不存在');return projectMemory.save(old.project_id,{...input,id});}
 export function deleteMemory(id,input){const old=projectMemory.list().find(n=>n.id===id);if(!old)throw new Error('记忆不存在');projectMemory.remove(old.project_id,id,Number(input.version));}
 export function searchMemories(projectId,query){projectMemory.settings(projectId);const term=String(query??'').trim().toLowerCase();return term?projectMemory.list(projectId).filter(n=>(n.title+' '+n.content).toLowerCase().includes(term)).slice(0,50):[];}
+export function projectDecisions(projectId,input){
+  assistantProject(projectId);
+  return input===undefined?projectMemory.decisions.list(projectId):projectMemory.decisions.save(projectId,input);
+}
 export async function projectMemoryState(projectId){const project=assistantProject(projectId);const settings=projectMemory.settings(projectId);let instructions=[],instructionError='';try{instructions=(await projectIo('projectInstructions',[project.path,settings])).map(({content,...info})=>info);}catch{instructionError='指令文件不可加载：请检查文件路径、导入循环、敏感内容和 16KB/64KB 上限。';}return {settings,notes:projectMemory.list(projectId),usage:projectMemory.usage(projectId),instructions,instructionError};}
 export function saveProjectMemorySettings(projectId,input){projectMemory.saveSettings(projectId,input);return projectMemoryState(projectId);}
 
