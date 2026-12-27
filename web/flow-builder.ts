@@ -227,7 +227,7 @@ function validateLocalDag(def: FlowDefinition): { valid: boolean; cycleNodeIds: 
       errors.push({ level: 'error', code: 'EMPTY_PROMPT', message: `节点「${node.label}」未填写提示词`, nodeId: node.id });
     }
     if (!node.employeeId) {
-      warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNBOUND', message: `节点「${node.label}」尚未绑定员工，生成计划前请先绑定可用员工或在“团队”创建角色`, nodeId: node.id });
+      warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNBOUND', message: node.type === 'gate' ? `人工审批门「${node.label}」未绑定员工时自动使用首位可用员工建立任务记录。若团队为空，请先创建角色` : `节点「${node.label}」尚未绑定员工，生成计划前请先绑定可用员工或在“团队”创建角色`, nodeId: node.id });
     }
     if (node.model.trim()) {
       warnings.push({ level: 'warning', code: 'MODEL_UNSUPPORTED', message: `节点「${node.label}」填写了模型「${node.model}」：执行器暂不支持按节点动态切换模型，不会生效`, nodeId: node.id });
@@ -553,7 +553,7 @@ function initFlowBuilder(container: HTMLElement) {
           </div>
           <div class="fb-node-title">${node.label}</div>
           <div class="fb-node-meta">
-            <span>${emp ? `${emp.name} (${emp.runtime})` : '未绑定员工'}</span>`
+            <span>${emp ? `${emp.name} (${emp.runtime})` : node.type === 'gate' && !node.employeeId ? '自动关联可用员工' : '未绑定员工'}</span>`
           + (node.costLimitMinor !== null ? html`<span>· 上限 ${node.costLimitMinor}${node.currency ? ` ${node.currency}` : ''}</span>` : '')
           + html`</div>
           <button type="button" class="fb-port fb-port-out" data-fb-port-out="${node.id}" aria-label="从 ${node.label} 的输出端口拖出连线"></button>
@@ -587,7 +587,7 @@ function initFlowBuilder(container: HTMLElement) {
     const modelSupported = !empCaps || empCaps.modelOverride;
     const toolsSupported = !empCaps || empCaps.allowedTools;
     const empOptions =
-      html`<option value="">未选择员工</option>` +
+      html`<option value="">${node.type === 'gate' ? '自动关联首位可用员工' : '未选择员工'}</option>` +
       employees
         .map((e) => html`<option value="${e.id}" ${e.id === node.employeeId ? 'selected' : ''}>${e.name} · ${e.runtime}${e.mode ? ` · ${permissionShortLabel(e.mode, '权限未知')}` : ''}</option>`)
         .join('');
@@ -633,7 +633,7 @@ function initFlowBuilder(container: HTMLElement) {
       + empOptions
       + html`</select>`
       + (!node.employeeId
-        ? html`<small class="fb-field-warn" style="color:var(--warning,#b45309);">当前未绑定员工，生成计划前请选择可用员工 <button type="button" class="text-action" data-fb-goto-team>前往团队创建角色</button></small>`
+        ? html`<small class="fb-field-warn" style="color:var(--warning,#b45309);">${node.type === 'gate' ? '员工仅用于建立记录，仍需人工审批。团队为空时请先创建角色。' : '当前未绑定员工，生成计划前请选择可用员工'} <button type="button" class="text-action" data-fb-goto-team>前往团队创建角色</button></small>`
         : '')
       + html`</label>
       <label class="fb-field">

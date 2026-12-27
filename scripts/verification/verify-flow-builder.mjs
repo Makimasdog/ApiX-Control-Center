@@ -151,7 +151,8 @@ try {
   assert(emptyNote.includes('不会互相计入'), `空态文案要说明两套口径不互相计入：${emptyNote}`);
 
   // 回到工作流编排页再截图（上面的审批门断言在协作进度页）
-  await page.evaluate(() => { document.querySelector('.nav-item[data-page-target="flow-builder"]').click(); window.scrollTo(0, 0); });
+  await page.locator('#page-coordinator').getByRole('button', { name: '工作流编排与审批' }).click();
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.locator('#page-flow-builder.active-page').waitFor();
   // Responsive & light/dark theme checks (1440px and 390px)
   for (const theme of ['light', 'dark']) {

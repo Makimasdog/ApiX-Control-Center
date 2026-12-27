@@ -357,6 +357,9 @@ test('ISS-019.1: DAG validation warns when nodes have no available employee inst
   // 不传员工查询时保持原有纯结构校验口径。
   assert.equal(validateFlowDefinition(definition).warnings.length, 0);
 
+  const gate = { ...definition.nodes[0], type: 'gate', humanGate: true };
+  const gateCheck = validateFlowDefinition({nodes: [gate], edges: []}, lookup);
+  assert.match(gateCheck.warnings.find(w => w.code === 'NODE_EMPLOYEE_UNBOUND').message, /自动使用首位可用员工建立任务记录/);
   const withEmployees = validateFlowDefinition(definition, lookup);
   assert.equal(withEmployees.valid, true, '未绑定员工属于可修复的警告，不应把结构校验判为无效');
   const codes = withEmployees.warnings.map((item) => item.code);
