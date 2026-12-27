@@ -6,13 +6,27 @@ type Task = FeedbackTask & {result?:string};
 const finished = new Set(['accepted','completed','failed','cancelled','canceled','stopped','rejected']);
 const labels:Record<string,string> = {accepted:'已验收',completed:'已完成',failed:'失败',cancelled:'已取消',canceled:'已取消',stopped:'已停止',rejected:'已拒绝',running:'执行中',queued:'排队中',awaiting_approval:'待审批',blocked:'受阻',needs_revision:'待修改',unknown:'需核对'};
 
-export function resumeItems(tasks:Task[],project:string,baseline?:Map<string,string>) {
-  return tasks.filter(task=>task.project_id===project).flatMap(task=>{
-    const done=finished.has(task.status);
-    if(done && (!baseline || baseline.get(task.id)===task.status)) return [];
-    const brief=(value?:string)=>value && !looksLikeSecret(value)?truncateSummary(value,80):'';
-    return [{id:task.id,done,status:labels[task.status]??'未完成',title:brief(task.prompt)||'项目任务',result:brief(task.result)}];
-  });
+export function createResumeItems() {
+  const captured=new Map<string,string>();
+  return (tasks:Task[],project:string,entering:boolean,previous?:Map<string,string>)=>{
+    const current=tasks.filter(task=>task.project_id===project);
+    // 只在进入时认领终态，前台轮询仅刷新已捕获结果的摘要。
+    if(entering) {
+      captured.clear();
+      if(previous) for(const task of current) {
+        if(finished.has(task.status) && previous.get(task.id)!==task.status) captured.set(task.id,task.status);
+      }
+    }
+    return current.flatMap(task=>{
+      const done=finished.has(task.status);
+      if(captured.get(task.id)!==task.status) {
+        captured.delete(task.id);
+        if(done)return [];
+      }
+      const brief=(value?:string)=>value && !looksLikeSecret(value)?truncateSummary(value,80):'';
+      return [{id:task.id,done,status:labels[task.status]??'未完成',title:brief(task.prompt)||'项目任务',result:brief(task.result)}];
+    });
+  };
 }
 
 export function mountWorkspaceResume(root:HTMLElement) {
@@ -27,7 +41,7 @@ export function mountWorkspaceResume(root:HTMLElement) {
   dialog.className='workspace-resume-dialog';
   root.append(dialog);
   let project='';
-  let baseline:Map<string,string>|undefined;
+  const resumeItems=createResumeItems();
   let terminals=0;
   let signature='';
   button.onclick=()=>dialog.showModal();
@@ -60,8 +74,7 @@ export function mountWorkspaceResume(root:HTMLElement) {
     if(next===signature)return;
     signature=next;
     const previous=sceneStore.taskBaseline(id,current.map(t=>[t.id,t.status]));
-    if(changed||returning)baseline=previous;
-    const items=resumeItems(current,id,baseline);
+    const items=resumeItems(current,id,changed||returning,previous);
     button.hidden=!items.length&&!terminals;
     button.textContent=items.length?`继续 ${items.length}`:'上次现场';
     const group=(done:boolean,title:string)=>{

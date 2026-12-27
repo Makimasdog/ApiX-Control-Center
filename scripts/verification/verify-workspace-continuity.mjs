@@ -305,6 +305,41 @@ try {
   }
   const unfinished=await reopen();
   await unfinished.locator(`[data-resume-task="${task.id}"]`).filter({hasText:'执行中'}).waitFor();
+  await unfinished.keyboard.press('Escape');
+  // 同一轮事件内模拟页面可见性及项目快照，避免实际轮询插入两次状态切换之间。
+  const observed=await unfinished.evaluate(({data,taskId,a,b})=>{
+    const target=data.tasks.find(t=>t.id===taskId);
+    const snapshot=(projectId,status)=>{
+      target.status=status;
+      target.result=status==='completed'?'回归结果摘要':'';
+      document.dispatchEvent(new CustomEvent('apix:snapshot',{detail:{projectId,data}}));
+    };
+    const visible=hidden=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const row=()=>document.querySelector(`[data-resume-task="${taskId}"]`)?.textContent??'';
+    snapshot(a,'completed');
+    const foreground=row();
+    snapshot(a,'running');
+    visible(true);
+    snapshot(a,'completed');
+    visible(false);
+    delete document.hidden;
+    const hidden=row();
+    snapshot(a,'running');
+    snapshot(b,'running');
+    snapshot(b,'completed');
+    const foreign=row();
+    snapshot(a,'completed');
+    const switched=row();
+    snapshot(a,'running');
+    return {foreground,hidden,foreign,switched};
+  },{data:await request('/api/snapshot'),taskId:task.id,a:projA,b:projB});
+  assert.equal(observed.foreground,'');
+  assert.match(observed.hidden,/回归结果摘要/);
+  assert.equal(observed.foreign,'');
+  assert.match(observed.switched,/回归结果摘要/);
   await unfinished.close();
   status='completed';
   const returned=await reopen();
