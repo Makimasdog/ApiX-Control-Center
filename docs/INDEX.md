@@ -8,6 +8,7 @@
 | 功能 | 状态 | 契约文档 | 验收方式（脚本/测试） | 最新验收记录 | 已知限制 |
 | --- | --- | --- | --- | --- | --- |
 | 中断后跨 Agent 接力 | beta | [接力与验收](专题/任务接力.md) | `node --test test/task-relay.test.mjs`、`node scripts/verification/verify-task-relay.mjs` | [接力自审](../协作/审查/2026-12/2026-12-27-beta11接力自审.md) | 直聊 Git 文件归属待核对，换人新建会话后仍需审批 |
+| 交付独立审查与有限返工 | beta | [角色和停止条件](独立审查与返工.md) | `node --test test/independent-review.test.mjs` | [自审](../协作/审查/2026-12/2026-12-27-beta11独立审查自审.md) | 同服务不同模型 ID，无法识别别名，最终人工验收 |
 | Beta.6 首发、模型与断流恢复 | beta | [首发与恢复规则](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | `npm run test:ui:beta6-trials`、assistant-loop、model-backend、conversation-ui | [ISS-001、004、005、007、008 自审](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | 直接重试只适用于无工具的普通问答，重试可能收费。单对话覆盖须显式切回默认模型。 |
 | Beta.6 窄屏与任务中心切页 | beta | [布局与导航](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | `npm run test:ui:beta6-trials`、`npm run test:ui:task-flow` | [ISS-002、003、006 自审](../协作/审查/2026-12/2026-12-25-beta6试用问题自审.md) | Chromium 模拟视口，未覆盖实体手机软键盘。 |
 | 工作台三视图与预设主题 | beta | [工作台三视图](工作台三视图.md) | `npm run build`、`npm run check`、`node --test test/workspace-appearance.test.mjs`、`npm run test:ui:workspace` | [预设主题接入自审](../协作/审查/2026-12/2026-12-22-预设主题接入自审.md)（自审） | 默认仍保持石墨黑（兼容旧回归）；新增 5 套一键预设（无界暗黑/瑞士工业/温润原生/极客终端/深海曜石），主题总数扩展至 13 套；偏好仅存于当前浏览器 `localStorage`；高 DPI、屏幕阅读器与 Electron 安装包未验收。 |
