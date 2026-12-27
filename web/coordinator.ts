@@ -379,6 +379,7 @@ function render(s: Session) {
   const key=JSON.stringify([s.plan_id,s.planVersion,s.status,s.tasks.map(t=>[t.id,t.employee_id,t.prompt])]);
   if (s.autonomyPolicy)autonomyUI.render(projectId,s.autonomyPolicy,{id:s.id,revision:s.revision,autonomy:s.autonomy??null,autonomyRecoveryFingerprint:s.autonomyRecoveryFingerprint});
   if (key!==planKey) { planKey=key; draft=s.tasks.map(t=>({moduleId:s.autonomy?.tasks.find(a=>a.task_id===t.id)?.module_id,prompt:t.prompt,employeeId:t.employee_id,dependsOn:s.dependencies.filter(d=>d.task_id===t.id).map(d=>s.tasks.findIndex(x=>x.id===d.depends_on_id)),scheduling:s.schedulingTasks?.find(p=>p.taskId===t.id)?.profile})); renderPlan(); }
+  if(s.status==='plan_review')refreshDispatchPanels(s);
   for(const id of ['coord-save-plan','coord-dispatch','coord-add-step']) $( '#'+id).hidden=s.status!=='plan_review';
   workflowGraph.update({id:s.id,title:s.title,derivedStatus:s.derivedStatus,requirements:s.requirements,tasks:s.tasks.map(t=>({...t,statusLabel:t.status==='completed'&&automaticQuality?'等待自动检查':undefined,employeeName:snapshot.employees.find(e=>e.id===t.employee_id)?.name??'历史角色',runtime:snapshot.employees.find(e=>e.id===t.employee_id)?.runtime})),dependencies:s.dependencies});
   const active=s.tasks.filter(t=>t.status==='running');
@@ -399,10 +400,23 @@ function renderPlan(modified=false) {
   $('#coord-plan').toggleAttribute('data-modified',modified);
   $('#coord-plan').innerHTML=current?.status==='plan_review' ? draft.map((s,i)=>html`<div class="coord-plan-step" data-step="${i}"><strong>步骤 ${i+1}</strong><label>任务<textarea data-prompt>${s.prompt}</textarea></label><label>角色<select data-employee>` + (snapshot.employees.map(e=>html`<option value="${e.id}" ${s.employeeId===e.id?'selected':''}>${e.name}</option>`).join('')) + html`</select></label><label>等待步骤（逗号分隔的编号）<input data-deps value="${s.dependsOn.map(n=>n+1).join(',')}"></label><details><summary>高级调度约束</summary><label>调度约束（JSON；费用为已批准上界，写入范围为相对路径）<textarea data-scheduling>${JSON.stringify(s.scheduling ?? {kind:'implementation',tags:[],tools:[],writePaths:[],estimateMinor:null},null,2)}</textarea></label></details>` + (modified?'请保存修改后查看历史推荐':candidateReasons(i)) + html`<button data-remove="${i}" class="text-action">删除步骤</button></div>`).join('') : '';
 }
+// 权限、额度与历史会独立于计划版本变化。只更新仍对应已保存约束的推荐区。
+const renderedDispatch=new WeakMap<HTMLElement,string>();
+function refreshDispatchPanels(session:Session) {
+  for(const slot of $('#coord-plan').querySelectorAll<HTMLElement>('[data-dispatch-task]')){
+    const report=session.schedulingTasks?.find(p=>p.taskId===slot.dataset.dispatchTask);
+    const content=report?.dispatch?dispatchPanel(report.profile.kind,report.dispatch,snapshot.employees):'';
+    if(renderedDispatch.get(slot)===content)continue;
+    const expanded=slot.querySelector('details')?.open;
+    slot.innerHTML=content;
+    if(expanded && content)slot.querySelector('details')!.open=true;
+    renderedDispatch.set(slot,content);
+  }
+}
 function candidateReasons(index:number) {
   const task=current?.tasks[index];const report=current?.schedulingTasks?.find(p=>p.taskId===task?.id);
   const review=report?.decision.reviewMode;const reviewLabel=review==='self_review'?'此步骤为自审':review==='independent'?'此步骤由另一位角色审查':review?'未声明被审查步骤，独立性未验证':'';
-  const panel=report?.dispatch?dispatchPanel(report.profile.kind,report.dispatch,snapshot.employees):'';
+  const panel=html`<div data-dispatch-task="${task?.id}"></div>`;
   return report?panel+html`<details><summary>选人与排除原因（计划生成时）</summary><p>${reviewLabel}</p><p>保存能力、账户、权限或任务约束后需要重新审查计划。可在 estimates 中为各 employeeId 填写人工估计的 estimateMinor 与 minutes；未知留空，不同币种不互相比价。</p>` + (report.decision.candidates.map(e=>html`<p><strong>${e.name} · ${e.eligible?'满足当前草案约束':'已排除'}</strong><br>${[...e.reasons.map(systemMessage),...e.warnings,e.waiting??''].filter(Boolean).join('；')||'无已知阻塞'}<br>已验收 ${e.history.accepted}/${e.history.samples} 个可比样本 · 预测 ${e.forecastMinor??'未知'} ${e.forecastCurrency??''}（${e.forecastSource??'unknown'}） · 费用上界 ${e.estimateMinor??'未知'} ${e.currency??''} · 时间 ${e.minutes??'未知'} 分钟</p>`).join('')) + html`</details>`:'';
 }
 function readDraft(): Step[] { return [...root.querySelectorAll<HTMLElement>('[data-step]')].map((el,index)=>({moduleId:draft[index]?.moduleId,scheduling:JSON.parse(el.querySelector<HTMLTextAreaElement>('[data-scheduling]')!.value),prompt:el.querySelector<HTMLTextAreaElement>('[data-prompt]')!.value,employeeId:el.querySelector<HTMLSelectElement>('[data-employee]')!.value,dependsOn:el.querySelector<HTMLInputElement>('[data-deps]')!.value.split(',').filter(v=>v.trim()).map(v=>Number(v.trim())-1)})); }
@@ -498,7 +512,7 @@ $('#coord-plan').addEventListener('click',event=>{
 $('#coord-plan').addEventListener('input',event=>{
   $('#coord-plan').setAttribute('data-modified','');
   const field=event.target as HTMLElement;
-  if(field.matches('[data-scheduling]'))field.closest('[data-step]')?.querySelector('[data-dispatch]')?.replaceWith('调度约束已改，请保存后查看推荐');
+  if(field.matches('[data-scheduling]'))field.closest('[data-step]')?.querySelector('[data-dispatch-task]')?.replaceWith('调度约束已改，请保存后查看推荐');
   notice('计划有修改，请先保存计划修改，再批准执行。');
 });
 $('#coord-dispatch').addEventListener('click',()=>void action(async()=>{
