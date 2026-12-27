@@ -1270,11 +1270,30 @@ function openChildAttention(s:Session,attention:ChildAttention,child:Record<stri
   delete dialog.dataset.attentionStopConfirmed;
   if(!dialog.open)dialog.showModal();
 }
+function forgetSession(id:string){
+  const next=tabs.forget(id);
+  if(id===threadId){selectSession(next);blankTab=!next;}
+}
 async function refresh(){if(!active||!projectId||loading)return;loading=true;const version=generation,selected=threadId;
   try{const list=await api<{id:string;title:string;status:string}[]>('/api/assistant/sessions?projectId='+encodeURIComponent(projectId));if(version!==generation)return;
+    const pending=tabs.pendingChats();
+    // 项目列表只返回最近 100 条，较早的已打开会话需单独确认。
+    if(list.length===100) for(const id of pending){
+      if(list.some(s=>s.id===id))continue;
+      try{
+        const session=await api<Session>('/api/assistant/sessions/'+encodeURIComponent(id));
+        if(session.project_id===projectId)list.push(session);
+      }catch(e){if(!(e instanceof Error&&e.message.includes('对话不存在或已归档/删除')))throw e;}
+      if(version!==generation)return;
+    }
+    tabs.restoreChats(list);
+    if(pending.length&&selected&&!list.some(s=>s.id===selected)){
+      forgetSession(selected);
+      return;
+    }
     if(!selected&&!blankTab&&list.length&&!posting&&!draftStore.get('assistant',projectId,'')){selectSession(list[0]!.id);return;}
-    if(selected){const session=await api<Session>('/api/assistant/sessions/'+selected);if(version===generation&&threadId===selected&&(!current||session.version>=current.version)){if(session.project_id!==projectId){selectSession('');return;}render(session);void sessionHandoff.syncCount();}}
-  }catch(e){if(version===generation){if(e instanceof Error&&e.message.includes('对话不存在或已归档/删除'))selectSession('');else error(e);}}finally{loading=false;if(active&&(version!==generation||selected!==threadId))void refresh();}
+    if(selected){const session=await api<Session>('/api/assistant/sessions/'+selected);if(version===generation&&threadId===selected&&(!current||session.version>=current.version)){if(session.project_id!==projectId){forgetSession(selected);return;}render(session);void sessionHandoff.syncCount();}}
+  }catch(e){if(version===generation){if(e instanceof Error&&e.message.includes('对话不存在或已归档/删除'))forgetSession(selected);else error(e);}}finally{loading=false;if(active&&(version!==generation||selected!==threadId))void refresh();}
 }
 async function newSession(startFresh=false,pendingSend?:LocalSend){
   const version=generation, needsProject=!projectId;
@@ -1724,7 +1743,7 @@ document.addEventListener('apix:open-assistant',((event:CustomEvent<string|Assis
   destination=target;
   document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:threadId,kind:'assistant'}}));void refresh();
 }) as EventListener);
-function selectSession(id:string,nextProject=projectId){
+function selectSession(id:string,nextProject=projectId,savedChats?:Set<string>){
   saveActiveDraft();
   agentSelect.value='builtin';
   agentTargetSelect.value='';
@@ -1738,8 +1757,8 @@ function selectSession(id:string,nextProject=projectId){
   restoredScrollFor='';
   savingMode=null;
   updateWorkMode();
-  blankTab=false;
-  tabs.chat(projectId,id);
+  blankTab=savedChats?.size===0;
+  tabs.chat(projectId,id,undefined,savedChats);
   showWelcome();
   loadActiveDraft();
   if(projectId){
@@ -1753,8 +1772,7 @@ function selectSession(id:string,nextProject=projectId){
   }
 }
 document.addEventListener('apix:history-changed',((event:CustomEvent<{id:string;kind:string;action:string}>)=>{if(event.detail.kind==='assistant'&&event.detail.action!=='restore'){
-  tabs.forget(event.detail.id);
-  if(event.detail.id===threadId)selectSession('');
+  forgetSession(event.detail.id);
 }void refresh();}) as EventListener);
 $('#assistant-request-dismiss').addEventListener('click',()=>closeAttentionDialog());
 async function answer(approved:boolean){const s=current,p=s?.pending;if(!s||!p||posting)return;setPosting(true);
@@ -1846,7 +1864,9 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
     const savedSession=savedState.assistantSessionId||localStorage.getItem('apix.assistant.'+id)||'';
     restoringProjectState=true;
     try{
-      selectSession(savedSession,id);
+      const chats=tabs.savedChats(id);
+      const selected=chats&&!chats.has(savedSession)?[...chats].at(-1)??'':savedSession;
+      selectSession(selected,id,chats);
       if(id&&window.innerWidth>=1201){
         const panel=savedState.rightPanel;
         if(panel==='files'){gitController.setOpen(false);checkpointsController.setOpen(false);root.classList.remove('show-inspector');$('#assistant-details').setAttribute('aria-expanded','false');filesController.setOpen(true);}

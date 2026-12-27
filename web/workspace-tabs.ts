@@ -15,6 +15,14 @@ export function mountWorkspaceTabs(
   const tabs = new Map<string,Tab>();
   const dirtyTabs = new Set<string>();
   const switchDocuments = createProjectHistory<Tab>();
+  let chatIds = new Set<string>();
+  let restoringChats = false;
+  const chatKey = (id:string) => 'apix.workspace.chats.v1:'+id;
+  function saveChats() {
+    if(!project) return;
+    try { sessionStorage.setItem(chatKey(project),JSON.stringify([...chatIds])); }
+    catch { /* 存储不可用时仍可在当前页面操作标签。 */ }
+  }
   let recent:string[] = [];
   let project = '';
   let active = '';
@@ -70,6 +78,7 @@ export function mountWorkspaceTabs(
     render();
   }
   function remove(id:string) {
+    if(id.startsWith('chat:') && chatIds.delete(id.slice(5))) saveChats();
     tabs.delete(id);
     recent = recent.filter(item=>item!==id);
   }
@@ -119,7 +128,31 @@ export function mountWorkspaceTabs(
       if(tabs.get(active)?.kind==='terminal') open(latest('file','diff','chat') ?? {kind:'chat',id:'',title:'主对话'});
       else syncPanes();
     },
-    chat(projectId:string,id:string,title?:string) {
+    savedChats(projectId:string) {
+      try {
+        const ids:unknown = JSON.parse(sessionStorage.getItem(chatKey(projectId))??'null');
+        if(Array.isArray(ids) && ids.every(id=>typeof id==='string' && id)) return new Set<string>(ids);
+      } catch { /* 忽略不可读的标签记录。 */ }
+      return undefined;
+    },
+    pendingChats() { return restoringChats ? [...chatIds] : []; },
+    restoreChats(sessions:{id:string;title:string}[]) {
+      if(!restoringChats) return;
+      restoringChats=false;
+      const titles=new Map(sessions.map(s=>[s.id,s.title]));
+      const others=[...tabs.values()].filter(tab=>tab.kind!=='chat'||!tab.id);
+      tabs.clear();
+      for(const id of chatIds) {
+        if(!titles.has(id)) { chatIds.delete(id); continue; }
+        tabs.set('chat:'+id,{kind:'chat',id,title:titles.get(id)||'主对话'});
+      }
+      for(const tab of others) tabs.set(key(tab),tab);
+      recent=recent.filter(id=>tabs.has(id));
+      for(const id of chatIds) if(!recent.includes('chat:'+id)) recent.unshift('chat:'+id);
+      saveChats();
+      render();
+    },
+    chat(projectId:string,id:string,title?:string,savedChats?:Set<string>) {
       const changed = project!==projectId;
       const chat:Tab = {kind:'chat',id,title:title||(!changed && tabs.get('chat:'+id)?.title)||'主对话'};
       if(changed) {
@@ -131,8 +164,13 @@ export function mountWorkspaceTabs(
         // recent 决定 IDE 展示的文档，后台标签在点击加载前不能进入它。
         for(const tab of switchDocuments(project,documents,projectId)) tabs.set(key(tab),tab);
         project=projectId;
+        chatIds=savedChats??new Set<string>();
+        restoringChats=chatIds.size>0;
       }
-      if(id) remove('chat:');
+      if(id) {
+        remove('chat:');
+        if(!chatIds.has(id)) { chatIds.add(id); saveChats(); }
+      }
       open(chat);
     },
     update(id:string,title:string) {
@@ -161,7 +199,11 @@ export function mountWorkspaceTabs(
     closeFile() { const tab = ide ? latest('file') : tabs.get(active); if(tab?.kind==='file') close(key(tab)); },
     diff(id:string,title:string) { open({kind:'diff',id,title}); },
     closeDiff(id?:string) { const tab = id ? tabs.get('diff:' + id) : (ide ? latest('diff') : tabs.get(active)); if(tab?.kind==='diff') close(key(tab)); },
-    forget(id:string) { remove('chat:'+id); render(); },
+    forget(id:string) {
+      remove('chat:'+id);
+      render();
+      return latest('chat')?.id??'';
+    },
     returnToChat() {
       const id = recent.filter(item=>item.startsWith('chat:')).at(-1);
       select(tabs.get(id??'')??{kind:'chat',id:'',title:'主对话'});
