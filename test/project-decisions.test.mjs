@@ -49,13 +49,21 @@ test('HTTP persists revisions and pauses before inference, then injects only act
   await app.restart();
   const [current]=await request(path);
   assert.equal(current.history[0].reason,input.reason);
-  const session=await request('/api/assistant/sessions',{projectId}),base='/api/assistant/sessions/'+session.id;
-  await request(base+'/messages',{content:'决策：包管理器=npm'});
-  const waiting=await app.idle(session.id);
-  assert.equal(waiting.status,'waiting_user');assert.equal(seen.length,0);
-  assert.match(waiting.pending.question,/pnpm.*npm/);
-  await request(base+'/reply',{version:waiting.version,requestId:waiting.pending.id,selected:[waiting.pending.options[1]]});
-  assert.equal((await app.idle(session.id)).status,'completed');
+  const pending=[];
+  for(const [name,eol] of [['LF','\n'],['CRLF','\r\n']]){
+    const session=await request('/api/assistant/sessions',{projectId}),base='/api/assistant/sessions/'+session.id;
+    await request(base+'/messages',{content:['请检查依赖','决策：包管理器=npm','说明改动'].join(eol)});
+    const waiting=await app.idle(session.id);
+    assert.equal(waiting.status,'waiting_user',name);
+    assert.equal(seen.length,0,name);
+    assert.match(waiting.pending.question,/pnpm.*npm/,name);
+    pending.push({base,waiting});
+  }
+  for(const {base,waiting} of pending){
+    await request(base+'/reply',{version:waiting.version,requestId:waiting.pending.id,selected:[waiting.pending.options[1]]});
+    assert.equal((await app.idle(waiting.id)).status,'completed');
+  }
+  assert.equal(seen.length,2);
   assert.equal(seen[0].projectDecisions.authority,'reference_only');
   assert.deepEqual(seen[0].projectDecisions.active.map(d=>[d.id,d.version,d.reason]),[[d.id,2,'新版锁文件']]);
   assert(!JSON.stringify(seen[0]).includes('expired-marker'));
