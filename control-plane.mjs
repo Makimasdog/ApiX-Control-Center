@@ -1189,7 +1189,7 @@ function syncBotItemTask(taskId){
   catch(error){process.stderr.write(`Bot 工作项同步失败：${error instanceof Error?error.message:String(error)}\n`);}
 }
 
-export function createAgentSessionTurn({projectId, conversationId, agentId, prompt}) {
+export function createAgentSessionTurn({projectId, conversationId, agentId, prompt}, linkSource) {
   if (typeof projectId !== 'string' || !row('SELECT id FROM projects WHERE id=?', projectId)) throw new Error('请选择项目');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.trim().length > 20000) throw new Error('请输入 1–20000 字的任务内容');
   if (conversationId != null && (typeof conversationId !== 'string' || !row('SELECT id FROM conversations WHERE id=? AND project_id=?', conversationId, projectId))) throw new Error('会话不属于当前项目');
@@ -1216,7 +1216,7 @@ export function createAgentSessionTurn({projectId, conversationId, agentId, prom
     });
   }
   if (decision === 'ask' && commandFor(agent.runtime)?.protocol === 'amp') throw new Error('Amp 非交互模式不支持逐次确认，请选择兼容的 Agent');
-  return createTask({projectId, conversationId, employeeId:agent.id, prompt}, undefined, {approvalAction:sessionTurnApproval});
+  return createTask({projectId, conversationId, employeeId:agent.id, prompt}, linkSource, {approvalAction:sessionTurnApproval});
 }
 
 function directApprovalMatches(task, action) {
@@ -2315,7 +2315,10 @@ export async function recoverTask(id,input,source='user',repairPrompt) {
 const taskRecoveryActions=createTaskRecoveryActions({
   db,row,rows,now,permissions,runtimeController,scheduling,decisionGates,changeBus,
   isManagedActive:id=>!!id&&(running.has(id)||preparingRuns.has(id)||runtimeController.isActive(id)),
-  createTask:(input)=>createTask(input),
+  createTask:(input,linkSource)=>linkSource
+    ? createAgentSessionTurn({projectId:input.projectId,agentId:input.employeeId,prompt:input.prompt},linkSource)
+    : createTask(input),
+  gitStatus:projectId=>projectGit.getStatus(projectId),
   recoverTask:(id,input,source,repairPrompt)=>recoverTask(id,input,source,repairPrompt),
   inspectTaskDelivery:(id)=>inspectTaskDelivery(id),
   recordTask:(...args)=>coordinator.recordTask(...args),
