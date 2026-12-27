@@ -2,6 +2,8 @@ import {projectExecutionMode,sessionAccess,supportsDirectChat} from './session-t
 import {mountSessionHandoff} from './session-handoff.js';
 import {mountWorkspaceIde} from './workspace-ide.js';
 import {mountWorkspaceTabs} from './workspace-tabs.js';
+import {mountWorkspaceResume} from './workspace-resume.js';
+import {sceneStore} from './workspace-continuity.js';
 import {mountTaskTelemetry} from './task-telemetry.js';
 import {draftStore,externalDraftId,failedDrafts,showOldDrafts,externalTargetCandidates,workspaceStateStore,type DraftScope,type RightPanelKind} from './workspace-continuity.js';
 import {systemMessage} from './display-terms.js';
@@ -114,9 +116,10 @@ let restoringProjectState=false,restoredScrollFor='',secretToastShown='';
 let mentionPicker:ComposerMentionHandle|null=null;
 const ide=mountWorkspaceIde(root);
 const inIde=()=>document.body.dataset.workspaceView==='IDE';
-const tabs=mountWorkspaceTabs(root,tab=>{
-  if(tab.kind==='file') { void filesController.openFile(tab.id); return; }
-  if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict'); return; }
+const updateResume=mountWorkspaceResume(root);
+const tabs=mountWorkspaceTabs(root,(tab,restore)=>{
+  if(tab.kind==='file') { void filesController.openFile(tab.id,restore); return; }
+  if(tab.kind==='diff') { const sep=tab.id.indexOf(':'); void gitController.openDiff(tab.id.slice(sep+1),tab.id.slice(0,sep) as 'staged'|'unstaged'|'untracked'|'conflict',restore); return; }
   if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:tab.id,title:tab.title||'主对话'});
   if(tab.id===threadId) tabs.chat(projectId,threadId,current?.title);
   else {
@@ -190,7 +193,7 @@ export const filesController=mountProjectFiles($('#assistant-files-pane'),{
   onStatus:message=>toast(message),
   onFileRestoreFailed:(path,message)=>{
     if(projectId)workspaceStateStore.removeOpenFile(projectId,path);
-    tabs.returnToChat();
+    tabs.unavailable('file',path);
     toast(`上次打开的文件不可用，已回到对话：${path}（${message}）`);
   },
   onPreviewScroll:(path,scrollTop)=>{
@@ -220,9 +223,8 @@ const gitController=mountProjectGit($('#assistant-git-pane'),{
     tabs.closeDiff(id);
     if(projectId&&!restoringProjectState)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
   },
-  onDiffRestoreFailed:(_scope,path,message)=>{
-    if(projectId)workspaceStateStore.setActiveTab(projectId,{kind:'chat',id:threadId,title:current?.title||'主对话'});
-    tabs.returnToChat();
+  onDiffRestoreFailed:(scope,path,message)=>{
+    tabs.unavailable('diff',`${scope}:${path}`);
     toast(`上次查看的差异已失效，已回到对话：${path}（${message}）`);
   },
   onDiffScroll:(scope,path,scrollTop)=>{
@@ -1363,7 +1365,7 @@ async function executeLocalSend(item:LocalSend,files:File[],version:number,mode:
   }finally{setPosting(false);}
 }
 // 统一输入区选外部 Agent 时，默认新建，也可明确选择续接同项目、同 Agent 的已有直聊。
-type AgentData=Parameters<typeof sessionAccess>[0] & {conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null}[];taskImports?:{task_id:string}[]};
+type AgentData=Parameters<typeof sessionAccess>[0] & {conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null;status:string;prompt?:string;result?:string;updated_at?:string}[];taskImports?:{task_id:string}[]};
 const agentSelect=$<HTMLSelectElement>('#assistant-agent-select');
 const agentTargetWrap=$<HTMLElement>('#assistant-agent-target-wrap');
 const agentTargetSelect=$<HTMLSelectElement>('#assistant-agent-target');
@@ -1837,6 +1839,7 @@ document.addEventListener('apix:page',((event:CustomEvent<string>)=>{
 document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:AgentData & {projects:{id:string;name:string}[]}}>)=>{
   const id=event.detail.projectId;
   agentData=event.detail.data;
+  updateResume(id,agentData.tasks??[]);
   const candidates=agentData.agentConnections.filter(a=>id&&supportsDirectChat(a));
   const options=html`<option value="builtin">内置助手 ApiX</option>`+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
   if(agentSelect.dataset.options!==options){
@@ -1861,6 +1864,8 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
   if(id!==projectId){
     modeProject=id;modeDirty=false;
     const savedState=workspaceStateStore.get(id);
+    const layout=sceneStore.layout(id);
+    if(layout)savedState.activeTab=layout.selected??null;
     const savedSession=savedState.assistantSessionId||localStorage.getItem('apix.assistant.'+id)||'';
     restoringProjectState=true;
     try{

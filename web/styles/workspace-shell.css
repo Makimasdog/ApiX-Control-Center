@@ -1,3 +1,8 @@
+#workspace-resume { flex: none; white-space: nowrap; }
+.workspace-resume-dialog { width: min(440px, 90vw); max-height: 75vh; overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px; }
+.workspace-resume-dialog > .text-action { float: right; }
+.workspace-resume-dialog [data-resume-task] { display: block; width: 100%; padding: 10px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+
 /* 工作台外壳 · 原型 A（开发者工作台）
  * 结构：顶栏（常驻）→ 工作区（图标导航轨 / 项目会话栏 / 主区 + 右侧面板）→ 底部终端折叠条。
  * 只消费外观系统写入 :root 的变量（--bg / --panel / --text / --accent …）与既有语义令牌，
