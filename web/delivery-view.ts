@@ -39,6 +39,18 @@ export function deliveryView(review:any,busy:boolean, historical=false){
  if(d.historicalAcceptance)output+=d.historicalAcceptance.source==='apix'?'<p>该版本由 ApiX 依据项目批准的检查验收；当前状态以上方重新核对结果为准。</p>':'<p>该版本有历史验收记录；当前版本状态以上方重新核对结果为准。</p>';
  for(const f of d.feedback)output+=html`<blockquote>${f.comment}</blockquote>`;
  if(historical)return output+'</article>';
+ for(const r of review.independentReports??[]){
+  output+=html`<details open><summary>独立审查 v${r.deliveryVersion} · ${r.content}</summary><small>开发 ${r.developer} · 只读审查 ${r.reviewer} · 调用 ${r.calls} · 返工 ${r.repairs}</small>`;
+  for(const f of r.findings)output+=html`<p>${({high:'高',medium:'中',low:'低'} as Record<string,string>)[f.severity]} · ${f.path} · ${f.reason}</p>`;
+  output+='</details>';
+ }
+ if(review.independentActive)output+='<button type="button" data-delivery-action="stop_review">停止独立审查与返工</button>';
+ else if(!busy&&d.status==='awaiting_review'&&d.requiresVerification)output+=html`<details><summary>独立审查与自动返工</summary>
+  <p>将任务、冻结差异和检查证据发送至当前服务的另一模型，可能计费。中高严重度退回原开发会话，沿用现有权限。低严重度仅提示，最终由你验收。</p>
+  <label>只读审查模型 ID<input id="review-model" maxlength="128" placeholder="未参与开发的模型"></label>
+  <label>最多返工次数（0 仅审查）<input id="review-repairs" type="number" min="0" max="3" value="0"></label>
+  <label>模型调用预算（含返工）<input id="review-budget" type="number" min="1" max="40" value="12"></label>
+  <button type="button" data-delivery-action="independent" data-delivery-id="${d.id}" data-delivery-version="${d.version}">启动本次独立审查</button></details>`;
  output+=html`<label>修改意见<textarea id="delivery-feedback" maxlength="4000" aria-label="本任务修改意见"></textarea></label><div><button type="button" class="outline-button" data-delivery-action="request_changes" data-delivery-id="${d.id}" data-delivery-version="${d.version}" ${busy?'disabled':''}>保存修改意见</button><button type="button" class="primary-button" data-delivery-action="accept" data-delivery-id="${d.id}" data-delivery-version="${d.version}" ${busy||d.status==='stale'||d.status==='changes_requested'||d.status==='accepted'?'disabled':''}>${d.requiresVerification?'确认验收此版本':'确认接收此说明'}</button></div>` + html`<div><button type="button" class="outline-button" id="delivery-continue" ${busy?'disabled':''}>继续修改</button><button type="button" class="outline-button" id="delivery-next-task" aria-controls="assistant-task-form" ${busy?'disabled':''}>开始下一项任务</button></div></article>`;
  return output;
 }
