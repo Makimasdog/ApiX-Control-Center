@@ -25,7 +25,7 @@ import {CommandSafetyError} from './assistant-commands.js';
 import {projectIo} from '../projects/project-io.js';
 
 /** 会话接口子集——编码模块只需 id 和 project_id */
-interface Session {id:string;project_id:string}
+interface Session {id:string;project_id:string;bot_id?:string|null}
 /** 会话级撤销的资源上限：一次最多还原 50 个文件、32 MiB 原文 */
 const undoLimits={files:50,bytes:32*1024*1024};
 /** 本会话内一个文件的改动轨迹：最早的原始哈希 + 最近一次写入后的哈希 */
@@ -182,7 +182,7 @@ export function createAssistantCoding(store:Store,rootFor:(project:string)=>stri
   try{
    if(signal.aborted)throw new Error('执行已停止');let actual;
    if(prepared)actual=commitEdit(path,prepared);else{fileTool(root,tool,args);const text=String(args.content),diff=`-${(before?.toString('utf8')??'').replaceAll('\n','\n-')}\n+${text.replaceAll('\n','\n+')}`;actual={beforeSha256,afterSha256:fileSha(sourceBuffer(path,80000)),diff:diff.slice(0,codingLimits.diffCharacters),diffTruncated:diff.length>codingLimits.diffCharacters,added:text.split('\n').length,removed:before?before.toString('utf8').split('\n').length:0};}
-   const result={operationId,path:args.path,...actual,recordedAt:now(),scope:'this_operation'};event(s,'file_edit_result',result);return result;
+   const result={operationId,path:args.path,...actual,recordedAt:now(),scope:'this_operation'};event(s,'file_edit_result',{...result,executor:s.bot_id??'主助手'});return result;
   }catch{blocked.add(s.project_id);throw new CommandSafetyError('文件写入或变更证据未确认，请核对实际文件后恢复；不会自动重放',operationId,'file_operation');}
  }
  return {execute,diff,assertClear,recover,preview,undo};
