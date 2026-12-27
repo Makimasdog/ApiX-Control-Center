@@ -1365,7 +1365,7 @@ async function executeLocalSend(item:LocalSend,files:File[],version:number,mode:
   }finally{setPosting(false);}
 }
 // 统一输入区选外部 Agent 时，默认新建，也可明确选择续接同项目、同 Agent 的已有直聊。
-type AgentData=Parameters<typeof sessionAccess>[0] & {conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null;status:string;prompt?:string;result?:string;updated_at?:string}[];taskImports?:{task_id:string}[]};
+type AgentData=Parameters<typeof sessionAccess>[0] & {runs?:import('./task-feedback-model.js').FeedbackRun[];conversations?:{id:string;project_id:string;title:string}[];tasks?:{id:string;project_id:string;conversation_id:string|null;employee_id:string|null;status:string;prompt?:string;result?:string;updated_at?:string}[];taskImports?:{task_id:string}[]};
 const agentSelect=$<HTMLSelectElement>('#assistant-agent-select');
 const agentTargetWrap=$<HTMLElement>('#assistant-agent-target-wrap');
 const agentTargetSelect=$<HTMLSelectElement>('#assistant-agent-target');
@@ -1839,7 +1839,7 @@ document.addEventListener('apix:page',((event:CustomEvent<string>)=>{
 document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;data:AgentData & {projects:{id:string;name:string}[]}}>)=>{
   const id=event.detail.projectId;
   agentData=event.detail.data;
-  updateResume(id,agentData.tasks??[]);
+  updateResume(id,agentData.tasks??[],agentData.runs??[]);
   const candidates=agentData.agentConnections.filter(a=>id&&supportsDirectChat(a));
   const options=html`<option value="builtin">内置助手 ApiX</option>`+candidates.map(a=>html`<option value="${a.id}">${a.name}</option>`).join('');
   if(agentSelect.dataset.options!==options){

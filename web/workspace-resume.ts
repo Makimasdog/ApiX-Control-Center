@@ -1,16 +1,18 @@
 import {html} from './html.js';
 import {sceneStore, looksLikeSecret} from './workspace-continuity.js';
-import {truncateSummary, type FeedbackTask} from './task-feedback-model.js';
+import {truncateSummary, type FeedbackTask, type FeedbackRun} from './task-feedback-model.js';
 
 type Task = FeedbackTask & {result?:string};
 const finished = new Set(['accepted','completed','failed','cancelled','canceled','stopped','rejected']);
 const labels:Record<string,string> = {accepted:'已验收',completed:'已完成',failed:'失败',cancelled:'已取消',canceled:'已取消',stopped:'已停止',rejected:'已拒绝',running:'执行中',queued:'排队中',awaiting_approval:'待审批',blocked:'受阻',needs_revision:'待修改',unknown:'需核对'};
 
+type Absence = {hiddenAt:number; returnedAt:number};
+
 export function createResumeItems() {
   const captured=new Map<string,string>();
-  return (tasks:Task[],project:string,entering:boolean,previous?:Map<string,string>)=>{
+  return (tasks:Task[],project:string,entering:boolean,previous?:Map<string,string>,absence?:Absence,runs:FeedbackRun[]=[])=>{
     const current=tasks.filter(task=>task.project_id===project);
-    // 只在进入时认领终态，前台轮询仅刷新已捕获结果的摘要。
+    // 返回时可能还没收到后台终态。仅用最新运行的结束时间补记，不用任务更新时间。
     if(entering) {
       captured.clear();
       if(previous) for(const task of current) {
@@ -19,6 +21,11 @@ export function createResumeItems() {
     }
     return current.flatMap(task=>{
       const done=finished.has(task.status);
+      if(!entering && absence && done && previous && previous.get(task.id)!==task.status) {
+        const run=runs.find(item=>item.task_id===task.id);
+        const ended=Date.parse(run?.ended_at??'');
+        if(run?.status===task.status && ended>absence.hiddenAt && ended<absence.returnedAt) captured.set(task.id,task.status);
+      }
       if(captured.get(task.id)!==task.status) {
         captured.delete(task.id);
         if(done)return [];
@@ -53,17 +60,24 @@ export function mountWorkspaceResume(root:HTMLElement) {
     if(taskId)document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail:{projectId:project,taskId}}));
   };
   let latest:Task[]=[];
+  let hiddenAt=0;
+  let absence:Absence|undefined;
   document.addEventListener('visibilitychange',()=>{
-    if(!document.hidden && project){
+    if(document.hidden){
+      hiddenAt=Date.now();
+    }else if(project){
+      absence=hiddenAt?{hiddenAt,returnedAt:Date.now()}:undefined;
       signature='';
-      update(project,latest,true);
+      update(project,latest,[],true);
     }
   });
-  function update(id:string,tasks:Task[],returning=false){
+  function update(id:string,tasks:Task[],runs:FeedbackRun[],returning=false){
     latest=tasks;
     const changed=project!==id;
     if(changed){
       dialog.close();
+      absence=undefined;
+      hiddenAt=0;
       project=id;
       terminals=sceneStore.layout(id)?.terminals??0;
       signature='';
@@ -74,7 +88,7 @@ export function mountWorkspaceResume(root:HTMLElement) {
     if(next===signature)return;
     signature=next;
     const previous=sceneStore.taskBaseline(id,current.map(t=>[t.id,t.status]));
-    const items=resumeItems(current,id,changed||returning,previous);
+    const items=resumeItems(current,id,changed||returning,previous,absence,runs);
     button.hidden=!items.length&&!terminals;
     button.textContent=items.length?`继续 ${items.length}`:'上次现场';
     const group=(done:boolean,title:string)=>{
