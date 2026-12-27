@@ -1,7 +1,9 @@
-import { personalMemory } from '../../control-plane.mjs';
+import { personalMemory, projectDecisions } from '../../control-plane.mjs';
 import { get, post, messageLimit, configLimit } from './route-definition.mjs';
 
 export const memoryRoutes = [
+  get(/^\/api\/projects\/([^/]+)\/decisions$/,({m})=>projectDecisions(m[1])),
+  post(/^\/api\/projects\/([^/]+)\/decisions$/,({m,body})=>projectDecisions(m[1],body),configLimit),
   get(/^\/api\/personal-memory$/,({query})=>personalMemory.list(query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/(work|long-term)\/([^/]+)$/,({m,query})=>personalMemory.get(m[1],m[2],query.get('botId')??undefined)),
   get(/^\/api\/personal-memory\/sessions\/([^/]+)\/recall$/,({m})=>personalMemory.recallForSession(m[1])),
