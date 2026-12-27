@@ -14,7 +14,7 @@ async function delivered(t,review){
  await app.request(base+'/reply',{version:pending.version,requestId:pending.pending.id,approved:true});
  const s=await app.idle(id),d=s.review.latestDelivery;
  assert.equal(d.status,'awaiting_review');assert.match(deliveryView(s.review,false),/启动本次独立审查/);
- const start=(options={},status)=>app.request(base+'/delivery-review',{action:'independent',version:s.version,deliveryId:d.id,deliveryVersion:d.version,reviewer:'local-reader',maxRepairs:2,callBudget:12,...options},status);
+ const start=(options={},status)=>app.request(base+'/delivery-review',{action:'independent',requestId:crypto.randomUUID(),version:s.version,deliveryId:d.id,deliveryVersion:d.version,reviewer:'local-reader',maxRepairs:2,callBudget:12,...options},status);
  async function settled(){
   const end=Date.now()+60000;
   while(Date.now()<end){const state=await app.request(base);if(!state.independentActive)return state;await wait(100);}
@@ -22,6 +22,29 @@ async function delivered(t,review){
  }
  return {app,base,d,start,settled};
 }
+test('审查回执覆盖并发、进行中、完成、冲突、重启和新 ID 重审',{timeout:180000,skip:process.platform!=='win32'},async t=>{
+ const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+ const {app,start,settled}=await delivered(t,async data=>{
+  entered.resolve();await gate.promise;
+  return {deliveryId:data.deliveryId,verdict:'pass',findings:[]};
+ });
+ const count=()=>app.calls.filter(c=>c.phase==='review').length;
+ const requestId=crypto.randomUUID(),repeat=()=>start({requestId});
+ await start({requestId:undefined},400);assert.equal(count(),0);
+ try{
+  await Promise.all([repeat(),repeat()]);await entered.promise;
+  assert.equal((await repeat()).independentActive,true);
+  assert.match(JSON.stringify(await start({requestId,callBudget:10},400)),/重复请求内容不匹配/);
+  assert.equal(count(),1);
+ }finally{gate.resolve();}
+ await settled();assert.equal((await repeat()).independentActive,false);
+ for(const change of [{reviewer:'another'},{maxRepairs:1},{deliveryVersion:2},{deliveryId:'other'},{version:-1},{action:'accept'}]){
+  assert.match(JSON.stringify(await start({requestId,...change},400)),/重复请求内容不匹配/);
+ }
+ assert.equal(count(),1);
+ await app.restart();assert.equal((await repeat()).independentActive,false);assert.equal(count(),1);
+ await start();await settled();assert.equal(count(),2);
+});
 const issues=data=>({deliveryId:data.deliveryId,verdict:'issues',findings:[{severity:'high',path:'src/add.cjs',reason:'修复标记未更新'}]});
 const options={timeout:180000,skip:process.platform!=='win32'};
 test('拒绝自审，预算和返工次数不足时不启动开发，手动停止不验收',options,async t=>{

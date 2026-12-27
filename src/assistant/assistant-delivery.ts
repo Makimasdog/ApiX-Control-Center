@@ -168,10 +168,22 @@ export function createAssistantDelivery(store:Store,deps:{root?:(projectId:strin
  }
  async function state(s:Session,verification?:Verification){const task=current(s.id),all=entries(s,'delivery_record'),records=all.filter(e=>e.taskId===task?.id);const last=records.at(-1);return {task,legacyScopeUnknown:!task,baselineReady:!!baseline(s),latestDelivery:last?(await view(s,last as Delivery,verification)):null,history:all.map(d=>({id:d.id,taskId:d.taskId,description:d.description,version:d.version,createdAt:d.createdAt})),limits:reviewLimits};}
  function readFile(s:Session,id:string,args:Record<string,unknown>){const d=get(s,id);if(args.version!==d.version)throw new Error('交付版本不匹配');const data=snapshot(args.side==='before'?d.baselineRef:args.side==='after'?d.finalRef:null),file=data.files.find(f=>f.path===args.path);if(!file)throw new Error('文件不在冻结审阅范围');if(file.content===undefined)return {path:file.path,sha256:file.sha256,detail:file.detail,text:null,nextOffset:null};const offset=Number(args.offset??0),limit=6000;if(!Number.isSafeInteger(offset)||offset<0||(offset>0&&/[\uDC00-\uDFFF]/.test(file.content[offset]??'')))throw new Error('片段偏移无效');let end=Math.min(file.content.length,offset+limit);if(end<file.content.length&&/[\uDC00-\uDFFF]/.test(file.content[end]??''))end--;return {path:file.path,sha256:file.sha256,detail:file.detail,text:file.content.slice(offset,end),nextOffset:end<file.content.length?end:null};}
+ function priorRequest(s:Session,requestId:string){
+  return ['delivery_accepted','delivery_changes_requested','independent_review_requested']
+   .flatMap(kind=>entries(s,kind).map(e=>({...e,kind}))).find(e=>e.requestId===requestId);
+ }
+ function independentRequest(s:Session,input:Record<string,unknown>){
+  const requestId=text(input.requestId,100);
+  const {deliveryId,deliveryVersion,version,reviewer,maxRepairs,callBudget}=input;
+  const params={deliveryId,deliveryVersion,version,reviewer,maxRepairs,callBudget};
+  const prior=priorRequest(s,requestId);
+  if(prior&&(prior.kind!=='independent_review_requested'||Object.entries(params).some(([key,value])=>prior[key]!==value)))throw new Error('重复请求内容不匹配');
+  return {requestId,params,replay:!!prior,save:()=>event(s,'user','independent_review_requested',{requestId,...params,at:now()})};
+ }
  async function decide(s:Session,input:Record<string,unknown>){
   const sourceRoot=deps.root?.(s.project_id);
   const d=get(s,text(input.deliveryId,100));if(input.deliveryVersion!==d.version||current(s.id)?.id!==d.taskId)throw new Error('交付版本或当前任务已变化，请重新审阅');const action=String(input.action);if(!['accept','request_changes'].includes(action))throw new Error('审阅动作无效');
-  const requestId=text(input.requestId,100),kind=action==='accept'?'delivery_accepted':'delivery_changes_requested',comment=action==='request_changes'?text(input.comment,4000):'';const prior=['delivery_accepted','delivery_changes_requested'].flatMap(k=>entries(s,k).map(e=>({...e,kind:k}))).find(e=>e.requestId===requestId);if(prior){if(prior.kind!==kind||prior.deliveryId!==d.id||prior.comment!==comment)throw new Error('重复请求内容不匹配');return (await view(s,d));}
+  const requestId=text(input.requestId,100),kind=action==='accept'?'delivery_accepted':'delivery_changes_requested',comment=action==='request_changes'?text(input.comment,4000):'';const prior=priorRequest(s,requestId);if(prior){if(prior.kind!==kind||prior.deliveryId!==d.id||prior.comment!==comment)throw new Error('重复请求内容不匹配');return (await view(s,d));}
   if(input.version!==s.version)throw new Error('会话版本已变化，请刷新后审阅');deps.admit(s);if(entries(s,'delivery_record').filter(e=>e.taskId===d.taskId).at(-1)?.id!==d.id)throw new Error('已有新交付版本，请重新审阅');const feedback=entries(s,'delivery_changes_requested').some(e=>e.deliveryId===d.id);if(action==='accept'){
    const v=(await view(s,d));if(v.staleReason||feedback)throw new Error(v.staleReason??'该版本已请求修改，请审阅新版本');if(d.requiresVerification){const current=(await deps.verification(s));if(current.verificationStatus!=='verified'||d.verification.verificationStatus!=='verified')throw new Error('当前交付未通过可信验证');evidenceCurrent(d);}
 
@@ -181,5 +193,5 @@ export function createAssistantDelivery(store:Store,deps:{root?:(projectId:strin
   transaction(()=>{if(action==='accept'&&entries(s,'delivery_accepted').some(e=>e.deliveryId===d.id))return;event(s,'user',kind,{deliveryId:d.id,deliveryVersion:d.version,taskId:d.taskId,requestId,comment,at:now()});const changed=db.prepare("UPDATE assistant_sessions SET version=version+1,status=?,steps=0 WHERE id=? AND version=?").run(action==='request_changes'?'idle':s.status,s.id,s.version);if(changed.changes!==1)throw new Error('会话状态写入未确认，未保存验收');});
   return await view(s,d);
  }
- return {current,hasUnreviewedCodeDelivery,start,ensureBaseline,observe,freeze,acceptVerified,state,get:async (s:Session,id:string)=>(await view(s,get(s,id))),readFile,decide};
+ return {current,hasUnreviewedCodeDelivery,start,ensureBaseline,observe,freeze,acceptVerified,state,get:async (s:Session,id:string)=>(await view(s,get(s,id))),readFile,decide,independentRequest};
 }
