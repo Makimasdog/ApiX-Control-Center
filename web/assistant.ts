@@ -461,7 +461,7 @@ function renderPolicySource(s:Session){
   if(s.policy.mode!=='full_access'){box.hidden=true;box.replaceChildren();return;}
   box.hidden=false;
   const at=source?.at?new Date(source.at).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replace(/\//g,'-'):'';
-  const origin=source?.source==='workflow'?'开启自动协作时自动提升':source?.at?'你授权':source?.note??'没有变更记录';
+  const origin=source?.source==='workflow'?'开启自动协作时自动提升':source?.at?'已授权自动执行':source?.note??'没有变更记录';
   const from=source?.previousMode&&source.previousMode!=='full_access'?`（原为${permissionShortLabel(source.previousMode,source.previousMode)}）`:'';
   box.innerHTML=html`<details class="policy-source-fold"><summary>权限来源说明</summary><span>${at?`最近一次授权：${at} · `:'授权来源：'}${origin}${from}</span><button type="button" class="text-action" data-downgrade-mode>降级为逐次确认</button></details>`;
   // 展开后把降级按钮滚进可视区，避免它落在折叠区下方或被底部固定条压住。
@@ -1116,6 +1116,8 @@ function render(s:Session){
   else tabs.update(s.id,s.title||'主对话');
 
   const switchedSession=current?.id!==s.id;
+  if(current?.id===s.id&&current.policy.mode!==s.policy.mode)void gitController.refresh();
+  if(!s.recoveryRequired&&$('#assistant-error').textContent===recoveryHintText)$('#assistant-error').textContent='';
   checkpointsController.setSession(s.id,s.title||'',s.id+'|'+(s.events.at(-1)?.id??0),isBusy(s));
   refreshWorkspaceAfterTools(s);
   const wasBusy=current?.id===s.id?isBusy(current):false;
