@@ -64,6 +64,21 @@ try {
   await page.waitForFunction(id=>document.querySelector('#workspace-tabs [aria-selected=true]').dataset.tab!==id,first);
   assert.equal(await input.inputValue(),'');
   await input.fill('第二个草稿');
+  const second=await tabs.locator('[aria-selected=true]').getAttribute('data-tab');
+  const chatKey='apix.workspace.chats.v1:'+h.projectId;
+  const tabIds=()=>tabs.getByRole('tab').evaluateAll(items=>items.map(item=>item.dataset.tab));
+  const reloadChats=async expected=>{
+    const loaded=page.waitForResponse(r=>r.url().includes('/api/assistant/sessions?projectId='+h.projectId));
+    await page.reload();
+    await loaded;
+    for(const id of expected) await tabs.locator(`[data-tab="${id}"]`).waitFor();
+    await input.waitFor();
+    assert.deepEqual(await tabIds(),expected);
+  };
+  assert.deepEqual(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)),chatKey),[first.slice(5),second.slice(5)]);
+  await reloadChats([first,second]);
+  assert.equal(await tabs.locator('[aria-selected=true]').getAttribute('data-tab'),second);
+  assert.equal(await input.inputValue(),'第二个草稿');
   const delayed=Promise.withResolvers();
   await page.route(`**/api/assistant/sessions/${first.slice(5)}`,async route=>{
     await delayed.promise;
@@ -83,9 +98,34 @@ try {
   const widths=await page.evaluate(()=>['.sidebar','.assistant-main','#assistant-files-pane'].map(s=>document.querySelector(s).offsetWidth));
   console.log('三栏宽度',widths);
   assert(widths[0]>=210&&widths[0]<=225&&widths[2]===widths[0]);
+  await click('#assistant-new');
+  await page.waitForFunction(()=>document.querySelectorAll('#workspace-tabs [data-tab^="chat:"]').length===3);
+  const third=await tabs.locator('[aria-selected=true]').getAttribute('data-tab');
+  await tabs.locator(`[data-tab="${first}"]`).click();
+  await tabs.locator(`[data-dismiss="${third}"]`).click();
+  await reloadChats([first,second]);
+  assert.equal(await tabs.locator('[aria-selected=true]').getAttribute('data-tab'),first);
   await tabs.locator('[aria-selected=true]').press('ArrowRight');
   assert.equal(await input.inputValue(),'第二个草稿');
   await tabs.locator('[aria-selected=true]').press('Delete');
+  const archived=await h.request('/api/assistant/sessions',{projectId:h.projectId});
+  const deleted=await h.request('/api/assistant/sessions',{projectId:h.projectId});
+  const foreign=await h.request('/api/assistant/sessions',{projectId:beta.id});
+  await h.request(`/api/chat-history/assistant/${archived.id}`,{version:archived.version,action:'archive'});
+  await h.request(`/api/chat-history/assistant/${deleted.id}`,{version:deleted.version,action:'delete'});
+  // 让旧标签落到服务端最近 100 条之外，核验按 ID 补查仍隔离归档、删除和跨项目会话。
+  for(let i=0;i<100;i++)await h.request('/api/assistant/sessions',{projectId:h.projectId});
+  const recent=await h.request('/api/assistant/sessions?projectId='+h.projectId);
+  assert.equal(recent.length,100);
+  assert.equal(recent.some(item=>item.id===first.slice(5)),false);
+  await page.evaluate(({key,ids})=>{
+    const saved=JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.setItem(key,JSON.stringify([...saved,...ids]));
+  },{key:chatKey,ids:[archived.id,deleted.id,foreign.id]});
+  await reloadChats([first]);
+  await page.locator('#assistant-transcript').getByText('阅读位置',{exact:false}).first().waitFor();
+  assert.deepEqual(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)),chatKey),[first.slice(5)]);
+  await click('[data-tree-dir="src"]');
   await click('[data-tree-file="src/search.ts"]');
   await page.locator('[data-preview-close]').click();
   await input.waitFor();
@@ -115,6 +155,7 @@ try {
   await tabs.locator('[aria-selected=true]').press('Delete');
   await page.waitForResponse(response=>response.url().includes('/api/assistant/sessions?projectId='));
   assert.equal(await tabs.locator('[aria-selected=true]').getAttribute('data-tab'),'chat:');
+  await reloadChats(['chat:']);
   await input.fill('留在阅读空间');
   await click('#assistant-files-toggle');
   await click('[data-tree-file="README.md"]');

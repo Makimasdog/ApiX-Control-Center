@@ -199,7 +199,9 @@ try {
   assert.equal(await loc('[data-editor-path]').innerText(), 'notes.txt', '刷新后应恢复打开的文件标签');
 
   // 切回对话标签后再操作统一输入区，验证外部直聊草稿恢复
-  await loc('#workspace-tabs [data-tab^="chat:"]').click();
+  const chats = loc('#workspace-tabs [data-tab^="chat:"]');
+  assert.deepEqual(await chats.evaluateAll(items => items.map(item => item.dataset.tab)), [`chat:${sA1.id}`, `chat:${sA2.id}`]);
+  await loc(`#workspace-tabs [data-tab="chat:${sA2.id}"]`).click();
   await agentSelect.waitFor({state: 'visible'});
   await agentSelect.selectOption('runtime:codex');
   await targetSelect.locator(`option[value="${directValue}"]`).waitFor({state: 'attached'});

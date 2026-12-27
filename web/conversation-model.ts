@@ -111,7 +111,8 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
     }
     const model=container.querySelector('input')!.value.trim();
     const reasoningEffort=model!==config.settings.model?'':container.querySelector('select')!.value;
-    void save({model,reasoningEffort},'已保存');
+    const manual=model!==config.settings.model&&!config.models.some(entry=>entry.id===model);
+    void save({model,reasoningEffort},manual?'已保存手填模型 ID，尚未验证可用性，请核对拼写':'已保存');
   });
   document.addEventListener('apix:model-default-changed',()=>{
     if(!config?.followsManager||saving)return;
