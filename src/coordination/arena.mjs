@@ -779,10 +779,17 @@ export function createArenaService(
     }
     const commands = [arena.test_command, ...arena.checks].filter(Boolean).map(parseSafeTestCommand);
     if (!commands.length) throw new Error('当前 Arena 未配置检查命令');
-    const targets = slots.filter((s) => input.slotId ? s.id === input.slotId : s.worktree_path);
-    if (!targets.length || targets.some((s) => !['completed','failed','applied'].includes(s.status) || !s.worktree_path || !existsSync(s.worktree_path))) {
-      throw new Error('请选择已结束且工作树可用的方案');
-    }
+    const skipped = [];
+    const targets = slots.filter((slot) => {
+      if (input.slotId !== undefined && slot.id !== input.slotId) return false;
+      if (!['completed', 'failed', 'applied'].includes(slot.status)) {
+        skipped.push({ slotId: slot.id, reason: slot.status });
+      } else if (!slot.worktree_path || !existsSync(slot.worktree_path)) {
+        skipped.push({ slotId: slot.id, reason: 'missing_worktree' });
+      } else return true;
+      return false;
+    });
+    if (!targets.length) throw new Error('请选择已结束且工作树可用的方案');
     if (targets.some((s) => permissions.decision(projectId, s.employee_id) === 'deny')) throw new Error('方案权限为只读');
     await Promise.all(targets.map(async (slot) => {
       const { fingerprint } = await computeWorktreeDiff(slot, { includePatch: false });
@@ -806,7 +813,7 @@ export function createArenaService(
       }
     }));
 
-    return syncArena(projectId, arenaId);
+    return { ...await syncArena(projectId, arenaId), skipped };
   }
 
   async function previewApply(projectId, arenaId, slotId) {
