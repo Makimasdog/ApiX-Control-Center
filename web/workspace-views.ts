@@ -630,15 +630,15 @@ function retryPanelHtml(task: Task, busy: string, label = '重试任务'): strin
   if (state.recovery?.taskId === task.id && state.recovery.supersedingTaskId) return '';
   if (task.status === 'unknown' || task.status === 'stopping') return '<p class="wv-note">先核实并结束原进程，再从已结束归档中选择换 Agent 接力。</p>';
   const draft = retryDraftFor(task);
-  const employees = availableRetryEmployees(draft.employeeId || task.employee_id || '');
+  const employees = availableRetryEmployees(task.employee_id || '');
   const options = employees.map(employee => `<option value="${esc(employee.id)}" ${employee.id === draft.employeeId ? 'selected' : ''}>${esc(employee.name)}${employee.runtime ? ' · ' + esc(employee.runtime) : ''}</option>`).join('');
-  const alternative = employees.find(employee => employee.id !== task.employee_id);
+  const selected = employees.find(employee => employee.id === draft.employeeId);
+  const actionLabel = selected && selected.id !== task.employee_id ? '预览接力给 ' + selected.name : label;
   return `<div class="wv-retry-box">
-    <label class="wv-q-label"><span>执行 Agent（改选即可换 Agent）</span><select data-wv-retry-employee data-wv-focus="retry-emp-${esc(task.id)}" ${busy ? 'disabled' : ''}>${options}</select></label>
+    <label class="wv-q-label"><span>执行 Agent（保留原 Agent 重试，换人先预览接力）</span><select data-wv-retry-employee data-wv-focus="retry-emp-${esc(task.id)}" ${busy ? 'disabled' : ''}>${selected ? '' : '<option value="" selected disabled>请选择可用 Agent</option>'}${options}</select></label>
     <input type="text" class="wv-retry-input" data-wv-retry-instruction="${esc(task.id)}" maxlength="4000" placeholder="可选：补充重试要求、失败线索或修改意见…" value="${esc(draft.instruction)}" ${busy ? 'disabled' : ''}>
     <div class="wv-btn-row">
-      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : esc(label)}</button>
-      ${alternative ? `<button type="button" class="outline-button wv-btn-sm" data-wv-action="recovery-switch-retry" data-task-id="${esc(task.id)}" data-alt-employee="${esc(alternative.id)}" ${busy || !canReviewTask(task) ? 'disabled' : ''}>预览接力给 ${esc(alternative.name)}</button>` : ''}
+      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !selected || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : esc(actionLabel)}</button>
     </div>
   </div>`;
 }
@@ -1701,15 +1701,13 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
       await runRecoveryOp('recovery-abandon', task.id, 'abandon', task.status === 'unknown' ? {confirmedStopped: true} : {});
       return;
     }
-    case 'recovery-retry':
-    case 'recovery-switch-retry': {
+    case 'recovery-retry': {
       const taskId = target.dataset.taskId ?? state.selectedTaskId;
       const task = projectTasks().find(item => item.id === taskId);
       if (!task) return;
       const draft = retryDraftFor(task);
-      const isSwitch = action === 'recovery-switch-retry';
-      const altId = isSwitch ? (target.dataset.altEmployee || (availableRetryEmployees(task.employee_id ?? '').find(e => e.id !== task.employee_id)?.id ?? '')) : '';
-      const employeeId = altId || draft.employeeId || task.employee_id || '';
+      const employeeId = draft.employeeId;
+      if (!employeeId) return;
       const gen = state.generation;
       if (employeeId !== task.employee_id) {
         const payload = {employeeId, instruction: draft.instruction};
@@ -1963,7 +1961,9 @@ function handleChange(event: Event): void {
   const target = event.target as HTMLElement | null;
   if (target instanceof HTMLSelectElement && target.hasAttribute('data-wv-retry-employee')) {
     const task = projectTasks().find(item => item.id === state.selectedTaskId);
-    if (task) state.retryDrafts.set(task.id, {...retryDraftFor(task), employeeId: target.value});
+    if (!task) return;
+    state.retryDrafts.set(task.id, {...retryDraftFor(task), employeeId: target.value});
+    renderBoard();
   }
 }
 

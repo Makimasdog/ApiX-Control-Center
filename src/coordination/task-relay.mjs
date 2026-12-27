@@ -30,7 +30,7 @@ export function mandatoryRelayContext({requirements, policy, profile, instructio
 export function relayPreview({task, state, target, delivery, git, checks, requirements, instruction, mandatory}) {
   const originalGoal = [requirements.goal, task.prompt].filter(Boolean).join('\n当前步骤：');
   const run = state.latestRun;
-  const files = delivery.inspection?.files ?? ['conflicts','staged','unstaged','untracked'].flatMap(group => (git?.[group] ?? []).map(item => item.path));
+  const files = delivery.inspection?.files ?? ['conflicts','staged','changes','untracked'].flatMap(group => (git?.[group] ?? []).map(item => item.path));
   const summary = task.workspace_path ? '任务工作区' : git?.isRepo ? '共享项目当前变更，归属待核对' : '没有可用的 Git 清单，请人工核对';
   const tests = checks?.tests?.map(test => `${test.id} · 退出码 ${test.exitCode ?? '未知'}${test.timedOut ? ' · 超时' : ''}`).join('\n');
   const {packet, redactionCount} = sanitizeAndRedactPacket({
