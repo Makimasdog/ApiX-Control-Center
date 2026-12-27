@@ -1,13 +1,15 @@
 import {randomBytes} from 'node:crypto';
-import {redact} from '../../assistant/tool-governance.js';
+import {digest, redact} from '../../assistant/tool-governance.js';
 import type {Store} from '../../coordination/contracts.js';
 import type {createRuntimeInteractions} from '../../agents/runtime-interactions.js';
-import {textLimit, type RemoteConfig, type RemoteMessage} from './remote-adapter.js';
+import {realpathSync, statSync} from 'node:fs';
+import {isAbsolute, relative, resolve} from 'node:path';
+import type {RemoteConfig, RemoteMessage} from './remote-adapter.js';
 
 type Task = {id:string; project_id:string; status:string; runtime:string; updated_at:string; workspace_path:string|null};
 type Run = {id:string; status:string; stop_requested_at:string|null};
 type Ticket = {taskId:string; runId:string; expires:number; version:string} & (
-  {operation:'暂停'|'追加'} | {operation:'interaction'; interaction:string; permission:string}
+  {operation:'暂停'|'追加'} | {operation:'interaction'; interaction:string; permission:string; fingerprint:string; kind:string}
 );
 export interface MobileRuntime {
   interactions: Pick<ReturnType<typeof createRuntimeInteractions>, 'list'|'answer'>;
@@ -19,8 +21,41 @@ export interface MobileRuntime {
 const labels:Record<string,string> = {queued:'排队中',running:'执行中',completed:'完成待验收',accepted:'已验收',
   failed:'失败',blocked:'阻塞',stopping:'停止中',cancelled:'已取消',awaiting_approval:'待审批',needs_revision:'待修订'};
 const stale = '操作码无效、已使用或目标已变化。发送「任务」重新查看。';
-const clean = (value:string) => String(redact(value,false)).replace(/[\r\n\u202a-\u202e\u2066-\u2069]/g,' ');
-const title = (t:Task) => `${t.id} · ${clean(t.runtime)} · ${labels[t.status] ?? t.status}`;
+const identifier = (s:string) => /^[a-zA-Z0-9_-]{1,100}$/.test(s) && redact(s,false)===s ? s : '本机查看';
+const title = (t:Task) => [identifier(t.id),['codex','claude','pi','gemini','opencode','kimi'].includes(t.runtime)?t.runtime:'其他运行时',
+  Object.hasOwn(labels,t.status)?labels[t.status]:'待核对'].join(' · ');
+
+type Item = ReturnType<MobileRuntime['interactions']['list']>[number];
+function mobilePreview(item:Item, task:Task):string|null {
+  const req=item.request;
+  if (item.kind==='approval') {
+    // SDK 的 summary 可能是完整工具输入。只还原单一 Read 目标，不转发原文或命令。
+    if (task.runtime!=='claude' || req?.operation!=='Read' || typeof req.summary!=='string' || !task.workspace_path) return null;
+    let args;
+    try { args=JSON.parse(req.summary); } catch { return null; }
+    const file=args?.file_path;
+    if (typeof file!=='string' || req.summary!==JSON.stringify({file_path:file}) || /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(file)) return null;
+    const target=resolve(task.workspace_path,file);
+    if (target!==file) return null;
+    const path=relative(task.workspace_path,target).replaceAll('\\','/');
+    if (isAbsolute(path) || path.length>240 || !/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:ts|js|mjs|css|html|md|py|rs|go|java)$/.test(path) ||
+        /secret|password|credential|token|private|api[_-]?key/i.test(path) || redact(path,false)!==path) return null;
+    try {
+      if (relative(realpathSync(task.workspace_path),realpathSync(target)).replaceAll('\\','/')!==path || !statSync(target).isFile()) return null;
+    } catch { return null; }
+    return '仅本次读取工作区文件 '+path;
+  }
+  if (item.kind!=='question' || !Array.isArray(req?.questions) || !req.questions.length) return null;
+  const parts:string[]=[];
+  for (const q of req.questions) {
+    if (!q || !Array.isArray(q.options??[])) return null;
+    const fields=[q.question,...(q.options??[]).map((o:{label:string})=>o?.label)];
+    if (!fields.every(s=>typeof s==='string' && /^[\p{L}\p{N} ，。？！、,.?!（）()-]{1,240}$/u.test(s) &&
+      !/secret|password|credential|token|bearer|api[ -]?key|密码|密钥|口令|凭据|验证码|sk-/i.test(s) && redact(s,false)===s)) return null;
+    parts.push(fields.join(' / '));
+  }
+  return parts.join(' ｜ ');
+}
 
 export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, runtime:MobileRuntime, route:string) {
   const started = now(), project = config.projectId;
@@ -37,16 +72,17 @@ export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, 
   }
 
   async function detail(t:Task) {
-    const lines = [title(t),`更新于 ${t.updated_at}`];
+    const lines = [title(t)];
+    if (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(t.updated_at)) lines.push('更新于 '+t.updated_at);
     if (t.status !== 'running') {
       const files = t.workspace_path ? await runtime.files(t.id) : undefined;
-      lines.push(files ? `变更 ${files.length} 个文件\n`+files.slice(0,8).map(f=>textLimit(clean(f),100)).join('\n') : '暂无可核对的文件变更记录');
+      lines.push(files ? `变更 ${files.length} 个文件，路径请在本机查看` : '暂无可核对的文件变更记录');
       return lines.join('\n');
     }
     const run = latest(t.id);
     if (!run || run.status !== 'running' || run.stop_requested_at) return lines.join('\n');
     const items = pending(run.id);
-    lines.push(`Run ${run.id} · ${items.length} 项待处理，结束后可查文件变更`);
+    lines.push(`Run ${identifier(run.id)} · ${items.length} 项待处理，结束后可查文件变更`);
     if (config.mobileTasks !== 'control') return lines.join('\n');
     try { runtime.authorize(t); } catch { return lines.concat('当前授权不允许操作').join('\n'); }
     for (const [key,value] of tickets) if (value.taskId===t.id || value.expires<=clock()) tickets.delete(key);
@@ -55,15 +91,16 @@ export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, 
       `暂停 ${issue({...base,operation:'暂停'})}（停止本次运行）`,
       `追加 ${issue({...base,operation:'追加'})} 要求（支持排队的运行时）`);
     for (const i of items) {
-      const req = i.request;
       const approval = i.kind==='approval';
-      const content = approval ? `${req.operation} · ${req.summary}` : req.questions.map((q:{question:string;options?:{label:string}[]})=>
-        [q.question,...(q.options??[]).map(o=>o.label)].join(' / ')).join(' ｜ ');
-      const preview = clean(content);
-      if (preview.length>1800 || lines.join('\n').length+preview.length>3450 || (approval && (!req.summary || preview.includes('<redacted>')))) {
+      const preview = mobilePreview(i,t);
+      if (!preview) {
+        if (!lines.includes('部分交互仅限本机处理。')) lines.push('部分交互仅限本机处理。');
+        continue;
+      }
+      if (preview.length>1800 || lines.join('\n').length+preview.length>3450) {
         lines.push('其余内容请在本机查看处理。'); break;
       }
-      const key = issue({...base,operation:'interaction',interaction:i.id,permission:i.permissionVersion,expires:Math.min(base.expires,Date.parse(i.expiresAt))});
+      const key = issue({...base,operation:'interaction',kind:i.kind,fingerprint:digest([t.workspace_path,i.request]),interaction:i.id,permission:i.permissionVersion,expires:Math.min(base.expires,Date.parse(i.expiresAt))});
       lines.push(`〔${approval?'审批':'提问'}内容〕${preview}`,approval ? `批准 ${key} 或 拒绝 ${key}` : `回答 ${key} 答案（多题按行）`);
     }
     return lines.join('\n');
@@ -75,7 +112,7 @@ export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, 
     if (text==='任务' || text==='/tasks') {
       const recent = rows<Task>(`SELECT id,runtime,status FROM tasks WHERE project_id=?
         ORDER BY (status='running') DESC,updated_at DESC LIMIT 12`,project);
-      return [`项目 ${project} · 发送「详情 任务ID」`,...recent.map(title),...(!recent.length?['暂无任务']:[])].join('\n');
+      return [`项目 ${identifier(project)} · 发送「详情 任务ID」`,...recent.map(title),...(!recent.length?['暂无任务']:[])].join('\n');
     }
     const query = /^详情\s+(\S+)$/.exec(text);
     if (query) { const t=task(query[1]!); return t ? detail(t) : '未找到任务'; }
@@ -92,7 +129,7 @@ export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, 
     let result;
     if (ticket.operation==='interaction') {
       const item = pending(run.id).find(i=>i.id===ticket.interaction && i.permissionVersion===ticket.permission);
-      if (!item || (item.kind==='approval' ? !['批准','拒绝'].includes(verb!) : verb!=='回答')) return stale;
+      if (!item || item.kind!==ticket.kind || !mobilePreview(item,t) || digest([t.workspace_path,item.request])!==ticket.fingerprint || (item.kind==='approval' ? !['批准','拒绝'].includes(verb!) : verb!=='回答')) return stale;
       const values = body?.split(/\r?\n/);
       if (values && (values.length!==item.request.questions.length || values.some(v=>!v.trim()))) return '请重新查询，逐题各答一行。';
       const answer = values ? {answers:Object.fromEntries(item.request.questions.map((q:{id?:string;question:string},n:number)=>
@@ -100,10 +137,10 @@ export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, 
       result = await runtime.interactions.answer(run.id,item.id,{requestId,answer,expectedPermissionVersion:ticket.permission});
     } else if (verb==='暂停') {
       runtime.stop(run.id);
-      return `已请求停止 Run ${run.id}，请查询确认。`;
+      return `已请求停止 Run ${identifier(run.id)}，请查询确认。`;
     } else if (verb==='追加') result = await runtime.send(run.id,{requestId,content:body!,mode:'queue'});
     else return stale;
-    return `${verb} · Run ${run.id} · `+(result.delivery==='accepted'?'已接收':result.delivery==='queued'?'已排队':'接收未确认，请核对');
+    return `${verb} · Run ${identifier(run.id)} · `+(result.delivery==='accepted'?'已接收':result.delivery==='queued'?'已排队':'接收未确认，请核对');
   }
 
   function completed() {
@@ -112,7 +149,7 @@ export function createMobileTasks({db,row,rows,now}:Store, config:RemoteConfig, 
       AND NOT EXISTS (SELECT 1 FROM assistant_channel_deliveries WHERE route_key=? AND message_id='done:'||r.id)
       ORDER BY r.ended_at LIMIT 10`,project,started,route).map(t=>({channel:config.channel,accountId:config.accountId,
         senderId:config.peerId,conversationId:config.conversationId,id:'done:'+t.run_id,parts:[],
-        text:`项目 ${project} · Run ${t.run_id} 已完成\n${title(t)}\n详情 ${t.id}`}));
+        text:`项目 ${identifier(project)} · Run ${identifier(t.run_id)} 已完成\n${title(t)}\n详情 ${identifier(t.id)}`}));
   }
   // 先持久化占位再操作。重启丢弃所有操作码，未知投递结果不重试。
   function claim(id:string) {
