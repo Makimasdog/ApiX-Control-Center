@@ -1631,7 +1631,8 @@ body:has(#page-assistant.active-page) { --sidebar-bg: color-mix(in srgb, var(--s
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px;
   padding: 2px 4px; border-radius: var(--r-xs);
 }
-.git-file-row:hover { background: var(--surface-hover); }
+.git-file-row:hover { background: var(--surface-hover); cursor: pointer; }
+.git-file-row:hover .git-file-name, .git-file-open:focus-visible .git-file-name { text-decoration: underline; }
 .git-file-row.is-selected { background: var(--nav-active); }
 .git-file-open {
   display: flex; align-items: baseline; gap: 6px; min-width: 0; border: 0; background: transparent;

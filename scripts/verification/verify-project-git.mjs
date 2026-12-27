@@ -78,7 +78,9 @@ async function runViewportFlow(width, nonRepoProject) {
     await gitPane.locator('[data-git-group="untracked"] [data-git-diff-path="notes.txt"]').waitFor({ state: 'visible' });
 
     // 打开逐文件彩色 diff，验证无横向溢出并截图
-    await gitPane.locator('[data-git-group="unstaged"] [data-git-diff-path="src/add.cjs"]').click();
+    const changed = gitPane.locator('[data-git-group="unstaged"]');
+    await changed.getByRole('button', { name: '查看差异 src/add.cjs', exact: true }).waitFor();
+    await changed.locator('[data-git-row="unstaged:src/add.cjs"] .git-status-badge').click();
     const diffPreview = page.locator('[data-git-diff-preview]');
     await diffPreview.locator('.git-diff-code').waitFor({ state: 'visible' });
     assert((await diffPreview.locator('.git-diff-line.is-add').count()) > 0);

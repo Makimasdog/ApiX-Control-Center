@@ -306,7 +306,7 @@ export function mountProjectGit(
             ? `<button type="button" class="git-row-action" data-git-unstage="${escapeAttr(item.path)}" data-git-unstage-orig="${escapeAttr(item.origPath ?? '')}" title="取消暂存" aria-label="取消暂存 ${escapeAttr(item.path)}" ${canWrite && !busy ? '' : 'disabled'}>−</button>`
             : `<button type="button" class="git-row-action" data-git-stage="${escapeAttr(item.path)}" title="暂存" aria-label="暂存 ${escapeAttr(item.path)}" ${canWrite && !busy ? '' : 'disabled'}>+</button>`;
         return `<div class="git-file-row ${selectedKey === key ? 'is-selected' : ''}" data-git-row="${escapeAttr(key)}">
-          <button type="button" class="git-file-open" data-git-diff-path="${escapeAttr(item.path)}" data-git-diff-scope="${scope}" title="${escapeAttr(item.origPath ? `${item.origPath} → ${item.path}` : item.path)}">
+          <button type="button" class="git-file-open" aria-label="查看差异 ${escapeAttr(item.path)}" data-git-diff-path="${escapeAttr(item.path)}" data-git-diff-scope="${scope}" title="查看差异 · ${escapeAttr(item.origPath ? `${item.origPath} → ${item.path}` : item.path)}">
             <span class="git-file-name">${escapeText(name)}</span>
             ${dir ? `<span class="git-file-dir">${escapeText(dir)}</span>` : ''}
           </button>
@@ -852,7 +852,8 @@ export function mountProjectGit(
       return;
     }
 
-    const diffBtn = target.closest<HTMLButtonElement>('[data-git-diff-path]');
+    const diffBtn = target.closest<HTMLButtonElement>('[data-git-diff-path]') ??
+      (!target.closest('button') ? target.closest('[data-git-row]')?.querySelector<HTMLButtonElement>('[data-git-diff-path]') : null);
     if (diffBtn) {
       const path = diffBtn.dataset.gitDiffPath ?? '';
       const scope = (diffBtn.dataset.gitDiffScope ?? 'unstaged') as 'staged' | 'unstaged' | 'untracked' | 'conflict';
