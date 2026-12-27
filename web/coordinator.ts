@@ -196,7 +196,7 @@ const settings=document.querySelector<HTMLElement>('#application-settings')!;
 applicationModelSettings(settings,()=>projectId,{workflow:$('#desktop-workflow'),execution:executionSection,scheduling:schedulingSection,autonomy:autonomySection});
 rail.hidden=true;root.append(rail);
 layout.classList.add('inspector-closed');
-$('.coord-header').insertAdjacentHTML('beforeend','<button id="desktop-back-assistant" class="outline-button">返回主对话</button><button id="desktop-project-settings" class="outline-button">项目设置</button>');
+$('.coord-header').insertAdjacentHTML('beforeend','<button type="button" class="outline-button" data-page-target="flow-builder" title="编排团队任务并设置审批节点">工作流编排与审批</button><button id="desktop-back-assistant" class="outline-button">返回主对话</button><button id="desktop-project-settings" class="outline-button">项目设置</button>');
 $('.coord-header h1').textContent='协作进度';
 $('#desktop-back-assistant').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('[data-page-target="assistant"]')?.click());
 $('#coord-hand-to-apix').addEventListener('click',()=>document.querySelector<HTMLButtonElement>('.nav-item[data-page-target="assistant"]')?.click());

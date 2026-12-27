@@ -140,6 +140,9 @@ a:hover { text-decoration: underline; }
 .sidebar .history-filter select:hover { background-color: var(--surface-hover); color: var(--text-primary); }
 /* 侧栏无边框极简搜索（对齐 T3 Code Search 行）。 */
 .history-search { position: relative; padding: 0 0 2px; }
+@media (max-width: 700px) {
+  #main-navigation:has([data-history-search-info]:not([hidden])) :is(.activity-shortcuts, .sidebar-nav-label:has(+ .activity-shortcuts)) { display: none; }
+}
 .sidebar .history-search input, .sidebar .history-search input[type="search"] {
   width: 100%; min-height: 28px; padding: 3px var(--s-2) 3px 26px;
   border: 1px solid transparent; border-radius: var(--r-control);
@@ -899,7 +902,8 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .policy-source-fold > summary { cursor: pointer; font-size: var(--fs-micro); color: var(--text-muted); list-style: none; }
 .policy-source-fold > summary::-webkit-details-marker { display: none; }
 .policy-source-fold > summary::before { content: "ⓘ "; }
-.policy-source-fold > span { margin-inline-end: var(--s-2); overflow-wrap: anywhere; }
+.policy-source-fold > span { display: block; margin-block: 2px 4px; text-wrap: pretty; overflow-wrap: anywhere; }
+.policy-source-fold > [data-downgrade-mode] { white-space: nowrap; }
 #assistant-mode-source { margin: 2px 0 0; color: var(--text-muted); font-size: var(--fs-micro); }
 #assistant-mode-hint { opacity: .78; font-weight: 400; }
 @media (max-width: 640px) {

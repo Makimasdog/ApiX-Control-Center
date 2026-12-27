@@ -139,6 +139,17 @@ try {
   await page.locator('[data-telemetry-tokens]').filter({hasText: '64'}).waitFor();
   await frames();
 
+  await page.locator('#assistant-menu').click();
+  await page.locator('#main-navigation').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const search = page.locator('#assistant-history-search');
+  await search.fill('你好');
+  await page.locator('#sidebar-thread-count').filter({hasText:'匹配 1'}).waitFor();
+  await frames();
+  const match = await hit('[data-history-open]', 'historyMatch');
+  assert.ok(match.self && match.inViewport, '窄屏搜索结果应直接可点击');
+  await search.fill('');
+  await page.keyboard.press('Escape');
+  await frames();
   // ISS-005：透明文件输入不能越出附件 label 吃掉相邻按钮的点击。
   const attach = await page.evaluate(() => {
     const label = document.querySelector('.attach-control');
@@ -176,6 +187,8 @@ try {
   await page.locator('#assistant-mode-source summary').click();
   await frames();
   const downgrade = await hit('[data-downgrade-mode]', 'downgradeMode');
+  const originBox = await page.locator('.policy-source-fold > span').boundingBox();
+  assert.ok(originBox && downgrade.box.y >= originBox.y + originBox.height, '权限变更按钮应独立于授权记录');
   console.log({downgradeMode: downgrade});
   assert.equal(downgrade.self, true, `「降级为逐次确认」中心被 ${downgrade.hit} 覆盖`);
   assert.equal(downgrade.inViewport, true, '「降级为逐次确认」未完整位于可视区');

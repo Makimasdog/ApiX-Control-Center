@@ -42,6 +42,7 @@ try{
   const options=page.locator(`[data-model-provider="${saved.id}"]`);
   const waitModel=value=>page.waitForFunction(v=>document.querySelector('#assistant-model input')?.value===v,value);
   await waitModel(model);await draft.fill('解释一下什么是缓存');await trigger.click();
+  await page.locator('.model-directory small').filter({hasText:'按 Enter 保存'}).waitFor();
   await options.nth(5).waitFor();assert.equal(await options.count(),6);
   assert.equal(await page.locator('[data-model-provider]').count(),7);
   await page.getByLabel('搜索模型或供应商').fill('astra');assert.equal(await options.count(),1);

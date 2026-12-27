@@ -633,7 +633,7 @@ export function validateFlowDefinition(
     // 结构与环路检查通过不等于可生成计划：无可用员工时必须给出明确警告（ISS-019.1）。
     if (employeeRuntimeLookup) {
       if (!node.employeeId) {
-        warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNBOUND', message: `节点「${node.label}」尚未绑定员工，生成计划前请先在“团队”创建并启用角色`, nodeId: node.id });
+        warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNBOUND', message: node.type === 'gate' ? `人工审批门「${node.label}」未绑定员工时自动使用首位可用员工建立任务记录。若团队为空，请先创建角色` : `节点「${node.label}」尚未绑定员工，生成计划前请先在“团队”创建并启用角色`, nodeId: node.id });
       } else if (!employeeRuntimeLookup(node.employeeId)) {
         warnings.push({ level: 'warning', code: 'NODE_EMPLOYEE_UNAVAILABLE', message: `节点「${node.label}」绑定的员工已停用或运行时不可用，请改绑可用员工`, nodeId: node.id });
       }

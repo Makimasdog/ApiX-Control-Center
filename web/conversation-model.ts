@@ -32,6 +32,7 @@ export function conversationModelPicker(container:HTMLElement,compact=false){
         closeDirectory?.();
         closeDirectory=openDirectory(input,c,payload=>void save(payload,'已保存，下一轮生效'));
       };
+      input.title=`${c.settings.model} · 点击或按 ↓ 选择模型，也可输入模型 ID 后按 Enter 保存`;
       input.onclick=open;
       input.onkeydown=event=>{if(event.key==='ArrowDown'&&input.getAttribute('aria-expanded')!=='true'){event.preventDefault();open();document.querySelector<HTMLInputElement>('.model-directory input')?.focus();}};
     }
