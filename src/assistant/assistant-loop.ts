@@ -201,6 +201,7 @@ function ordinaryChat(value:string){
  */
 export function createAssistantLoop(deps:Dependencies){
   const reviews=new Map<string,IndependentReview>();
+  const startingReviews=new Map<string,{requestId:string;params:Record<string,unknown>;ready:Promise<void>}>();
   // === 初始化阶段：创建数据库表、并发控制结构、子模块实例 ===
   const {db,row,rows,now}=deps;
   /** busy Set — 进程内会话互斥锁，防止同一次慢推理被并发请求打断 [→ 见记忆: ApiX 并发控制架构] */
@@ -511,10 +512,18 @@ export function createAssistantLoop(deps:Dependencies){
       if(get(id).status==='running')await stop(id);
       return details(id);
     }
-    if(reviews.has(id))throw new Error('请先停止独立审查');
     if(input.action!=='independent'){
+      if(reviews.has(id))throw new Error('请先停止独立审查');
       await deliveries.decide(s,input);return details(id);
     }
+    const receipt=deliveries.independentRequest(s,input);
+    if(receipt.replay)return details(id);
+    const starting=startingReviews.get(id);
+    if(starting?.requestId===receipt.requestId){
+      if(Object.entries(receipt.params).some(([key,value])=>starting.params[key]!==value))throw new Error('重复请求内容不匹配');
+      await starting.ready;return details(id);
+    }
+    if(reviews.has(id))throw new Error('请先停止独立审查');
     const review=new IndependentReview({
       current:async()=>{
         const session=get(id);admitReview(session);
@@ -536,10 +545,14 @@ export function createAssistantLoop(deps:Dependencies){
       record:data=>event(id,'system','independent_review',data),
     },input);
     reviews.set(id,review);
-    try{
-      const initial=await review.initial();
+    // 准入检查期间共享同一次校验，首个推理请求发出前先持久化回执。
+    const ready=review.initial().then(initial=>{
+      receipt.save();
       void review.run(initial).finally(()=>{reviews.delete(id);changedStream(id);}).catch(error=>recordSafety(id,error,'independent_review'));
-    }catch(error){reviews.delete(id);throw error;}
+    });
+    startingReviews.set(id,{...receipt,ready});
+    try{await ready;}catch(error){reviews.delete(id);throw error;}
+    finally{startingReviews.delete(id);}
     return details(id);
   }
   async function message(id:string,input:Record<string,unknown>,review?:IndependentReview){

@@ -8,7 +8,7 @@
 | 功能 | 状态 | 契约文档 | 验收方式（脚本/测试） | 最新验收记录 | 已知限制 |
 | --- | --- | --- | --- | --- | --- |
 | 中断后跨 Agent 接力 | beta | [接力与验收](专题/任务接力.md) | `node --test test/task-relay.test.mjs`、`node scripts/verification/verify-task-relay.mjs` | [接力自审](../协作/审查/2026-12/2026-12-27-beta11接力自审.md) | 直聊 Git 文件归属待核对，换人新建会话后仍需审批 |
-| 交付独立审查与有限返工 | beta | [角色和停止条件](独立审查与返工.md) | `node --test test/independent-review.test.mjs` | [自审](../协作/审查/2026-12/2026-12-27-beta11独立审查自审.md) | 同服务不同模型 ID，无法识别别名，最终人工验收 |
+| 交付独立审查与有限返工 | beta | [角色、请求去重与停止条件](独立审查与返工.md) | `node --test test/independent-review.test.mjs` | [自审](../协作/审查/2026-12/2026-12-27-beta11独立审查自审.md) | 同服务不同模型 ID，无法识别别名，最终人工验收 |
 | 项目决策历史与核对 | beta | [项目决策历史](项目决策历史.md) | `node --test test/project-decisions.test.mjs`、Edge 项目记忆页 | [项目决策自审](../协作/审查/2026-12/2026-12-27-beta11项目决策自审.md) | 主对话仅核对显式同名异值声明，最多 12 条有效决策，来源由录入人注明。 |
 | 成功协作计划转项目模板 | beta | [模板复用契约](专题/成功计划模板.md) | `node --test test/successful-plan.test.mjs`、`npm run test:ui:flow-builder`（取消保留草稿、确认替换画布） | [模板复用自审](../协作/审查/2026-12/2026-12-27-beta11模板复用自审.md) | 限同项目 1–12 步，检查条件须核对，历史命令不重放。 |
 | Beta.11 项目工作现场恢复 | beta | [恢复规则](项目工作现场恢复.md) | `node --test test/workspace-resume.test.mjs`、`verify-workspace-tabs.mjs`、`verify-workspace-continuity.mjs` | [项目工作现场自审](../协作/审查/2026-12/2026-12-27-beta11项目工作现场自审.md) | 同源本地存储，仅进入项目或恢复可见时按已收到的快照捕获离开结果。终端只记数量，不保存编辑正文 |
