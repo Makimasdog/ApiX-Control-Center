@@ -1215,6 +1215,11 @@ function initFlowBuilder(container: HTMLElement) {
         });
         if (target !== projectId) return;
         templates.unshift(saved);
+        if (!window.confirm(`模板「${saved.name}」已保存。现在加载并替换当前画布吗？未保存的编辑将丢失。选择取消可保留当前草稿。`)) {
+          q<HTMLSelectElement>('[data-fb-template-select]').add(new Option(`${saved.name} (v${saved.version})`, saved.id), 1);
+          setNotice('模板已保存，已保留当前草稿。可稍后从模板列表加载。', 'ok');
+          return;
+        }
         loadTemplate(saved);
         setNotice('已保存并加载。请核对角色、检查与返工步骤，填写新目标后预览。', 'ok');
       });
