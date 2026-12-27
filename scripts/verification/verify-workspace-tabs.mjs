@@ -76,8 +76,9 @@ try {
     assert.deepEqual(await tabIds(),expected);
   };
   assert.deepEqual(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)),chatKey),[first.slice(5),second.slice(5)]);
-  await reloadChats([first,second]);
+  await reloadChats(['file:README.md',first,second]);
   assert.equal(await tabs.locator('[aria-selected=true]').getAttribute('data-tab'),second);
+  await tabs.locator('[data-dismiss="file:README.md"]').click();
   assert.equal(await input.inputValue(),'第二个草稿');
   const delayed=Promise.withResolvers();
   await page.route(`**/api/assistant/sessions/${first.slice(5)}`,async route=>{
@@ -121,6 +122,10 @@ try {
   await page.evaluate(({key,ids})=>{
     const saved=JSON.parse(sessionStorage.getItem(key));
     sessionStorage.setItem(key,JSON.stringify([...saved,...ids]));
+    const layoutKey=key.replace('chats.v1','layout.v1');
+    const layout=JSON.parse(localStorage.getItem(layoutKey));
+    layout.tabs.push(...ids.map(id=>({kind:'chat',id})));
+    localStorage.setItem(layoutKey,JSON.stringify(layout));
   },{key:chatKey,ids:[archived.id,deleted.id,foreign.id]});
   await reloadChats([first]);
   await page.locator('#assistant-transcript').getByText('阅读位置',{exact:false}).first().waitFor();

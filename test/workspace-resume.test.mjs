@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSceneStore} from '../dist/web/workspace-continuity.js';
+import {resumeItems} from '../dist/web/workspace-resume.js';
+
+function storage() {
+  const map=new Map();
+  return {getItem:key=>map.get(key),setItem:(key,value)=>map.set(key,value)};
+}
+
+test('重开保留混合标签顺序和当前差异，终端只记数量，过滤非法路径',()=>{
+  const disk=storage();
+  createSceneStore(disk).saveLayout('A',[
+    {kind:'file',id:'x.ts',content:'private'}, {kind:'chat',id:'s'},
+    {kind:'terminal',id:'private',title:'private'}, {kind:'file',id:'../outside'},
+    {kind:'diff',id:'bad:x.ts'}, {kind:'diff',id:'staged:x.ts'}, {kind:'diff',id:'unstaged:x.ts'},
+  ],'diff:staged:x.ts');
+  assert.doesNotMatch(disk.getItem('apix.workspace.layout.v1:A'),/private/);
+  const store=createSceneStore(disk);
+  const layout=store.layout('A');
+  assert.deepEqual([...layout.tabs.keys()],['file:x.ts','chat:s','diff:staged:x.ts','diff:unstaged:x.ts']);
+  assert.equal(layout.selected.id,'staged:x.ts');
+  assert.equal(layout.terminals,1);
+  assert.equal(store.layout('B'),undefined);
+  disk.setItem('apix.workspace.layout.v1:A','{');
+  assert.equal(store.layout('A'),undefined);
+});
+
+test('编辑位置按项目与路径隔离，损坏值与不可用存储降级',()=>{
+  const disk=storage();
+  createSceneStore(disk).saveCursor('A','x',19,4,108);
+  const store=createSceneStore(disk);
+  assert.deepEqual(store.cursor('A','x'),{line:19,column:4,top:108});
+  assert.equal(store.cursor('B','x'),undefined);
+  assert.equal(store.cursor('A','y'),undefined);
+  store.saveCursor('A','x',-1,2,0);
+  assert.equal(store.cursor('A','x'),undefined);
+  createSceneStore(null).saveLayout('A',[],'');
+});
+
+test('只显示本项目未完成及离开后新结果，首访排除历史结果，摘要不落盘',()=>{
+  const disk=storage();
+  const tasks=[{project_id:'A',id:'a',status:'completed',result:'输出摘要'}, {project_id:'A',id:'b',status:'running'}, {project_id:'B',id:'c',status:'running'}];
+  assert.deepEqual(resumeItems(tasks,'A').map(t=>t.id),['b']);
+  createSceneStore(disk).taskBaseline('A',[['a','running']]);
+  const previous=createSceneStore(disk).taskBaseline('A',[['a','completed'],['b','running']]);
+  assert.deepEqual(resumeItems(tasks,'A',previous).map(t=>t.result),['输出摘要','']);
+  assert.doesNotMatch(disk.getItem('apix.workspace.tasks.v1:A'),/输出摘要/);
+  assert.deepEqual(resumeItems(tasks,'A',new Map([['a','completed']])).map(t=>t.id),['b']);
+});

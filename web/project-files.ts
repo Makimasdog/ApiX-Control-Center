@@ -332,7 +332,7 @@ export function mountProjectFiles(
   ) {
     if (!projectId) return;
     selectedPath = relPath;
-    if (!restore) options.onFile?.(relPath);
+    options.onFile?.(relPath);
     if (!ide && !restore && window.innerWidth < WIDE_BREAKPOINT) open = false;
     syncVisibility();
     renderTree();
@@ -343,7 +343,6 @@ export function mountProjectFiles(
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? '读取文件失败');
       if (id !== projectId || gen !== previewGeneration) return;
-      if (restore) options.onFile?.(relPath);
       await editor.openFile(id, data as EditorFilePayload, jump);
     } catch (error) {
       if (id !== projectId || gen !== previewGeneration) return;

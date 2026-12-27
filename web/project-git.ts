@@ -618,7 +618,7 @@ export function mountProjectGit(
     }
   }
 
-  async function openConflict(filePath: string) {
+  async function openConflict(filePath: string, restore = false) {
     if (!projectId) return;
     const id = projectId;
     const gen = ++diffGen;
@@ -644,20 +644,26 @@ export function mountProjectGit(
     } catch (error) {
       if (id !== projectId || gen !== diffGen) return;
       currentConflict = null;
-      diffEl.innerHTML = html`<div class="file-preview-empty">${error instanceof Error ? error.message : String(error)}</div>`;
+      const message = error instanceof Error ? error.message : String(error);
+      if (restore) {
+        selectedKey = '';
+        options.onDiffRestoreFailed?.('conflict', filePath, message);
+        return;
+      }
+      diffEl.innerHTML = html`<div class="file-preview-empty">${message}</div>`;
     }
   }
 
   async function openDiff(filePath: string, scope: 'staged' | 'unstaged' | 'untracked' | 'conflict', restore = false) {
     if (scope === 'conflict') {
-      await openConflict(filePath);
+      await openConflict(filePath, restore);
       return;
     }
     if (!projectId) return;
     selectedKey = `${scope}:${filePath}`;
     currentDiff = null;
     currentConflict = null;
-    if (!restore) options.onDiffOpen?.(scope, filePath);
+    options.onDiffOpen?.(scope, filePath);
     if (!restore && window.innerWidth < WIDE_BREAKPOINT) {
       if (open) reopenAfterDiff = true;
       open = false;
@@ -684,7 +690,6 @@ export function mountProjectGit(
         return;
       }
       currentDiff = data;
-      if (restore) options.onDiffOpen?.(scope, filePath);
       renderDiff();
       const savedTop = options.getDiffScroll?.(scope, filePath) ?? 0;
       if (savedTop > 0) {

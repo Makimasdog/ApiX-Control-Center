@@ -27,6 +27,10 @@ export type MonacoEditorInstance = {
   getModel(): MonacoModel | null;
   setModel(model: MonacoModel | null): void;
   getSelection(): MonacoSelection | null;
+  getPosition(): MonacoPosition | null;
+  getScrollTop(): number;
+  setScrollTop(top: number): void;
+  onDidScrollChange(listener: () => void): { dispose(): void };
   setSelection(selection: MonacoRange): void;
   revealLineInCenter(lineNumber: number): void;
   saveViewState(): unknown;
