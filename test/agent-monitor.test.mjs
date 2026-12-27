@@ -70,6 +70,47 @@ test('same repository and two live runs with confirmed edits required',()=>{
   for(const change of [{project_id:'other'},{repository_id:'other'},{status:'completed'}])assert.doesNotMatch(view([task,{...other,...change}],runs,[a,b]),/文件重叠/);
   for(const event of [a,{...b,kind:'item.started'},{...b,run_id:'old'},edit('rb','src/file.ts','failed'),edit('rb','D:/outside/src/file.ts'),edit('rb','tests/file.ts')])assert.doesNotMatch(view([task,other],runs,[a,event]),/文件重叠/);
 });
+const commandEvent=(seconds,exit=1,command='private-command-marker')=>({
+  source:'codex-jsonl',kind:'item.completed',run_id:'ra',created_at:new Date(now-seconds*1000).toISOString(),
+  payload:{item:{id:String(seconds),type:'command_execution',command,status:exit?'failed':'completed',exit_code:exit,aggregated_output:'private-output-marker'}},
+});
+test('recent failed command and high frequency completion warnings omit command and output',()=>{
+  const failed=[0,25,60].map(s=>commandEvent(s));
+  const rows=monitorRows('p',[task],[run],failed,now);
+  assert.match(monitorMarkup(rows,{}),/疑似命令循环.*60 秒.*3 次，失败 3 次/);
+  assert.doesNotMatch(JSON.stringify(rows)+monitorMarkup(rows,{}),/private-/);
+  assert.match(view([task],[run],[0,5,10,15,20].map(s=>commandEvent(s,0))),/20 秒.*5 次，失败 0 次/);
+  assert.doesNotMatch(monitorMarkup(monitorRows('p',[task],[run],failed,now+1),{}),/命令循环/);
+});
+test('spaced checks, duplicates, progress, different runs and missing evidence break the signal',()=>{
+  const [a,b,c]=[0,1,2].map(s=>commandEvent(s));
+  for(const events of [[],[a,b],[a,a,a],[a,b,{...c,run_id:'old'}],[a,b,{...c,run_id:'other'}],
+    [a,b,{...c,created_at:undefined}],[a,b,{...c,kind:'item.started'}],[a,b,commandEvent(2,1,'different')],
+    [a,b,commandEvent(2,0)],[a,b,commandEvent(61)],[a,b,{...c,payload:{item:{type:'file_change'}}},c],
+    [0,10,20,30,40].map(s=>commandEvent(s,0))])assert.doesNotMatch(view([task],[run],events),/命令循环/);
+  for(const change of [{pending_interactions:1},{status:'completed'},{runtime_phase:'waiting_input'}])assert.doesNotMatch(view([task],[{...run,...change}],[a,b,c]),/命令循环/);
+});
+test('paired tool results across runtimes count confirmed edits and commands only',()=>{
+  const other={...task,id:'b'},runs=[run,{...run,id:'rb',task_id:'b'}];
+  const event=(source,kind,payload)=>({source,kind,payload,created_at:new Date(now).toISOString(),run_id:'ra'});
+  const codex={...event('codex-jsonl','item.completed',{item:{type:'file_change',status:'completed',changes:[{path:'a.ts'}]}}),run_id:'rb'};
+  const tools=[
+    (cmd,err,id)=>[event('pi-rpc','tool_execution_end',{toolName:cmd?'bash':'edit',isError:err}),event('pi-rpc','tool_execution_start',{toolName:cmd?'bash':'edit',args:cmd?{command:'check'}:{path:'a.ts'},id})],
+    (cmd,err,id)=>[event('claude-stream','user',{message:{content:[{type:'tool_result',tool_use_id:id,is_error:err}]}}),event('claude-stream','assistant',{message:{content:[{type:'tool_use',id,name:cmd?'Bash':'Write',input:cmd?{command:'check'}:{file_path:'a.ts'}}]}})],
+    (cmd,err,id)=>[event('gemini-stream','tool_result',{tool_id:id,status:err?'error':'success'}),event('gemini-stream','tool_use',{tool_id:id,tool_name:cmd?'run_shell_command':'replace',parameters:cmd?{command:'check'}:{file_path:'a.ts'}})],
+    (cmd,err,id)=>[event('opencode-stream','tool_use',{part:{type:'tool',tool:cmd?'bash':'edit',callID:id,state:{status:err?'error':'completed',input:cmd?{command:'check'}:{filePath:'a.ts'}}}})],
+  ];
+  for(const tool of tools){
+    const render=events=>view([task,other],runs,[codex,...events]);
+    assert.match(render(tool(false,false,'1')),/文件重叠/);
+    assert.doesNotMatch(render(tool(false,true,'1')),/文件重叠/);
+    assert.doesNotMatch(render(tool(false,false,'1').slice(1)),/文件重叠/);
+    assert.match(render(['1','2','3'].flatMap(id=>tool(true,true,id))),/命令循环/);
+  }
+  const [end,start]=tools[0](false,false,'1');
+  assert.doesNotMatch(view([task,other],runs,[codex,end,end,start,start]),/文件重叠/);
+});
+
 test('project committed amounts warn at 80%, unknown values never warn',()=>{
   const line=(committedMinor,limitMinor=100,currency='USD')=>budgetLine({policy:{currency,limitMinor},committedMinor});
   assert.match(budgetLine(),/未知/);

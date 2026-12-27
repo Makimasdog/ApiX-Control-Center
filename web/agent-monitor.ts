@@ -1,3 +1,5 @@
+import {runEvidence,type MonitorEvent} from './monitor-events.js';
+export type {MonitorEvent} from './monitor-events.js';
 import {html} from './html.js';
 
 export interface MonitorRun {
@@ -9,10 +11,6 @@ export interface MonitorRun {
 interface Task {
   id:string; project_id:string; employee_name?:string; runtime?:string; status:string; prompt:string;
   workspace_path?:string; repository_id?:string; automatic_wait?:boolean;
-}
-export interface MonitorEvent {
-  run_id:string; source:string; kind:string;
-  payload?:{item?:{type?:string; status?:string; changes?:{path?:string}[]}};
 }
 export interface Budget {policy:{limitMinor:number|null;currency:string|null};committedMinor:number|null}
 
@@ -36,21 +34,15 @@ export function budgetLine(data?:Budget){
   return `${label} · 已结算及预留 ${used??'未知'} / 上限 ${limit??'未设置'} ${currency??'币种未知'} 最小单位`;
 }
 
-// Only match completed edits in the same repository, never filenames mentioned in output.
-function editedPaths(task:Task, events:MonitorEvent[]){
-  const paths=new Set<string>();
+function editedPaths(task:Task, paths:Set<string>){
+  const relative=new Set<string>();
   const root=task.workspace_path?.replaceAll('\\','/').replace(/\/$/,'');
-  for(const event of events){
-    const item=event.payload?.item;
-    if(event.source!=='codex-jsonl'||event.kind!=='item.completed'||item?.type!=='file_change'||item.status!=='completed'||!Array.isArray(item.changes))continue;
-    for(const change of item.changes){
-      if(typeof change?.path!=='string')continue;
-      let path=change.path.replaceAll('\\','/').replace(/^\.\//,'');
-      if(root&&path.startsWith(root+'/'))path=path.slice(root.length+1);
-      if(path&&!/^(?:\/|[A-Za-z]:)/.test(path)&&!path.split('/').includes('..'))paths.add(path);
-    }
+  for(const raw of paths){
+    let path=raw.replaceAll('\\','/').replace(/^\.\//,'');
+    if(root&&path.startsWith(root+'/'))path=path.slice(root.length+1);
+    if(path&&!/^(?:\/|[A-Za-z]:)/.test(path)&&!path.split('/').includes('..'))relative.add(path);
   }
-  return paths;
+  return relative;
 }
 const phases:Record<string,string>={waiting_input:'等待回答',waiting_approval:'等待批准',starting:'启动中',running:'执行中',stopping:'正在停止'};
 const monitored=new Set(['running','stopping','queued','awaiting_approval','unknown','blocked','failed','needs_revision','completed']);
@@ -77,7 +69,9 @@ export function monitorRows(project:string,tasks:Task[],runs:MonitorRun[],events
       if(!waiting&&run.health_state==='suspected'&&(run.probe_count??0)>=2){
         signals.push(`疑似停滞 · 已探测 ${run.probe_count} 次，距上次活动 ${duration(run.last_activity_at,now)}`);
       }
-      for(const path of editedPaths(task,events.filter(event=>event.run_id===run.id))){
+      const evidence=runEvidence(events.filter(event=>event.run_id===run.id),now);
+      if(!waiting&&evidence.warning)signals.push(evidence.warning);
+      for(const path of editedPaths(task,evidence.paths)){
         const key=JSON.stringify([task.repository_id??null,path]);
         const owners=files.get(key)??new Set<string>();
         owners.add(task.id);
