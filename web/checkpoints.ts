@@ -7,7 +7,9 @@ import {html} from './html.js';
 
 export type CheckpointPhase = 'before' | 'after' | 'manual';
 
-export type CheckpointSubTab = 'timeline' | 'diff';
+export type CheckpointSubTab = 'timeline' | 'diff' | 'tasks';
+
+type TaskVersion = ReturnType<typeof import('../src/assistant/task-restore.js').taskVersions>[number];
 
 export interface CheckpointSkipped {
   path: string;
@@ -43,6 +45,7 @@ export interface CheckpointListResponse {
   projectId: string;
   currentHead: string | null;
   checkpoints: CheckpointSummary[];
+  taskVersions: TaskVersion[];
 }
 
 export interface CheckpointDiffFile {
@@ -87,7 +90,7 @@ export interface RestorePreviewResponse {
   phase: CheckpointPhase;
   turnId: string;
   baselineCheckpointId: string | null;
-  scope: 'single_file' | 'full_checkpoint';
+  scope: 'single_file' | 'full_checkpoint' | 'task';
   file: string | null;
   files: RestorePreviewFile[];
   restorableCount: number;
@@ -189,6 +192,8 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
   let loading = false;
   let currentHead: string | null = null;
   let checkpoints: CheckpointSummary[] = [];
+  let versions: TaskVersion[] = [];
+  let filters = {task:'', executor:'', path:''};
   let fromId = '';
   let toId = 'workspace';
   let diffResult: CheckpointDiffResponse | null = null;
@@ -215,6 +220,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     <div class="cp-subtabs" role="tablist" aria-label="检查点视图">
       <button type="button" class="cp-subtab is-active" role="tab" data-cp-tab="timeline" aria-selected="true">时间线</button>
       <button type="button" class="cp-subtab" role="tab" data-cp-tab="diff" aria-selected="false">差异对比</button>
+      <button type="button" class="cp-subtab" role="tab" data-cp-tab="tasks" aria-selected="false">任务恢复</button>
       <span class="cp-head-chip mono" id="cp-git-head" hidden></span>
     </div>
     <p class="cp-status" id="cp-status" role="status" hidden></p>
@@ -275,12 +281,12 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
         }).join('')
       : html`<p class="cp-muted">当前工作区与目标检查点一致，没有需要恢复的文件。</p>`;
 
-    const canConfirm = !p.permissionWarning && (p.restorableCount > 0 || (forceConflicts && p.conflictCount > 0));
+    const canConfirm = !loading && (p.scope === 'task' ? p.canRestore : !p.permissionWarning && (p.restorableCount > 0 || (forceConflicts && p.conflictCount > 0)));
     const permWarn = p.permissionWarning ? html`<p class="cp-alert" data-tone="err">${p.permissionWarning}</p>` : '';
-    const conflictCheck = p.conflictCount > 0
+    const conflictCheck = p.scope !== 'task' && p.conflictCount > 0
       ? `<label class="cp-check"><input type="checkbox" data-cp-force-conflicts${forceConflicts ? ' checked' : ''}>我确认覆盖受保护的冲突文件/人工新增文件（恢复前会自动创建备份）</label>`
       : '';
-    return html`<section class="cp-card cp-preview-card" aria-label="恢复预览与确认"><div class="cp-card-head"><strong>${p.scope === 'single_file' ? '单文件恢复预览' : '恢复预览'}</strong><button type="button" class="text-action" data-cp-action="cancel-preview">取消</button></div><p class="cp-meta">目标：${PHASE_LABELS[p.phase] ?? p.phase} · ${p.label}${p.file ? ` · ${p.file}` : ''}</p><p class="cp-meta">可还原 ${p.restorableCount} · 受保护冲突 ${p.conflictCount} · 跳过 ${p.skippedCount}</p>`
+    return html`<section class="cp-card cp-preview-card" aria-label="恢复预览与确认"><div class="cp-card-head"><strong>${p.scope === 'single_file' ? '单文件恢复预览' : '恢复预览'}</strong><button type="button" class="text-action" data-cp-action="cancel-preview">取消</button></div><p class="cp-meta">目标：${p.scope === 'task' ? '任务基线' : PHASE_LABELS[p.phase] ?? p.phase} · ${p.label}${p.file ? ` · ${p.file}` : ''}</p><p class="cp-meta">可还原 ${p.restorableCount} · 受保护冲突 ${p.conflictCount} · 跳过 ${p.skippedCount}</p>`
       + permWarn
       + `<div class="cp-preview-list">` + rowsMarkup + `</div>`
       + conflictCheck
@@ -294,6 +300,25 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     return html`<section class="cp-card cp-fork-card" aria-label="从检查点开新会话"><div class="cp-card-head"><strong>从检查点开新会话</strong><button type="button" class="text-action" data-cp-action="cancel-fork">取消</button></div><p class="cp-meta">起点：${PHASE_LABELS[cp.phase] ?? cp.phase} · ${cp.label}（${formatTime(cp.createdAt)}）</p><label class="cp-field">新会话标题<input type="text" data-cp-fork-title maxlength="80" value="${forkTitle}" placeholder="输入新会话标题"></label>`
       + `<label class="cp-check"><input type="checkbox" data-cp-fork-restore${forkRestoreFiles ? ' checked' : ''}>同时恢复工作区文件到该检查点（默认不改动当前工作区）</label>`
       + `<div class="cp-card-actions"><button type="button" class="outline-button" data-cp-action="cancel-fork">取消</button><button type="button" class="primary-button" data-cp-action="confirm-fork">创建新会话</button></div></section>`;
+  }
+
+  function renderTasks() {
+    const warning = html`<p class="cp-alert" data-tone="warn">仅恢复本会话所选文件到任务开始前。已发消息、网络请求、部署、数据库写入和费用等外部副作用无法撤销。多人编辑会一起还原，归属不明的外部改动已保护。</p>`;
+    if (previewResult) return warning + renderPreviewSection();
+    const controls = html`<div class="cp-card"><label class="cp-field">任务名称或 ID<input id="cp-task" value="${filters.task}"></label><label class="cp-field">执行者（主助手或 Bot ID）<input id="cp-executor" value="${filters.executor}"></label><label class="cp-field">文件路径<input id="cp-path" value="${filters.path}"></label><button type="button" class="cp-btn" data-cp-action="filter-tasks">筛选</button></div>`;
+    const matches = (value:string, query:string) => value.toLowerCase().includes(query.toLowerCase());
+    const cards = versions.map(v=>{
+      if (!matches(v.description+' '+v.taskId,filters.task)) return '';
+      const files = v.files.filter(f=>matches(f.path,filters.path) && f.executors.some(e=>matches(e,filters.executor)));
+      if (!files.length) return '';
+      const rows = files.map(f=>{
+        const action = f.kind==='added'?'将删除':f.kind==='deleted'?'将重建':'将还原';
+        const checkbox = f.attributed ? html`<input type="checkbox" value="${f.path}">` : '<input type="checkbox" disabled>';
+        return '<label class="cp-check">' + checkbox + html`<span>${f.path} · ${f.attributed?action:'仅查看'} · ${f.executors.join('、')}</span></label>`;
+      }).join('');
+      return html`<section class="cp-card"><strong>${v.description} · v${v.version}</strong><p class="cp-meta">${v.taskId} · ${formatTime(v.createdAt)}</p>` + rows + html`<button type="button" class="cp-btn" data-id="${v.id}" data-cp-action="task-preview">预览所选文件</button></section>`;
+    }).join('');
+    return warning + controls + (cards || '<p class="cp-muted">没有匹配的交付变更。可在时间线比较快照或开新会话。</p>');
   }
 
   function renderTimeline(): string {
@@ -387,7 +412,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     } else {
       headEl.hidden = true;
     }
-    body.innerHTML = subTab === 'timeline' ? renderTimeline() : renderDiffView();
+    body.innerHTML = subTab === 'tasks' ? renderTasks() : subTab === 'timeline' ? renderTimeline() : renderDiffView();
   }
 
   async function loadTimeline(force = false) {
@@ -410,6 +435,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
       const qs = targetProject ? `?projectId=${encodeURIComponent(targetProject)}` : '';
       const data = await apiJson<CheckpointListResponse>(`/api/assistant/sessions/${encodeURIComponent(targetSession)}/checkpoints${qs}`);
       if (seq !== requestSeq || sessionId !== targetSession) return;
+      versions = data.taskVersions ?? [];
       checkpoints = data.checkpoints ?? [];
       currentHead = data.currentHead ?? null;
       if (!fromId && checkpoints.length >= 2) {
@@ -464,8 +490,10 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     }
   }
 
-  async function openPreview(checkpointId: string, file?: string) {
-    if (!sessionId) return;
+  async function openPreview(checkpointId: string, file?: string, paths?:string[]) {
+    if (!sessionId || loading) return;
+    const seq = ++requestSeq;
+    const tab = subTab;
     loading = true;
     forceConflicts = false;
     forkTargetId = '';
@@ -473,9 +501,11 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     try {
       const data = await apiJson<RestorePreviewResponse>(
         `/api/assistant/sessions/${encodeURIComponent(sessionId)}/checkpoints/${encodeURIComponent(checkpointId)}/preview`,
-        {projectId, ...(file ? {file} : {})},
+        {projectId, ...(paths ? {paths} : {}), ...(file ? {file} : {})},
       );
+      if (seq !== requestSeq || tab !== subTab || data.sessionId !== sessionId || data.projectId !== projectId) return;
       previewResult = data;
+      body.scrollTop = 0;
       setStatus('', 'neutral');
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error), 'err');
@@ -487,7 +517,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
   }
 
   async function confirmRestore() {
-    if (!sessionId || !previewResult) return;
+    if (!sessionId || !previewResult || loading || previewResult.sessionId !== sessionId || previewResult.projectId !== projectId) return;
     const expectedCurrent: Record<string, string | null> = {};
     for (const f of previewResult.files) expectedCurrent[f.path] = f.currentSha256;
     const forcePaths = forceConflicts
@@ -502,6 +532,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
           confirm: true,
           projectId,
           expectedCurrent,
+          ...(previewResult.scope==='task' ? {paths:previewResult.files.map(f=>f.path)} : {}),
           ...(previewResult.file ? {file: previewResult.file} : {}),
           ...(forcePaths.length ? {forcePaths} : {}),
         },
@@ -575,7 +606,7 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
 
   for (const btn of tabButtons) {
     btn.addEventListener('click', () => {
-      const next: CheckpointSubTab = btn.dataset.cpTab === 'diff' ? 'diff' : 'timeline';
+      const next: CheckpointSubTab = btn.dataset.cpTab === 'tasks' ? 'tasks' : btn.dataset.cpTab === 'diff' ? 'diff' : 'timeline';
       applySubTab(next);
       if (next === 'diff' && !diffResult && fromId && toId) {
         void runDiff();
@@ -611,7 +642,15 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     const id = btn.dataset.id ?? '';
     const file = btn.dataset.file;
 
-    if (action === 'set-from' && id) {
+    if (action === 'filter-tasks') {
+      const read = (key:string)=>body.querySelector<HTMLInputElement>('#cp-'+key)!.value.trim();
+      filters = {task:read('task'),executor:read('executor'),path:read('path')};
+      render();
+    } else if (action === 'task-preview') {
+      const paths = [...btn.closest('section')!.querySelectorAll<HTMLInputElement>('input:checked')].map(el=>el.value);
+      if (!paths.length || paths.length>30) return setStatus('请勾选 1 至 30 个文件','warn');
+      void openPreview(id,undefined,paths);
+    } else if (action === 'set-from' && id) {
       fromId = id;
       render();
     } else if (action === 'set-to' && id) {
@@ -663,6 +702,8 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
 
   function setProject(nextProjectId: string) {
     if (nextProjectId === projectId) return;
+    versions = [];
+    filters = {task:'',executor:'',path:''};
     projectId = nextProjectId;
     sessionId = '';
     sessionTitle = '';
@@ -683,6 +724,8 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     sessionId = nextSessionId;
     sessionTitle = title;
     if (changedSession) {
+      versions = [];
+      filters = {task:'',executor:'',path:''};
       checkpoints = [];
       diffResult = null;
       previewResult = null;
