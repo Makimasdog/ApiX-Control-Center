@@ -120,6 +120,7 @@ function buildSnapshotHash(arena, slots) {
     prompt: arena.prompt,
     baseSha: arena.base_sha,
     testCommand: arena.test_command ?? null,
+    checks: arena.checks,
     budgetCurrency: arena.budget_currency ?? null,
     budgetTotalLimitMinor: arena.budget_total_limit_minor ?? null,
     slots: slots.map((s) => ({
@@ -159,6 +160,37 @@ function buildCostSummary(slots, budgetCurrency, budgetTotalLimitMinor) {
     exceedsBudget,
     mixedCurrency,
   };
+}
+
+export function compareArenaSlots(slots) {
+  const candidates = slots.filter((s) => ['completed', 'applied'].includes(s.status));
+  const abstain = (reason) => ({ slotIds: [], reason });
+  if (slots.some((s) => ['queued', 'running', 'draft'].includes(s.status)) || candidates.length < 2) {
+    return abstain('等待至少两个完成的方案，且本轮全部结束。');
+  }
+  if (candidates.some((s) => !s.diffFingerprint || !['passed', 'failed'].includes(s.testStatus))) {
+    return abstain('检查缺失、已过期或执行异常，请核对工作树并重新运行统一检查。');
+  }
+  let best = candidates.filter((s) => s.testStatus === 'passed' && s.filesAdded + s.filesModified + s.filesDeleted > 0);
+  if (!best.length) return abstain('没有同时满足全部检查通过且有文件改动的方案。');
+  const reasons = [`${best.length}/${candidates.length} 个完成方案通过全部检查且有改动`];
+  const sameCurrency = best.every((s) => s.reportedCurrency && s.reportedCurrency === best[0].reportedCurrency && s.reportedCostMinor != null);
+  if (!sameCurrency) reasons.push('费用缺失或币种不同，跳过费用');
+  const criteria = [
+    ...(sameCurrency ? [['已报告费用（最小单位）', (s) => s.reportedCostMinor]] : []),
+    ['运行耗时（ms）', (s) => s.durationMs],
+    ['增删总行数', (s) => s.linesAdded + s.linesDeleted],
+    ['涉及文件数', (s) => s.filesAdded + s.filesModified + s.filesDeleted],
+  ];
+  for (const [name, value] of criteria) {
+    if (best.length === 1) break;
+    const values = best.map(value);
+    if (!values.every(Number.isFinite)) { reasons.push(`${name}缺失，跳过`); continue; }
+    const minimum = Math.min(...values);
+    best = best.filter((s) => value(s) === minimum);
+    reasons.push(`${name}最低为 ${minimum}`);
+  }
+  return { slotIds: best.map((s) => s.id), reason: reasons.join('，') };
 }
 
 export function createArenaService(
@@ -203,6 +235,7 @@ export function createArenaService(
     project(projectId);
     const arena = row('SELECT * FROM arenas WHERE id=? AND project_id=?', arenaId, projectId);
     if (!arena) throw new Error('Arena 比较记录不存在或不属于当前项目');
+    arena.checks = JSON.parse(row('SELECT commands_json FROM arena_checks WHERE arena_id=?', arena.id)?.commands_json ?? '[]');
     return arena;
   }
 
@@ -278,12 +311,13 @@ export function createArenaService(
       const files = [];
       let linesAdded = 0;
       let linesDeleted = 0;
-      for (const entry of numstatTokens) {
-        const match = entry.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
+      for (let i = 0; i < numstatTokens.length; i++) {
+        const match = numstatTokens[i].match(/^(\d+|-)\t(\d+|-)\t(.*)$/s);
         if (!match) continue;
         const added = match[1] === '-' ? 0 : Number(match[1]);
         const deleted = match[2] === '-' ? 0 : Number(match[2]);
-        const path = match[3];
+        // --numstat -z 对重命名依次返回空路径、旧路径和新路径。
+        const path = match[3] || numstatTokens[i += 2];
         linesAdded += added;
         linesDeleted += deleted;
         files.push({ path, status: statusMap.get(path) ?? 'M', added, deleted });
@@ -308,6 +342,8 @@ export function createArenaService(
   }
 
   function hydrateSlot(slot) {
+    const evidence = row('SELECT * FROM arena_check_results WHERE slot_id=?', slot.id);
+    const stale = evidence ? evidence.fingerprint !== slot.diff_fingerprint : ['passed','failed','error'].includes(slot.test_status);
     const employee = getEmployee(slot.employee_id);
     const task = slot.task_id ? row('SELECT id,status,result,created_at,updated_at FROM tasks WHERE id=?', slot.task_id) : null;
     const latestRun = slot.task_id ? row('SELECT id,status,started_at,ended_at,exit_code FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1', slot.task_id) : null;
@@ -350,7 +386,9 @@ export function createArenaService(
       filesDeleted: slot.files_deleted,
       linesAdded: slot.lines_added,
       linesDeleted: slot.lines_deleted,
-      testStatus: slot.test_status,
+      testStatus: stale ? 'stale' : slot.test_status,
+      testedAt: evidence?.tested_at ?? null,
+      results: evidence ? JSON.parse(evidence.results_json) : [],
       testExitCode: slot.test_exit_code,
       testDurationMs: slot.test_duration_ms,
       testOutput: slot.test_output,
@@ -364,7 +402,7 @@ export function createArenaService(
     };
   }
 
-  function hydrateArena(arena) {
+  function hydrateArena(arena, history = false) {
     const rawSlots = rows('SELECT * FROM arena_slots WHERE arena_id=? ORDER BY ordinal ASC', arena.id);
     const slots = rawSlots.map(hydrateSlot);
     const costSummary = buildCostSummary(rawSlots, arena.budget_currency, arena.budget_total_limit_minor);
@@ -378,6 +416,7 @@ export function createArenaService(
         baseSha: arena.base_sha,
         baseBranch: arena.base_branch,
         testCommand: arena.test_command,
+        checks: arena.checks,
         budgetCurrency: arena.budget_currency,
         budgetTotalLimitMinor: arena.budget_total_limit_minor,
         status: arena.status,
@@ -391,6 +430,7 @@ export function createArenaService(
         updatedAt: arena.updated_at,
       },
       slots,
+      recommendation: history ? { slotIds: [], reason: '历史快照，刷新核对工作树后再推荐。' } : compareArenaSlots(slots),
       costSummary,
       permissions: {
         mode: perm.mode,
@@ -435,6 +475,14 @@ export function createArenaService(
       if (!emp || !emp.enabled) throw new Error(`员工不可用：${empId}`);
     }
     const parsedTest = parseSafeTestCommand(input.testCommand);
+    const commands = input.checks ?? [];
+    if (!Array.isArray(commands) || commands.length > 4) throw new Error('项目检查最多 4 条');
+    const checks = commands.map((command) => {
+      const parsed = typeof command === 'string' && parseSafeTestCommand(command);
+      if (!parsed) throw new Error('检查命令不能为空');
+      return parsed.raw;
+    });
+    if (new Set([parsedTest?.raw, ...checks]).size !== checks.length + 1) throw new Error('检查命令重复');
     const budgetCurrency = normalizeCurrency(input.currency);
     const budgetTotalLimitMinor = normalizeInteger(input.totalLimitMinor, '总费用上限');
     if (budgetTotalLimitMinor !== null && !budgetCurrency) {
@@ -454,6 +502,7 @@ export function createArenaService(
         arenaId, projectId, prompt, repo.headSha, repo.branch, parsedTest?.raw ?? null,
         budgetCurrency, budgetTotalLimitMinor, 'draft', stamp, stamp,
       );
+      db.prepare('INSERT INTO arena_checks(arena_id,commands_json) VALUES (?,?)').run(arenaId, JSON.stringify(checks));
       employeeIds.forEach((empId, index) => {
         const emp = getEmployee(empId);
         const ordinal = index + 1;
@@ -464,7 +513,7 @@ export function createArenaService(
         db.prepare(`INSERT INTO arena_slots(id,arena_id,ordinal,employee_id,label,role,branch_name,base_sha,status,estimate_minor,currency,cost_source,test_status,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           slotId, arenaId, ordinal, empId, label, 'candidate', branchName, repo.headSha,
-          'draft', est.estimateMinor, est.currency, est.costSource, parsedTest ? 'pending' : 'skipped', stamp, stamp,
+          'draft', est.estimateMinor, est.currency, est.costSource, parsedTest || checks.length ? 'pending' : 'skipped', stamp, stamp,
         );
       });
       db.exec('COMMIT');
@@ -552,7 +601,7 @@ export function createArenaService(
 
     const rawSlots = rows('SELECT * FROM arena_slots WHERE arena_id=? ORDER BY ordinal ASC', arenaId);
     const currentHash = buildSnapshotHash(arena, rawSlots);
-    if (input.snapshotHash && input.snapshotHash !== currentHash) {
+    if (input.snapshotHash !== currentHash) {
       throw new Error('Arena 预检快照已变化，请刷新确认后再启动');
     }
 
@@ -568,6 +617,7 @@ export function createArenaService(
       baseSha: arena.base_sha,
       currentHeadSha: repo.headSha,
       testCommand: arena.test_command,
+      checks: arena.checks,
       costSummary,
       slots: rawSlots.map((s) => ({
         id: s.id,
@@ -607,17 +657,14 @@ export function createArenaService(
     let failedCount = 0;
 
     for (const slot of rawSlots) {
-      if (slot.status === 'draft' || slot.status === 'applied') {
-        if (slot.status === 'applied') completedCount++;
-        continue;
-      }
+      if (slot.status === 'draft') continue;
       const task = slot.task_id ? row('SELECT * FROM tasks WHERE id=?', slot.task_id) : null;
       const latestRun = slot.task_id ? row('SELECT * FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1', slot.task_id) : null;
       const usage = latestRun ? row('SELECT input_tokens,output_tokens FROM apix_run_usage WHERE run_id=?', latestRun.id) : null;
       const reservation = latestRun ? row('SELECT state,actual,currency FROM scheduling_reservations WHERE id=?', latestRun.id) : null;
 
       let nextStatus = slot.status;
-      if (task) {
+      if (task && slot.status !== 'applied') {
         if (task.status === 'completed' || task.status === 'accepted') nextStatus = 'completed';
         else if (task.status === 'failed' || task.status === 'rejected' || task.status === 'blocked') nextStatus = 'failed';
         else if (task.status === 'cancelled') nextStatus = 'cancelled';
@@ -626,19 +673,19 @@ export function createArenaService(
         else if (task.status === 'running' || task.status === 'stopping') nextStatus = 'running';
       }
 
-      let durationMs = slot.duration_ms;
+      let durationMs = null;
       const startedAt = latestRun?.started_at ?? slot.started_at;
       const endedAt = latestRun?.ended_at ?? (TERMINAL_TASK_STATUSES.has(nextStatus) ? (slot.ended_at ?? now()) : null);
-      if (startedAt && endedAt) {
-        durationMs = Math.max(0, Date.parse(endedAt) - Date.parse(startedAt));
-      } else if (startedAt && nextStatus === 'running') {
-        durationMs = Math.max(0, Date.now() - Date.parse(startedAt));
+      if (latestRun?.started_at) {
+        const end = latestRun.ended_at ? Date.parse(latestRun.ended_at) : nextStatus === 'running' ? Date.now() : NaN;
+        const elapsed = end - Date.parse(latestRun.started_at);
+        if (elapsed >= 0) durationMs = elapsed;
       }
 
-      const inputTokens = usage?.input_tokens ?? slot.input_tokens ?? null;
-      const outputTokens = usage?.output_tokens ?? slot.output_tokens ?? null;
-      const reportedCostMinor = reservation?.state === 'settled' ? reservation.actual : slot.reported_cost_minor;
-      const reportedCurrency = reservation?.state === 'settled' ? reservation.currency : slot.reported_currency;
+      const inputTokens = usage?.input_tokens ?? null;
+      const outputTokens = usage?.output_tokens ?? null;
+      const reportedCostMinor = reservation?.state === 'settled' ? reservation.actual : null;
+      const reportedCurrency = reservation?.state === 'settled' ? reservation.currency : null;
       const error = nextStatus === 'failed' ? (slot.error ?? task?.result?.slice(0, 500) ?? null) : slot.error;
 
       let diffMeta = {
@@ -648,12 +695,12 @@ export function createArenaService(
         linesAdded: slot.lines_added,
         linesDeleted: slot.lines_deleted,
         headSha: slot.head_sha,
-        fingerprint: slot.diff_fingerprint,
+        fingerprint: null,
       };
-      if (slot.worktree_path && existsSync(slot.worktree_path) && (TERMINAL_TASK_STATUSES.has(nextStatus) || nextStatus === 'running')) {
+      if (slot.worktree_path && existsSync(slot.worktree_path) && (TERMINAL_TASK_STATUSES.has(nextStatus) || ['running','applied'].includes(nextStatus))) {
         try {
           diffMeta = await computeWorktreeDiff(slot, { includePatch: false });
-        } catch { /* 工作树正在变更时保留上次统计 */ }
+        } catch { /* 不能核实指纹时不采信历史成绩 */ }
       }
 
       db.prepare(`UPDATE arena_slots SET
@@ -667,7 +714,7 @@ export function createArenaService(
       );
 
       if (nextStatus === 'queued' || nextStatus === 'running') anyActive = true;
-      else if (nextStatus === 'completed') completedCount++;
+      else if (nextStatus === 'completed' || nextStatus === 'applied') completedCount++;
       else if (nextStatus === 'failed' || nextStatus === 'cancelled' || nextStatus === 'unknown') failedCount++;
     }
 
@@ -693,7 +740,12 @@ export function createArenaService(
   async function listArenas(projectId) {
     project(projectId);
     const list = rows('SELECT * FROM arenas WHERE project_id=? ORDER BY created_at DESC LIMIT 50', projectId);
-    return { arenas: list.map(hydrateArena) };
+    const leaderboard = rows(`SELECT s.employee_id AS employeeId, e.name AS name, COUNT(*) AS entries,
+      SUM(CASE WHEN a.selected_slot_id=s.id THEN 1 ELSE 0 END) AS wins
+      FROM arenas a JOIN arena_slots s ON s.arena_id=a.id JOIN employees e ON e.id=s.employee_id
+      WHERE a.project_id=? AND a.selected_slot_id IS NOT NULL AND s.task_id IS NOT NULL AND s.created_at<=a.applied_at
+      GROUP BY s.employee_id ORDER BY wins DESC, entries DESC, e.name`, projectId);
+    return { arenas: list.map((a) => hydrateArena(assertArenaBelongs(projectId, a.id), true)), leaderboard };
   }
 
   async function getArena(projectId, arenaId) {
@@ -719,24 +771,39 @@ export function createArenaService(
 
   async function runUnifiedTests(projectId, arenaId, input = {}) {
     const arena = assertArenaBelongs(projectId, arenaId);
-    const parsed = parseSafeTestCommand(input.testCommand ?? arena.test_command);
-    if (!parsed) throw new Error('当前 Arena 未配置统一测试命令');
-    if (input.testCommand && input.testCommand !== arena.test_command) {
-      db.prepare('UPDATE arenas SET test_command=?,updated_at=? WHERE id=?').run(parsed.raw, now(), arenaId);
+    if (input.confirmed !== true || !arena.authorized_at) throw new Error('必须先授权 Arena 并明确确认运行检查');
+    if (permissions.get(projectId).mode !== 'full_access') throw new Error('运行检查需要项目完全访问权限');
+    const slots = rows('SELECT * FROM arena_slots WHERE arena_id=? ORDER BY ordinal ASC', arenaId);
+    if (input.snapshotHash !== buildSnapshotHash(arena, slots) || input.testCommand !== undefined || input.checks !== undefined) {
+      throw new Error('只能执行已确认的检查清单，请刷新后重试');
     }
-
-    const allSlots = rows('SELECT * FROM arena_slots WHERE arena_id=? ORDER BY ordinal ASC', arenaId);
-    const targets = input.slotId
-      ? allSlots.filter((s) => s.id === input.slotId)
-      : allSlots.filter((s) => s.worktree_path && existsSync(s.worktree_path));
-    if (!targets.length) throw new Error('没有可运行统一测试的方案工作树');
-
-    await Promise.allSettled(targets.map(async (slot) => {
-      if (!slot.worktree_path || !existsSync(slot.worktree_path)) return;
-      const result = await executeTestCommand(parsed, real(slot.worktree_path));
-      db.prepare(`UPDATE arena_slots SET test_status=?,test_exit_code=?,test_duration_ms=?,test_output=?,updated_at=? WHERE id=?`).run(
-        result.status, result.exitCode, result.durationMs, result.output, now(), slot.id,
-      );
+    const commands = [arena.test_command, ...arena.checks].filter(Boolean).map(parseSafeTestCommand);
+    if (!commands.length) throw new Error('当前 Arena 未配置检查命令');
+    const targets = slots.filter((s) => input.slotId ? s.id === input.slotId : s.worktree_path);
+    if (!targets.length || targets.some((s) => !['completed','failed','applied'].includes(s.status) || !s.worktree_path || !existsSync(s.worktree_path))) {
+      throw new Error('请选择已结束且工作树可用的方案');
+    }
+    if (targets.some((s) => permissions.decision(projectId, s.employee_id) === 'deny')) throw new Error('方案权限为只读');
+    await Promise.all(targets.map(async (slot) => {
+      const { fingerprint } = await computeWorktreeDiff(slot, { includePatch: false });
+      const results = [];
+      for (const command of commands) {
+        const result = await executeTestCommand(command, real(slot.worktree_path));
+        results.push({ command: command.raw, ...result });
+      }
+      const outcome = results.find((r) => r.status === 'error') ?? results.find((r) => r.status === 'failed') ?? results[0];
+      const stamp = now();
+      db.exec('BEGIN');
+      try {
+        db.prepare('INSERT OR REPLACE INTO arena_check_results(slot_id,fingerprint,results_json,tested_at) VALUES (?,?,?,?)')
+          .run(slot.id, fingerprint, JSON.stringify(results), stamp);
+        db.prepare('UPDATE arena_slots SET test_status=?,test_exit_code=?,test_duration_ms=?,test_output=?,updated_at=? WHERE id=?')
+          .run(outcome.status, outcome.exitCode, results.reduce((sum, r) => sum + r.durationMs, 0), outcome.output, stamp, slot.id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     }));
 
     return syncArena(projectId, arenaId);
@@ -815,7 +882,7 @@ export function createArenaService(
     const slot = assertSlotBelongs(arenaId, slotId);
 
     const preview = await previewApply(projectId, arenaId, slotId);
-    if (input.previewHash && input.previewHash !== preview.previewHash) {
+    if (input.previewHash !== preview.previewHash) {
       throw new Error('工作区或方案已变化，请重新预览确认后再应用');
     }
     if (preview.workingTreeDirty) {
@@ -872,9 +939,11 @@ export function createArenaService(
     const sections = [];
     for (const src of sources) {
       const diff = await computeWorktreeDiff(src, { includePatch: true });
+      const evidence = row('SELECT fingerprint FROM arena_check_results WHERE slot_id=?', src.id);
+      const verified = evidence && evidence.fingerprint === diff.fingerprint;
       const truncatedNote = diff.truncated ? '\n（Diff 已截断至 120KB）' : '';
       sections.push([
-        `### ${src.label}（状态: ${src.status}, 测试: ${src.test_status ?? '未运行'}${src.test_exit_code !== null ? `, 退出码 ${src.test_exit_code}` : ''}, 文件: +${diff.filesAdded}/~${diff.filesModified}/-${diff.filesDeleted}）`,
+        `### ${src.label}（状态: ${src.status}, 测试: ${verified ? src.test_status : '未验证'}${verified && src.test_exit_code !== null ? `, 退出码 ${src.test_exit_code}` : ''}, 文件: +${diff.filesAdded}/~${diff.filesModified}/-${diff.filesDeleted}）`,
         diff.patch ? `\`\`\`diff\n${diff.patch.slice(0, 20000)}\n\`\`\`${truncatedNote}` : '（无代码差异）',
       ].join('\n'));
     }
@@ -898,7 +967,7 @@ export function createArenaService(
     db.prepare(`INSERT INTO arena_slots(id,arena_id,ordinal,employee_id,label,role,branch_name,base_sha,status,estimate_minor,currency,cost_source,test_status,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       slotId, arena.id, ordinal, employeeId, label, 'synthesizer', branchName, arena.base_sha,
-      'draft', est.estimateMinor, est.currency, est.costSource, arena.test_command ? 'pending' : 'skipped', stamp, stamp,
+      'draft', est.estimateMinor, est.currency, est.costSource, arena.test_command || arena.checks.length ? 'pending' : 'skipped', stamp, stamp,
     );
     db.prepare('UPDATE arenas SET status=?,updated_at=? WHERE id=?').run('synthesizing', stamp, arena.id);
 

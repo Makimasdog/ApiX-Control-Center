@@ -307,7 +307,17 @@ export const moduleSchemas: Record<string, string> = {
     updated_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS arena_slots_arena ON arena_slots(arena_id,ordinal);
-  CREATE UNIQUE INDEX IF NOT EXISTS arena_slots_task ON arena_slots(task_id) WHERE task_id IS NOT NULL;`,
+  CREATE UNIQUE INDEX IF NOT EXISTS arena_slots_task ON arena_slots(task_id) WHERE task_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS arena_checks(
+    arena_id TEXT PRIMARY KEY REFERENCES arenas(id) ON DELETE CASCADE,
+    commands_json TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS arena_check_results(
+    slot_id TEXT PRIMARY KEY REFERENCES arena_slots(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    results_json TEXT NOT NULL,
+    tested_at TEXT NOT NULL
+  );`,
   // 来源：src/coordination/workflow.ts
   "coordination-workflow": `CREATE TABLE IF NOT EXISTS apix_workflows(project_id TEXT PRIMARY KEY REFERENCES projects(id),body TEXT NOT NULL)`,
   // 来源：src/coordination/flow-builder.ts

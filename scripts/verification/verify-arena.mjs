@@ -82,8 +82,12 @@ console.log('ok');
   if (await page.locator('#main-navigation').evaluate((el) => el.inert)) {
     await page.locator('#navigation-toggle').click();
   }
-  await page.locator(`#sidebar-projects [data-select-project="${projectId}"]`).click();
-  await page.waitForFunction((id) => localStorage.getItem('apix.selectedProject') === id, projectId).catch(() => {});
+  await page.locator(`#sidebar-projects [data-select-project="${projectId}"]`).waitFor({ state: 'attached' });
+  // 项目名先于异步刷新完成，等待选择回执，避免迟到的页面导航关闭 Arena。
+  const selected = await page.evaluate((id) => new Promise((resolve) => {
+    document.dispatchEvent(new CustomEvent('apix:select-project', { detail: { id, resolve } }));
+  }), projectId);
+  assert.equal(selected, true);
   await page.locator('#ws-side-project-name').filter({ hasText: 'Arena 浏览器验收' }).waitFor();
 
   // 点击侧栏「任务与协作 -> Arena 方案比较」进入 Arena
@@ -101,6 +105,7 @@ console.log('ok');
   }
   await page.locator('#arena-draft-prompt').fill('将 app.js 的 v 改为 42');
   await page.locator('#arena-draft-test').fill('node check.mjs');
+  await page.locator('#arena-checks').fill('node --check app.js');
   await page.locator('[data-arena-action="create-draft"]').click();
   await page.locator('#arena-auth-confirm').waitFor();
 
@@ -116,8 +121,19 @@ console.log('ok');
   }, undefined, { timeout: 35000 });
 
   // 运行统一测试并加载 Diff
+  await page.locator('[data-arena-action="blind"]').click();
+  assert.doesNotMatch(await page.locator('#arena-root').innerText(), /codex|\bpi\b/i);
+  assert.match(await page.locator('.arena-table').innerText(), /匿名 A/);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.locator('[data-arena-action="run-tests"]').click();
+  assert.equal(await page.locator('.arena-table .arena-badge-passed').count(), 0);
+  page.once('dialog', (dialog) => dialog.accept());
   await page.locator('[data-arena-action="run-tests"]').click();
   await page.locator('.arena-table .arena-badge-passed').first().waitFor({ timeout: 15000 });
+  assert.match(await page.locator('[data-arena-recommendation]').innerText(), /推荐 匿名/);
+  assert.match(await page.locator('.arena-table').innerText(), /2\/2 项通过/);
+  await page.locator('[data-arena-action="blind"]').click();
+  assert.match(await page.locator('.arena-table').innerText(), /codex/i);
   await page.locator('[data-arena-action="load-diffs"]').click();
   await page.locator('.arena-diff-line-add').first().waitFor({ timeout: 10000 });
 

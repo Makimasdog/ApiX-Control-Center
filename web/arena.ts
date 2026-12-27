@@ -53,6 +53,9 @@ type ArenaSlot = {
   filesDeleted: number;
   linesAdded: number;
   linesDeleted: number;
+  diffFingerprint: string | null;
+  results: { command: string; durationMs: number; status: string; exitCode: number | null; output: string }[];
+  testedAt: string | null;
   testStatus: string | null;
   testExitCode: number | null;
   testDurationMs: number | null;
@@ -80,6 +83,7 @@ type ArenaPayload = {
     baseSha: string;
     baseBranch: string | null;
     testCommand: string | null;
+    checks: string[];
     budgetCurrency: string | null;
     budgetTotalLimitMinor: number | null;
     status: string;
@@ -90,11 +94,13 @@ type ArenaPayload = {
     createdAt: string;
   };
   slots: ArenaSlot[];
+  recommendation: { slotIds: string[]; reason: string };
   costSummary: CostSummary;
   permissions: { mode: string; canWrite: boolean };
 };
 
 type SlotDiff = {
+  fingerprint: string | null;
   slotId: string;
   label: string;
   branchName: string;
@@ -135,6 +141,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 const TEST_LABELS: Record<string, string> = {
+  stale: '已过期，需重测',
   pending: '待测试',
   passed: '通过',
   failed: '未通过',
@@ -148,6 +155,9 @@ const state = {
   projectName: '未选择项目',
   employees: [] as Employee[],
   arenas: [] as ArenaPayload[],
+  leaderboard: [] as { name: string; wins: number; entries: number }[],
+  blind: false,
+  draftChecks: '',
   selectedArenaId: '' as string,
   showCreateForm: false,
   loading: false,
@@ -193,7 +203,7 @@ function formatDuration(ms: number | null | undefined): string {
 
 function formatTokens(slot: ArenaSlot): string {
   if (slot.inputTokens === null && slot.outputTokens === null) return '未知';
-  return `${slot.inputTokens ?? 0} / ${slot.outputTokens ?? 0}`;
+  return `${slot.inputTokens ?? '未知'} / ${slot.outputTokens ?? '未知'}`;
 }
 
 function statusBadge(status: string | null | undefined, map = STATUS_LABELS): string {
@@ -323,17 +333,21 @@ async function loadArenas(): Promise<void> {
     render();
     return;
   }
+  const projectId = state.projectId;
   state.loading = true;
   state.error = '';
   render();
   try {
-    const data = await apiJson<{ arenas: ArenaPayload[] }>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas`);
+    const data = await apiJson<{ arenas: ArenaPayload[]; leaderboard: typeof state.leaderboard }>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas`);
+    if (projectId !== state.projectId) return;
+    state.leaderboard = data.leaderboard;
     state.arenas = data.arenas ?? [];
     if (!state.selectedArenaId || !state.arenas.some((a) => a.arena.id === state.selectedArenaId)) {
       state.selectedArenaId = state.arenas[0]?.arena.id ?? '';
     }
     const active = currentArena();
     if (active) {
+      void refreshArena(active.arena.id, true);
       if (!state.diffSlotA) state.diffSlotA = active.slots[0]?.id ?? '';
       if (!state.diffSlotB) state.diffSlotB = active.slots[1]?.id ?? '';
       if (!state.synthEmployeeId) state.synthEmployeeId = state.employees[0]?.id ?? '';
@@ -348,7 +362,12 @@ async function loadArenas(): Promise<void> {
 }
 
 function replaceArena(updated: ArenaPayload): void {
+  if (updated.arena.projectId !== state.projectId) return;
   const idx = state.arenas.findIndex((a) => a.arena.id === updated.arena.id);
+  for (const slot of updated.slots) {
+    const key = updated.arena.id + ':' + slot.id;
+    if (state.diffCache.get(key)?.fingerprint !== slot.diffFingerprint) state.diffCache.delete(key);
+  }
   if (idx >= 0) state.arenas[idx] = updated;
   else state.arenas.unshift(updated);
   state.selectedArenaId = updated.arena.id;
@@ -373,7 +392,7 @@ async function refreshArena(arenaId: string, silent = false): Promise<void> {
   }
   try {
     const updated = await apiJson<ArenaPayload>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(arenaId)}/refresh`, {});
-    replaceArena(updated);
+    if (arenaId === state.selectedArenaId) replaceArena(updated);
   } catch (error) {
     if (!silent) state.error = error instanceof Error ? error.message : String(error);
   } finally {
@@ -445,6 +464,10 @@ function renderCreateForm(): string {
           </div>
         </div>
       </div>
+      <div class="arena-field">
+        <label for="arena-checks">项目自定义检查（每行一条，最多 4 条，所有方案依次执行）</label>
+        <textarea id="arena-checks" class="arena-textarea arena-mono" placeholder="node --check app.js">${esc(state.draftChecks)}</textarea>
+      </div>
       <div class="arena-banner arena-banner-warn">
         创建草稿<strong>不会</strong>立即启动任何 Agent。下一步将先展示每个方案的预估费用、未知项数量与总上限，经你明确确认授权后才会创建隔离工作树并并行执行。
       </div>
@@ -456,7 +479,12 @@ function renderCreateForm(): string {
 }
 
 function renderArenaDetail(payload: ArenaPayload): string {
-  const { arena, slots, costSummary, permissions } = payload;
+  const { arena, costSummary, permissions, recommendation } = payload;
+  const blind = state.blind && arena.status !== 'draft';
+  const slots = blind ? [...payload.slots].sort((a,b) => a.id.localeCompare(b.id))
+    .map((s,i) => ({ ...s, label: '匿名 ' + String.fromCharCode(65 + i) })) : payload.slots;
+  const label = (id: string) => slots.find((s) => s.id === id)?.label ?? '';
+  const commands = [arena.testCommand, ...arena.checks].filter(Boolean);
   const isDraft = arena.status === 'draft';
   const hasRunning = slots.some((s) => s.status === 'running' || s.status === 'queued');
   const completedSlots = slots.filter((s) => s.worktreePath && ['completed', 'applied', 'failed'].includes(s.status));
@@ -469,20 +497,22 @@ function renderArenaDetail(payload: ArenaPayload): string {
       <div class="arena-card-title">
         <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">${statusBadge(arena.status)} <span style="margin-left:6px;">${esc(arena.prompt)}</span></span>
         <div class="arena-actions">
-          ${arena.testCommand && !isDraft ? `<button type="button" class="arena-btn" data-arena-action="run-tests" ${state.busy ? 'disabled' : ''}>运行统一测试</button>` : ''}
+          ${!isDraft ? `<button type="button" class="arena-btn" data-arena-action="blind" aria-pressed="${blind}">${blind ? '揭晓作者' : '隐藏作者盲评'}</button>` : ''}
+          ${commands.length && !isDraft ? `<button type="button" class="arena-btn" data-arena-action="run-tests" ${state.busy || hasRunning || !permissions.canWrite ? 'disabled' : ''}>运行统一测试</button>` : ''}
           <button type="button" class="arena-btn" data-arena-action="refresh" ${state.busy ? 'disabled' : ''}>刷新</button>
           ${hasRunning ? `<button type="button" class="arena-btn arena-btn-danger" data-arena-action="cancel" ${state.busy ? 'disabled' : ''}>停止全部</button>` : ''}
         </div>
       </div>
       <div class="arena-list-meta" style="justify-content:flex-start;gap:14px;flex-wrap:wrap;">
         <span>基线：<span class="arena-mono">${esc(arena.baseBranch ?? 'detached')} @ ${esc(arena.baseSha.slice(0, 8))}</span></span>
-        <span>统一测试：<span class="arena-mono">${esc(arena.testCommand ?? '未配置')}</span></span>
+        <span>统一测试：<span class="arena-mono">${esc(commands.join(' → ') || '未配置')}</span></span>
         <span>权限：${esc(permissions.mode)}</span>
         ${arena.appliedCommit ? `<span>已应用提交：<span class="arena-mono">${esc(arena.appliedCommit.slice(0, 8))}</span></span>` : ''}
       </div>
     </div>
 
     <div class="arena-card">
+      ${blind ? '<div class="arena-muted">盲评中，已隐藏作者、预算明细和日志。补丁内容可能包含署名。</div>' : `
       <div class="arena-card-title"><span>费用预检与预算上限</span></div>
       <div class="arena-cost-box">
         ${slots.map((s) => `
@@ -507,9 +537,11 @@ function renderArenaDetail(payload: ArenaPayload): string {
           ${!permissions.canWrite ? '<span class="arena-muted" style="font-size:12px;">当前项目为只读权限，需授权后启动。</span>' : ''}
         </div>
       ` : ''}
+      `}
     </div>
 
     <div class="arena-card">
+      ${!isDraft ? `<div class="arena-banner" data-arena-recommendation><strong>${recommendation.slotIds.length ? '推荐 ' + esc(recommendation.slotIds.map(label).join('、')) : '暂不推荐'}</strong> · ${esc(recommendation.reason)}</div>` : ''}
       <div class="arena-card-title"><span>方案对比结果（真实数据，未报告项保持未知）</span></div>
       <div class="arena-table-wrap">
         <table class="arena-table">
@@ -530,12 +562,12 @@ function renderArenaDetail(payload: ArenaPayload): string {
           <tbody>
             ${slots.map((s) => `
               <tr>
-                <td><strong>${esc(s.label)}</strong>${s.role === 'synthesizer' ? ' <span class="arena-badge">综合</span>' : ''}</td>
-                <td>${esc(s.employeeName)} <span class="arena-muted arena-mono">${esc(s.runtime)}</span></td>
+                <td><strong>${esc(s.label)}</strong>${s.id === arena.selectedSlotId ? ' · 已选用' : ''}${!blind && s.role === 'synthesizer' ? ' <span class="arena-badge">综合</span>' : ''}</td>
+                <td>${blind ? '已隐藏' : esc(s.employeeName) + ' · ' + esc(s.runtime)}</td>
                 <td>${statusBadge(s.status)}</td>
                 <td>${statusBadge(s.testStatus ?? 'skipped', TEST_LABELS)}${s.testExitCode !== null ? ` <span class="arena-mono">(${s.testExitCode})</span>` : ''}</td>
-                <td class="arena-mono">+${s.filesAdded} ~${s.filesModified} -${s.filesDeleted}</td>
-                <td class="arena-mono"><span class="arena-stat-add">+${s.linesAdded}</span> / <span class="arena-stat-del">-${s.linesDeleted}</span></td>
+                <td class="arena-mono">${s.diffFingerprint ? `+${s.filesAdded} ~${s.filesModified} -${s.filesDeleted}` : '未知'}</td>
+                <td class="arena-mono">${s.diffFingerprint ? `<span class="arena-stat-add">+${s.linesAdded}</span> / <span class="arena-stat-del">-${s.linesDeleted}</span>` : '未知'}</td>
                 <td class="arena-mono">${esc(formatDuration(s.durationMs))}</td>
                 <td class="arena-mono">${esc(formatTokens(s))}</td>
                 <td class="arena-mono">${s.costReported ? esc(formatMinor(s.reportedCostMinor, s.reportedCurrency)) : '<span class="arena-muted">未知</span>'}</td>
@@ -546,7 +578,9 @@ function renderArenaDetail(payload: ArenaPayload): string {
                   </div>
                 </td>
               </tr>
-              ${s.error ? `<tr><td colspan="10" class="arena-banner-danger">${esc(s.error)}</td></tr>` : ''}
+              ${s.results.length ? `<tr><td colspan="10"><details><summary>${esc(s.label)} · ${s.results.filter((r) => r.status === 'passed').length}/${s.results.length} 项通过 · ${esc(formatDuration(s.testDurationMs))} · ${esc(s.testedAt ?? '')} ${s.testStatus === 'stale' ? '（历史结果，已过期）' : ''}</summary>
+                ${s.results.map((r) => `<div>${statusBadge(r.status, TEST_LABELS)} ${esc(r.command)} · 退出码 ${r.exitCode ?? '未知'} · ${esc(formatDuration(r.durationMs))}</div>${!blind && r.output ? `<pre class="arena-diff-code">${esc(r.output)}</pre>` : ''}`).join('')}</details></td></tr>` : ''}
+              ${!blind && s.error ? `<tr><td colspan="10" class="arena-banner-danger">${esc(s.error)}</td></tr>` : ''}
             `).join('')}
           </tbody>
         </table>
@@ -570,17 +604,17 @@ function renderArenaDetail(payload: ArenaPayload): string {
         </div>
         <div class="arena-diff-grid">
           <div class="arena-diff-box">
-            <div class="arena-diff-head"><span>${esc(diffA?.label ?? '左侧未加载')}</span><span class="arena-mono">${diffA ? `${diffA.files.length} 个文件` : ''}</span></div>
+            <div class="arena-diff-head"><span>${esc(diffA ? label(diffA.slotId) : '左侧未加载')}</span><span class="arena-mono">${diffA ? `${diffA.files.length} 个文件` : ''}</span></div>
             <pre class="arena-diff-code">${diffA ? renderDiffCode(diffA.patch) : '<span class="arena-muted">点击“加载 Diff”查看真实差异</span>'}</pre>
           </div>
           <div class="arena-diff-box">
-            <div class="arena-diff-head"><span>${esc(diffB?.label ?? '右侧未选择')}</span><span class="arena-mono">${diffB ? `${diffB.files.length} 个文件` : ''}</span></div>
+            <div class="arena-diff-head"><span>${esc(diffB ? label(diffB.slotId) : '右侧未选择')}</span><span class="arena-mono">${diffB ? `${diffB.files.length} 个文件` : ''}</span></div>
             <pre class="arena-diff-code">${diffB ? renderDiffCode(diffB.patch) : '<span class="arena-muted">选择第二个方案并加载以并排对比</span>'}</pre>
           </div>
         </div>
       </div>
 
-      <div class="arena-card">
+      ${blind ? '<p>揭晓作者后可指定综合 Agent。</p>' : `<div class="arena-card">
         <div class="arena-card-title"><span>让指定 Agent 综合方案</span></div>
         <div class="arena-grid-2">
           <div class="arena-field">
@@ -610,10 +644,10 @@ function renderArenaDetail(payload: ArenaPayload): string {
           <span>确认在新的隔离工作树中启动综合方案 Agent（实际费用按运行报告为准，未知项不伪造为 0）。</span>
         </label>
         <button type="button" class="arena-btn arena-btn-primary" data-arena-action="synthesize" ${(!state.synthConfirmed || !state.synthSourceIds.size || state.busy) ? 'disabled' : ''}>启动综合方案</button>
-      </div>
+      </div>`}
     ` : ''}
 
-    ${state.preview ? renderApplyPreview(state.preview, permissions.canWrite) : ''}
+    ${state.preview ? renderApplyPreview({ ...state.preview, label: label(state.preview.slotId) }, permissions.canWrite) : ''}
   `;
 }
 
@@ -670,6 +704,7 @@ function render(): void {
     ${state.notice ? `<div class="arena-banner arena-banner-ok">${esc(state.notice)}</div>` : ''}
     <div class="arena-layout">
       <div class="arena-card">
+        ${!state.blind && state.leaderboard.length ? `<details open><summary>本项目应用榜 · 选用 / 参赛方案</summary>${state.leaderboard.map((e) => `<div class="arena-cost-line"><span>${esc(e.name)}</span><strong>${e.wins} / ${e.entries}</strong></div>`).join('')}</details>` : ''}
         <div class="arena-card-title"><span>比较记录</span><span class="arena-muted">${state.arenas.length}</span></div>
         <div class="arena-list">
           ${state.loading ? '<div class="arena-empty">加载中...</div>' : state.arenas.length ? state.arenas.map((item) => `
@@ -738,6 +773,7 @@ function bindEvents(container: HTMLElement): void {
   container.addEventListener('input', (event) => {
     const target = event.target as HTMLElement;
     if (target.id === 'arena-draft-prompt' && target instanceof HTMLTextAreaElement) state.draftPrompt = target.value;
+    if (target.id === 'arena-checks' && target instanceof HTMLTextAreaElement) state.draftChecks = target.value;
     if (target.id === 'arena-draft-test' && target instanceof HTMLInputElement) state.draftTestCommand = target.value;
     if (target.id === 'arena-draft-limit' && target instanceof HTMLInputElement) state.draftTotalLimit = target.value;
     if (target.id === 'arena-synth-instruction' && target instanceof HTMLInputElement) state.synthInstruction = target.value;
@@ -752,6 +788,9 @@ function bindEvents(container: HTMLElement): void {
 
     if (el.dataset.arenaSelect) {
       state.selectedArenaId = el.dataset.arenaSelect;
+      state.synthSourceIds.clear();
+      state.synthConfirmed = false;
+      void refreshArena(state.selectedArenaId, true);
       state.showCreateForm = false;
       state.preview = null;
       state.authConfirmed = false;
@@ -781,7 +820,7 @@ function bindEvents(container: HTMLElement): void {
       render();
       void apiJson<ApplyPreview>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/slots/${encodeURIComponent(el.dataset.arenaPreviewSlot)}/preview-apply`, {})
         .then((preview) => {
-          state.preview = preview;
+          if (active.arena.id === state.selectedArenaId) state.preview = preview;
         })
         .catch((error) => {
           state.error = error instanceof Error ? error.message : String(error);
@@ -795,6 +834,19 @@ function bindEvents(container: HTMLElement): void {
     }
 
     const action = el.dataset.arenaAction;
+    if (action === 'blind') {
+      state.blind = !state.blind;
+      state.error = state.notice = '';
+      state.preview = null;
+      state.applyConfirmed = state.synthConfirmed = false;
+      state.diffSlotA = state.diffSlotB = '';
+      const ordered = [...(currentArena()?.slots ?? [])];
+      if (state.blind) ordered.sort((a,b) => a.id.localeCompare(b.id));
+      state.diffSlotA = ordered[0]?.id ?? '';
+      state.diffSlotB = ordered[1]?.id ?? '';
+      render();
+      return;
+    }
     if (action === 'close') { setArenaOpen(false); return; }
     if (action === 'open-create') {
       state.showCreateForm = true;
@@ -829,6 +881,7 @@ function bindEvents(container: HTMLElement): void {
         prompt: state.draftPrompt,
         employeeIds: [...state.draftEmployeeIds],
         testCommand: state.draftTestCommand || null,
+        checks: state.draftChecks.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
         currency: state.draftTotalLimit.trim() ? state.draftCurrency : null,
         totalLimitMinor: state.draftTotalLimit.trim() ? Number(state.draftTotalLimit) : null,
         slotEstimates,
@@ -867,10 +920,12 @@ function bindEvents(container: HTMLElement): void {
     }
 
     if (action === 'run-tests') {
+      const commands = [active.arena.testCommand, ...active.arena.checks].filter(Boolean);
+      if (!window.confirm('将在各方案工作树运行本机命令，项目代码可访问本机资源。仅对可信代码确认。\n' + commands.join('\n'))) return;
       state.busy = 'test';
       state.error = '';
       render();
-      void apiJson<ArenaPayload>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/test`, {})
+      void apiJson<ArenaPayload>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/test`, { confirmed: true, snapshotHash: active.arena.snapshotHash })
         .then((updated) => {
           state.notice = '统一测试执行完成，结果已更新。';
           replaceArena(updated);
@@ -901,10 +956,11 @@ function bindEvents(container: HTMLElement): void {
         commit: state.applyCommit,
       })
         .then((updated) => {
-          state.notice = `已将 ${state.preview?.label ?? '选定方案'} 应用到当前分支。`;
+          state.notice = state.blind ? '已应用所选匿名方案。' : `已将 ${state.preview?.label ?? '选定方案'} 应用到当前分支。`;
           state.preview = null;
           state.applyConfirmed = false;
           replaceArena(updated);
+          void loadArenas();
         })
         .catch((error) => { state.error = error instanceof Error ? error.message : String(error); })
         .finally(() => { state.busy = ''; render(); });
@@ -962,7 +1018,16 @@ function mountArena(): void {
     state.employees = data?.employees ?? [];
     const project = data?.projects?.find((p) => p.id === projectId);
     state.projectName = project?.name ?? '未选择项目';
-    if (projectId && projectId !== state.projectId) {
+    if (projectId !== state.projectId) {
+      state.arenas = [];
+      state.leaderboard = [];
+      state.showCreateForm = state.authConfirmed = state.synthConfirmed = state.applyConfirmed = false;
+      state.draftEmployeeIds.clear();
+      state.draftSlotEstimates.clear();
+      state.draftTotalLimit = state.diffSlotA = state.diffSlotB = state.synthEmployeeId = '';
+      state.draftChecks = state.draftTestCommand = state.draftPrompt = state.synthInstruction = '';
+      state.error = state.notice = '';
+      state.synthSourceIds.clear();
       state.projectId = projectId;
       state.selectedArenaId = '';
       state.preview = null;
