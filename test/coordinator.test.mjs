@@ -1032,6 +1032,8 @@ test('queued reassignment requires fresh inspection and respects paused executio
 test('read-only ApiX can draft a plan but cannot launch consultation or execution workers',async()=>harness(async h=>{
   const {projectId,employeeId,s}=await setup(h);await h.request('/api/permissions',{projectId,subject:'apix',mode:'read_only',version:1});
   const p=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});assert.equal(p.status,'plan_review');
+  assert.ok(p.schedulingTasks.length>0);
+  for(const report of p.schedulingTasks)assert.deepEqual(report.dispatch,[],'只读管理者不提供可选的执行推荐');
   await h.request(`/api/coordination/sessions/${s.id}/dispatch`,{planVersion:p.planVersion},400);
   await h.request(`/api/coordination/sessions/${s.id}/planning-meetings`,{revision:p.revision,planVersion:p.planVersion,approved:true,participants:[{employeeId}]},400);
   assert.equal((await h.request('/api/snapshot')).runs.length,0);

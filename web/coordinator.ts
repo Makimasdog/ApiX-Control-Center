@@ -1,3 +1,4 @@
+import { dispatchPanel, type DispatchOption } from './dispatch-recommendations.js';
 import {html} from './html.js';
 import {confirmAction} from './ui.js';
 import {systemMessage} from './display-terms.js';
@@ -34,7 +35,7 @@ interface Session {
   capabilities?: {id:string;mailbox?:boolean}[];
   handoffs?: {task_id:string;status:string;input_commit:string;report:{files:string[];sources:{taskId:string;commit:string}[];error?:string}}[];
   scheduling?:Parameters<ReturnType<typeof schedulingView>['render']>[1];
-  schedulingTasks?:{taskId:string;profile:TaskProfile;decision:{reviewMode?:string;candidates:{name:string;eligible:boolean;reasons:string[];warnings:string[];waiting:string|null;forecastMinor?:number|null;forecastCurrency?:string|null;forecastSource?:string;estimateMinor:number|null;currency:string|null;minutes:number|null;history:{samples:number;accepted:number}}[]}}[];
+  schedulingTasks?:{dispatch?:DispatchOption[];taskId:string;profile:TaskProfile;decision:{reviewMode?:string;candidates:{name:string;eligible:boolean;reasons:string[];warnings:string[];waiting:string|null;forecastMinor?:number|null;forecastCurrency?:string|null;forecastSource?:string;estimateMinor:number|null;currency:string|null;minutes:number|null;history:{samples:number;accepted:number}}[]}}[];
   planningMeetings?:{id:string;plan_id:string;round:number;status:string;body:{minutes:string;disagreements:string[];proposals:{employeeId:string;status:string;claims:unknown[];decline?:string;error?:string}[]}}[];
 }
 interface Delivery {nativeRecovery?:boolean;taskId:string;status:string;workspacePath?:string;inputCommit?:string;deliveryCommit?:string;error?:string;inspection?:{fingerprint:string|null;files:string[];conflicts:string[];preview:string;previewTruncated?:boolean};handoff?:{status:string;report:{error?:string}};latestRun?:{id:string;status:string;pid:number|null};processMayExist:boolean|null;managedActive:boolean;recoveryFingerprint:string|null;sourceHead?:string|null}
@@ -394,13 +395,15 @@ function render(s: Session) {
   const runIds=snapshot.runs.filter(r=>s.tasks.some(t=>t.id===r.task_id)).map(r=>r.id);
   $('#coord-artifacts').innerHTML=snapshot.artifacts.filter(a=>runIds.includes(a.run_id)).map(a=>html`<details><summary>角色交付物 · ${a.id.slice(0,8)}</summary><pre>${a.content}</pre></details>`).join('') || '<p class="coord-muted">角色的实际交付物会显示在这里。</p>';
 }
-function renderPlan() {
-  $('#coord-plan').innerHTML=current?.status==='plan_review' ? draft.map((s,i)=>html`<div class="coord-plan-step" data-step="${i}"><strong>步骤 ${i+1}</strong><label>任务<textarea data-prompt>${s.prompt}</textarea></label><label>角色<select data-employee>` + (snapshot.employees.map(e=>html`<option value="${e.id}" ${s.employeeId===e.id?'selected':''}>${e.name}</option>`).join('')) + html`</select></label><label>等待步骤（逗号分隔的编号）<input data-deps value="${s.dependsOn.map(n=>n+1).join(',')}"></label><details><summary>高级调度约束</summary><label>调度约束（JSON；费用为已批准上界，写入范围为相对路径）<textarea data-scheduling>${JSON.stringify(s.scheduling ?? {kind:'implementation',tags:[],tools:[],writePaths:[],estimateMinor:null},null,2)}</textarea></label></details>` + (candidateReasons(i)) + html`<button data-remove="${i}" class="text-action">删除步骤</button></div>`).join('') : '';
+function renderPlan(modified=false) {
+  $('#coord-plan').toggleAttribute('data-modified',modified);
+  $('#coord-plan').innerHTML=current?.status==='plan_review' ? draft.map((s,i)=>html`<div class="coord-plan-step" data-step="${i}"><strong>步骤 ${i+1}</strong><label>任务<textarea data-prompt>${s.prompt}</textarea></label><label>角色<select data-employee>` + (snapshot.employees.map(e=>html`<option value="${e.id}" ${s.employeeId===e.id?'selected':''}>${e.name}</option>`).join('')) + html`</select></label><label>等待步骤（逗号分隔的编号）<input data-deps value="${s.dependsOn.map(n=>n+1).join(',')}"></label><details><summary>高级调度约束</summary><label>调度约束（JSON；费用为已批准上界，写入范围为相对路径）<textarea data-scheduling>${JSON.stringify(s.scheduling ?? {kind:'implementation',tags:[],tools:[],writePaths:[],estimateMinor:null},null,2)}</textarea></label></details>` + (modified?'请保存修改后查看历史推荐':candidateReasons(i)) + html`<button data-remove="${i}" class="text-action">删除步骤</button></div>`).join('') : '';
 }
 function candidateReasons(index:number) {
   const task=current?.tasks[index];const report=current?.schedulingTasks?.find(p=>p.taskId===task?.id);
   const review=report?.decision.reviewMode;const reviewLabel=review==='self_review'?'此步骤为自审':review==='independent'?'此步骤由另一位角色审查':review?'未声明被审查步骤，独立性未验证':'';
-  return report?html`<details><summary>选人与排除原因（计划生成时）</summary><p>${reviewLabel}</p><p>保存能力、账户、权限或任务约束后需要重新审查计划。可在 estimates 中为各 employeeId 填写人工估计的 estimateMinor 与 minutes；未知留空，不同币种不互相比价。</p>` + (report.decision.candidates.map(e=>html`<p><strong>${e.name} · ${e.eligible?'满足当前草案约束':'已排除'}</strong><br>${[...e.reasons.map(systemMessage),...e.warnings,e.waiting??''].filter(Boolean).join('；')||'无已知阻塞'}<br>已验收 ${e.history.accepted}/${e.history.samples} 个可比样本 · 预测 ${e.forecastMinor??'未知'} ${e.forecastCurrency??''}（${e.forecastSource??'unknown'}） · 费用上界 ${e.estimateMinor??'未知'} ${e.currency??''} · 时间 ${e.minutes??'未知'} 分钟</p>`).join('')) + html`</details>`:'';
+  const panel=report?.dispatch?dispatchPanel(report.profile.kind,report.dispatch,snapshot.employees):'';
+  return report?panel+html`<details><summary>选人与排除原因（计划生成时）</summary><p>${reviewLabel}</p><p>保存能力、账户、权限或任务约束后需要重新审查计划。可在 estimates 中为各 employeeId 填写人工估计的 estimateMinor 与 minutes；未知留空，不同币种不互相比价。</p>` + (report.decision.candidates.map(e=>html`<p><strong>${e.name} · ${e.eligible?'满足当前草案约束':'已排除'}</strong><br>${[...e.reasons.map(systemMessage),...e.warnings,e.waiting??''].filter(Boolean).join('；')||'无已知阻塞'}<br>已验收 ${e.history.accepted}/${e.history.samples} 个可比样本 · 预测 ${e.forecastMinor??'未知'} ${e.forecastCurrency??''}（${e.forecastSource??'unknown'}） · 费用上界 ${e.estimateMinor??'未知'} ${e.currency??''} · 时间 ${e.minutes??'未知'} 分钟</p>`).join('')) + html`</details>`:'';
 }
 function readDraft(): Step[] { return [...root.querySelectorAll<HTMLElement>('[data-step]')].map((el,index)=>({moduleId:draft[index]?.moduleId,scheduling:JSON.parse(el.querySelector<HTMLTextAreaElement>('[data-scheduling]')!.value),prompt:el.querySelector<HTMLTextAreaElement>('[data-prompt]')!.value,employeeId:el.querySelector<HTMLSelectElement>('[data-employee]')!.value,dependsOn:el.querySelector<HTMLInputElement>('[data-deps]')!.value.split(',').filter(v=>v.trim()).map(v=>Number(v.trim())-1)})); }
 async function reload() {
@@ -484,9 +487,25 @@ $('#coord-brief').addEventListener('submit',event=>{event.preventDefault();void 
   if(sessionId===original.id && projectId===originProject){current=updated;editingBrief=false;}
 });});
 $('#coord-confirm').addEventListener('click',()=>void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/confirm`,{revision:current!.revision});}));
-$('#coord-dispatch').addEventListener('click',()=>void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/dispatch`,{planVersion:current!.planVersion});}));
+$('#coord-plan').addEventListener('click',event=>{
+  const pick=(event.target as Element).closest<HTMLButtonElement>('[data-pick-worker]');
+  if(!pick)return;
+  const select=pick.closest('[data-step]')!.querySelector<HTMLSelectElement>('[data-employee]')!;
+  select.value=pick.dataset.pickWorker!;
+  select.dispatchEvent(new Event('input',{bubbles:true}));
+  select.focus();
+});
+$('#coord-plan').addEventListener('input',event=>{
+  $('#coord-plan').setAttribute('data-modified','');
+  const field=event.target as HTMLElement;
+  if(field.matches('[data-scheduling]'))field.closest('[data-step]')?.querySelector('[data-dispatch]')?.replaceWith('调度约束已改，请保存后查看推荐');
+  notice('计划有修改，请先保存计划修改，再批准执行。');
+});
+$('#coord-dispatch').addEventListener('click',()=>void action(async()=>{
+  if($('#coord-plan').hasAttribute('data-modified'))throw new Error('请先保存计划修改，再批准执行。');
+  await api(`/api/coordination/sessions/${sessionId}/dispatch`,{planVersion:current!.planVersion});}));
 $('#coord-save-plan').addEventListener('click',()=>void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/plan`,{revision:current!.revision,planVersion:current!.planVersion,steps:readDraft()});planKey='';}));
-$('#coord-add-step').addEventListener('click',()=>{draft=readDraft();draft.push({prompt:'',employeeId:snapshot.employees[0]?.id ?? '',dependsOn:[]});renderPlan();});
+$('#coord-add-step').addEventListener('click',()=>{draft=readDraft();draft.push({prompt:'',employeeId:snapshot.employees[0]?.id ?? '',dependsOn:[]});renderPlan(true);});
 $('#coord-revise').addEventListener('submit',event=>{event.preventDefault();void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/revise`,{revision:current!.revision,reason:new FormData(event.target as HTMLFormElement).get('reason')});editingBrief=false;planKey='';});});
 $('#coord-instruction').addEventListener('submit',event=>{event.preventDefault();void action(async()=>{const form=event.target as HTMLFormElement;const originSession=sessionId;const originProject=projectId;const input=form.querySelector<HTMLTextAreaElement>('textarea')!;const content=input.value;const fingerprint=JSON.stringify([originSession,...new FormData(form)]);await api(`/api/coordination/sessions/${originSession}/instructions`,{revision:current!.revision,requestId:(form.dataset.guidanceContent===fingerprint?form.dataset.guidanceRequest:(form.dataset.guidanceContent=fingerprint,form.dataset.guidanceRequest=crypto.randomUUID())),...Object.fromEntries(new FormData(form))});if(originSession===sessionId && originProject===projectId && input.value===content){input.value='';delete form.dataset.guidanceContent;delete form.dataset.guidanceRequest;}});});
 $('#coord-permissions').addEventListener('change',event=>{const select=event.target as HTMLSelectElement;const subject=select.dataset.permission!;void action(async()=>{const policy=subject==='apix'?current!.policy:current!.workerPolicies[subject] ?? {version:0};await api('/api/permissions',{projectId,subject,mode:select.value,version:policy.version});});});
@@ -509,7 +528,7 @@ function renderDelivery(d:Delivery) {
 async function inspectDelivery(id:string){const originProject=projectId,originSession=sessionId,request=++deliveryRequest;const d=await api<Delivery>(`/api/tasks/${id}/delivery`);if(request===deliveryRequest&&projectId===originProject&&sessionId===originSession&&current?.tasks.some(t=>t.id===id)){if(current.tasks.find(t=>t.id===id)!.status!==d.status)throw new Error('任务状态已变化，请重新检查当前节点');renderDelivery(d);}}
 root.addEventListener('submit',event=>{const form=event.target as HTMLFormElement;if(form.id!=='coord-recovery')return;event.preventDefault();void action(async()=>{const d=inspectedDelivery!;const original=current!;const project=projectId;const values=new FormData(form);const result=await api<{failure:string|null}>(`/api/tasks/${d.taskId}/recovery`,{revision:original.revision,runId:d.latestRun?.id ?? null,fingerprint:d.recoveryFingerprint,reviewed:values.has('reviewed'),confirmedStopped:values.has('confirmedStopped'),employeeId:values.get('employeeId'),continuation:values.get('continuation')??'fresh',resumeFromRunId:d.latestRun?.id});if(project===projectId && original.id===sessionId)root.querySelector('#coord-delivery-panel')?.remove();if(result.failure)throw new Error(result.failure);});});
 root.addEventListener('click',event=>{const el=(event.target as Element).closest<HTMLElement>('button[data-remove],button[data-coord-accept],button[data-coord-reject],button[data-delivery],button[data-freeze-delivery]');if(!el || !root.contains(el))return;
-  if(el.dataset.remove!==undefined){draft=readDraft();const n=Number(el.dataset.remove);draft.splice(n,1);draft=draft.map(s=>({...s,dependsOn:s.dependsOn.filter(d=>d!==n).map(d=>d>n?d-1:d)}));renderPlan();}
+  if(el.dataset.remove!==undefined){draft=readDraft();const n=Number(el.dataset.remove);draft.splice(n,1);draft=draft.map(s=>({...s,dependsOn:s.dependsOn.filter(d=>d!==n).map(d=>d>n?d-1:d)}));renderPlan(true);}
   if(el.dataset.delivery)void action(()=>inspectDelivery(el.dataset.delivery!));
   if(el.dataset.freezeDelivery)void action(async()=>{const id=el.dataset.freezeDelivery!;const originProject=projectId;const originSession=sessionId;await api(`/api/tasks/${id}/delivery`,{fingerprint:deliveryFingerprints.get(id)});if(projectId===originProject && sessionId===originSession)root.querySelector('#coord-delivery-panel')?.remove();});
   if(el.dataset.coordAccept || el.dataset.coordReject)void action(async()=>{const id=el.dataset.coordAccept ?? el.dataset.coordReject!;const originProject=projectId;const originSession=sessionId;await api(`/api/tasks/${id}/review`,{accepted:!!el.dataset.coordAccept,fingerprint:el.dataset.coordAccept?deliveryFingerprints.get(id):undefined});if(projectId===originProject && sessionId===originSession)root.querySelector('#coord-delivery-panel')?.remove();deliveryFingerprints.delete(id);});

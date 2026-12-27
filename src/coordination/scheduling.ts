@@ -12,6 +12,7 @@
  *   - 被 coordinator.ts 和 architecture.ts 调用
  *   - 依赖 contracts.ts 的基础类型
  */
+import { dispatchHistory } from './dispatch-history.js';
 import { createHash } from 'node:crypto';
 import { type Store, type Employee, type PlanStep, object, text } from './contracts.js';
 
@@ -468,7 +469,22 @@ export function createScheduling(store: Store, dependencies: {
   /** 查看项目调度全景（策略、账户、档案、预留记录） */
   function view(projectId:string) {const p=policy(projectId);const currencies=rows<{currency:string}>("SELECT DISTINCT currency FROM scheduling_reservations WHERE project_id=? AND amount IS NOT NULL AND state!='released'",projectId);return {strategy:'balanced',policy:p,accounts:accounts().map(a=>({...a,source:'manual',confidence:'user_reported',quotaState:quota(a,p),pause:row('SELECT * FROM scheduling_account_pauses WHERE account_id=?',a.id)??null,committedMinor:usage(projectId,a.id)})),profiles:dependencies.employees().map(e=>({employeeId:e.id,...profile(e.id)})),committedMinor:currencies.length>1?null:usage(projectId,null),ledger:rows('SELECT * FROM scheduling_reservations WHERE project_id=? ORDER BY rowid DESC LIMIT 100',projectId)};}
   /** 获取计划的调度报告（每个任务的画像和决策） */
-  function reports(planId:string) {return rows<{task_id:string;body:string;decision:string}>('SELECT s.* FROM scheduling_tasks s JOIN tasks t ON t.id=s.task_id WHERE t.plan_id=?',planId).map(r=>({taskId:r.task_id,profile:JSON.parse(r.body),decision:JSON.parse(r.decision)}));}
+  function reports(planId:string, reviewProject?:string) {
+    const history=reviewProject ? dispatchHistory(store,reviewProject) : [];
+    return rows<{task_id:string;body:string;decision:string}>('SELECT s.* FROM scheduling_tasks s JOIN tasks t ON t.id=s.task_id WHERE t.plan_id=?',planId).map(r=>{
+      const spec:TaskProfile=JSON.parse(r.body);
+      const decision=JSON.parse(r.decision);
+      const report={taskId:r.task_id,profile:spec,decision};
+      if(!reviewProject)return report;
+      const options:{employeeId:string;eligible:boolean}[]=decision.candidates ?? [];
+      const dispatch=options.filter(e=>e.eligible && !check(reviewProject,e.employeeId,spec).reasons.length).map(({employeeId})=>{
+        const model=profile(employeeId).model || null;
+        const sample=history.find(h=>h.employeeId===employeeId && h.kind===spec.kind && h.model===model);
+        return {employeeId,model,sample};
+      });
+      return {...report,dispatch};
+    });
+  }
   /**
    * fingerprint - 计算调度配置指纹（用于检测配置变化）
    * @param projectId - 项目 ID
