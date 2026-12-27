@@ -325,8 +325,26 @@ try {
     visible(true);
     snapshot(a,'completed');
     visible(false);
-    delete document.hidden;
     const hidden=row();
+    // 两种顺序都在恢复可见后才交付终态快照，仅改变运行结束时间。
+    const now=Date.now;
+    const delayed=(offset)=>{
+      snapshot(a,'running');
+      const start=now();
+      Date.now=()=>start;
+      visible(true);
+      Date.now=()=>start+1000;
+      visible(false);
+      Date.now=()=>start+2000;
+      data.runs.unshift({id:'delayed-run',task_id:taskId,status:'completed',ended_at:new Date(start+offset).toISOString()});
+      snapshot(a,'completed');
+      data.runs.shift();
+      Date.now=now;
+      return row();
+    };
+    const beforeReturn=delayed(500);
+    const afterReturn=delayed(1500);
+    delete document.hidden;
     snapshot(a,'running');
     snapshot(b,'running');
     snapshot(b,'completed');
@@ -334,8 +352,10 @@ try {
     snapshot(a,'completed');
     const switched=row();
     snapshot(a,'running');
-    return {foreground,hidden,foreign,switched};
+    return {foreground,hidden,foreign,switched,beforeReturn,afterReturn};
   },{data:await request('/api/snapshot'),taskId:task.id,a:projA,b:projB});
+  assert.match(observed.beforeReturn,/回归结果摘要/);
+  assert.equal(observed.afterReturn,'');
   assert.equal(observed.foreground,'');
   assert.match(observed.hidden,/回归结果摘要/);
   assert.equal(observed.foreign,'');
