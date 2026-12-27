@@ -65,9 +65,16 @@ export function telegramAdapter(config: RemoteConfig, fetcher: typeof fetch = fe
       const update = record(input), message = record(update.message);
       const from = record(message.from), chat = record(message.chat);
       if (from.is_bot || numberId(chat.id) !== config.conversationId || numberId(from.id) !== config.peerId) return null;
+      if (config.mobileTasks) {
+        const age = Date.now() - Number(message.date) * 1000;
+        if (chat.type !== 'private' || from.is_bot !== false || message.forward_origin || message.forward_date ||
+          message.via_bot || message.sender_chat || typeof message.text !== 'string' || !numberId(message.message_id) ||
+          !Number.isSafeInteger(message.date) || age < -30000 || age > 300000) return null;
+      }
       const id = numberId(update.update_id);
       if (!id) return null;
       const parts: MessagePart[] = [];
+      if (config.mobileTasks) return remoteMessage(config, id, [{kind:'text', format:'plain', text:String(message.text)}], numberId(message.message_id));
       appendMessageText(parts,message);
       const photos = list(message.photo);
       if (photos.length) await attach(parts, photos.at(-1), 'image', 'telegram-image.jpg', 'image/jpeg', signal);

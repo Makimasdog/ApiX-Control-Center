@@ -1960,7 +1960,16 @@ assistantWake=(botId,wake)=>{
 };
 export const personalMemory=createPersonalMemory(store,join(dataDir,'personal-memory'),{defaultBotId:botRegistry.defaultBotId()});
 export const assistantGateway=createAssistantGateway(store,id=>assistantProject(id).path);
-export const assistantChannels=createChannelRelay(store,assistant);
+export const assistantChannels=createChannelRelay(store,assistant,fetch,{
+  interactions:runtimeController.interactions,
+  send:runtimeController.send,
+  stop:stopRun,
+  authorize(task){
+    if(permissions.decision(task.project_id,taskPolicySubject(task))==='deny')throw new Error('当前任务只读');
+    coordinator.assertExecution(task);
+  },
+  async files(id){return (await inspectTaskDelivery(id)).inspection?.files;},
+});
 notifyAssistant=id=>assistant.notify(id);
 setInterval(()=>{void assistant.tick().catch(()=>process.stderr.write('Assistant loop 监督失败\n'));},1000).unref();
 // ===== 导出函数与 Agent 工具通道 =====
