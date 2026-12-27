@@ -94,6 +94,7 @@ type ArenaPayload = {
     createdAt: string;
   };
   slots: ArenaSlot[];
+  skipped?: { slotId: string; reason: string }[];
   recommendation: { slotIds: string[]; reason: string };
   costSummary: CostSummary;
   permissions: { mode: string; canWrite: boolean };
@@ -110,6 +111,7 @@ type SlotDiff = {
 };
 
 type ApplyPreview = {
+  fingerprint: string | null;
   slotId: string;
   label: string;
   canApply: boolean;
@@ -341,6 +343,9 @@ async function loadArenas(): Promise<void> {
     const data = await apiJson<{ arenas: ArenaPayload[]; leaderboard: typeof state.leaderboard }>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas`);
     if (projectId !== state.projectId) return;
     state.leaderboard = data.leaderboard;
+    state.diffCache.clear();
+    state.preview = null;
+    state.applyConfirmed = false;
     state.arenas = data.arenas ?? [];
     if (!state.selectedArenaId || !state.arenas.some((a) => a.arena.id === state.selectedArenaId)) {
       state.selectedArenaId = state.arenas[0]?.arena.id ?? '';
@@ -348,8 +353,7 @@ async function loadArenas(): Promise<void> {
     const active = currentArena();
     if (active) {
       void refreshArena(active.arena.id, true);
-      if (!state.diffSlotA) state.diffSlotA = active.slots[0]?.id ?? '';
-      if (!state.diffSlotB) state.diffSlotB = active.slots[1]?.id ?? '';
+      resetDiffPair(active);
       if (!state.synthEmployeeId) state.synthEmployeeId = state.employees[0]?.id ?? '';
     }
     syncPolling();
@@ -361,22 +365,57 @@ async function loadArenas(): Promise<void> {
   }
 }
 
+function displaySlots(payload: ArenaPayload): ArenaSlot[] {
+  if (!state.blind || payload.arena.status === 'draft') return payload.slots;
+  return [...payload.slots].sort((a, b) => a.id.localeCompare(b.id))
+    .map((s, i) => ({ ...s, label: '匿名 ' + String.fromCharCode(65 + i) }));
+}
+
+function supportsDiff(slot: ArenaSlot): boolean {
+  return Boolean(slot.worktreePath && ['completed', 'applied', 'failed'].includes(slot.status));
+}
+
+function resetDiffPair(payload: ArenaPayload): void {
+  const ordered = displaySlots(payload).filter(supportsDiff);
+  state.diffSlotA = ordered[0]?.id ?? '';
+  state.diffSlotB = ordered[1]?.id ?? '';
+}
+
+function observePatch(patch: SlotDiff | ApplyPreview): void {
+  const active = currentArena();
+  const slot = active?.slots.find((s) => s.id === patch.slotId);
+  if (!active || !slot || (patch.fingerprint && patch.fingerprint === slot.diffFingerprint)) return;
+  state.diffCache.delete(`${active.arena.id}:${slot.id}`);
+  if (state.preview?.slotId === slot.id) {
+    state.preview = null;
+    state.applyConfirmed = false;
+  }
+  // 新补丁尚无对应的服务端统计，不能沿用旧行数或成绩。
+  slot.diffFingerprint = null;
+  slot.testStatus = 'stale';
+  slot.testExitCode = slot.testDurationMs = slot.testOutput = slot.testedAt = null;
+  slot.results = [];
+  active.recommendation = { slotIds: [], reason: '方案内容已变化，请重新运行统一检查。' };
+  state.notice = '';
+}
+
 function replaceArena(updated: ArenaPayload): void {
   if (updated.arena.projectId !== state.projectId) return;
   const idx = state.arenas.findIndex((a) => a.arena.id === updated.arena.id);
   for (const slot of updated.slots) {
     const key = updated.arena.id + ':' + slot.id;
     if (state.diffCache.get(key)?.fingerprint !== slot.diffFingerprint) state.diffCache.delete(key);
+    if (state.preview?.slotId === slot.id && state.preview.fingerprint !== slot.diffFingerprint) {
+      state.preview = null;
+      state.applyConfirmed = false;
+    }
   }
+  const before = currentArena();
+  const available = (payload: ArenaPayload) => displaySlots(payload).filter(supportsDiff).map((s) => s.id).join(',');
+  if (!before || before.arena.id !== updated.arena.id || available(before) !== available(updated)) resetDiffPair(updated);
   if (idx >= 0) state.arenas[idx] = updated;
   else state.arenas.unshift(updated);
   state.selectedArenaId = updated.arena.id;
-  if (!state.diffSlotA || !updated.slots.some((s) => s.id === state.diffSlotA)) {
-    state.diffSlotA = updated.slots[0]?.id ?? '';
-  }
-  if (!state.diffSlotB || !updated.slots.some((s) => s.id === state.diffSlotB)) {
-    state.diffSlotB = updated.slots[1]?.id ?? '';
-  }
   if (!state.synthEmployeeId) {
     state.synthEmployeeId = state.employees.find((e) => !e.deleted_at && e.enabled !== 0)?.id ?? '';
   }
@@ -407,6 +446,8 @@ async function loadSlotDiff(slotId: string): Promise<void> {
   const key = `${active.arena.id}:${slotId}`;
   try {
     const diff = await apiJson<SlotDiff>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/slots/${encodeURIComponent(slotId)}/diff`);
+    if (active.arena.id !== state.selectedArenaId) return;
+    observePatch(diff);
     state.diffCache.set(key, diff);
     render();
   } catch (error) {
@@ -481,13 +522,12 @@ function renderCreateForm(): string {
 function renderArenaDetail(payload: ArenaPayload): string {
   const { arena, costSummary, permissions, recommendation } = payload;
   const blind = state.blind && arena.status !== 'draft';
-  const slots = blind ? [...payload.slots].sort((a,b) => a.id.localeCompare(b.id))
-    .map((s,i) => ({ ...s, label: '匿名 ' + String.fromCharCode(65 + i) })) : payload.slots;
+  const slots = displaySlots(payload);
   const label = (id: string) => slots.find((s) => s.id === id)?.label ?? '';
   const commands = [arena.testCommand, ...arena.checks].filter(Boolean);
   const isDraft = arena.status === 'draft';
   const hasRunning = slots.some((s) => s.status === 'running' || s.status === 'queued');
-  const completedSlots = slots.filter((s) => s.worktreePath && ['completed', 'applied', 'failed'].includes(s.status));
+  const completedSlots = slots.filter(supportsDiff);
   const diffA = state.diffCache.get(`${arena.id}:${state.diffSlotA}`);
   const diffB = state.diffCache.get(`${arena.id}:${state.diffSlotB}`);
   const enabledEmployees = state.employees.filter((e) => !e.deleted_at && e.enabled !== 0);
@@ -565,7 +605,7 @@ function renderArenaDetail(payload: ArenaPayload): string {
                 <td><strong>${esc(s.label)}</strong>${s.id === arena.selectedSlotId ? ' · 已选用' : ''}${!blind && s.role === 'synthesizer' ? ' <span class="arena-badge">综合</span>' : ''}</td>
                 <td>${blind ? '已隐藏' : esc(s.employeeName) + ' · ' + esc(s.runtime)}</td>
                 <td>${statusBadge(s.status)}</td>
-                <td>${statusBadge(s.testStatus ?? 'skipped', TEST_LABELS)}${s.testExitCode !== null ? ` <span class="arena-mono">(${s.testExitCode})</span>` : ''}</td>
+                <td>${statusBadge(s.testStatus ?? 'skipped', TEST_LABELS)}${s.testStatus !== 'stale' && s.testExitCode !== null ? ` <span class="arena-mono">(${s.testExitCode})</span>` : ''}</td>
                 <td class="arena-mono">${s.diffFingerprint ? `+${s.filesAdded} ~${s.filesModified} -${s.filesDeleted}` : '未知'}</td>
                 <td class="arena-mono">${s.diffFingerprint ? `<span class="arena-stat-add">+${s.linesAdded}</span> / <span class="arena-stat-del">-${s.linesDeleted}</span>` : '未知'}</td>
                 <td class="arena-mono">${esc(formatDuration(s.durationMs))}</td>
@@ -578,7 +618,7 @@ function renderArenaDetail(payload: ArenaPayload): string {
                   </div>
                 </td>
               </tr>
-              ${s.results.length ? `<tr><td colspan="10"><details><summary>${esc(s.label)} · ${s.results.filter((r) => r.status === 'passed').length}/${s.results.length} 项通过 · ${esc(formatDuration(s.testDurationMs))} · ${esc(s.testedAt ?? '')} ${s.testStatus === 'stale' ? '（历史结果，已过期）' : ''}</summary>
+              ${s.results.length && s.testStatus !== 'stale' ? `<tr><td colspan="10"><details><summary>${esc(s.label)} · ${s.results.filter((r) => r.status === 'passed').length}/${s.results.length} 项通过 · ${esc(formatDuration(s.testDurationMs))} · ${esc(s.testedAt ?? '')} </summary>
                 ${s.results.map((r) => `<div>${statusBadge(r.status, TEST_LABELS)} ${esc(r.command)} · 退出码 ${r.exitCode ?? '未知'} · ${esc(formatDuration(r.durationMs))}</div>${!blind && r.output ? `<pre class="arena-diff-code">${esc(r.output)}</pre>` : ''}`).join('')}</details></td></tr>` : ''}
               ${!blind && s.error ? `<tr><td colspan="10" class="arena-banner-danger">${esc(s.error)}</td></tr>` : ''}
             `).join('')}
@@ -798,8 +838,7 @@ function bindEvents(container: HTMLElement): void {
       state.error = '';
       state.notice = '';
       const active = currentArena();
-      state.diffSlotA = active?.slots[0]?.id ?? '';
-      state.diffSlotB = active?.slots[1]?.id ?? '';
+      if (active) resetDiffPair(active);
       syncPolling();
       render();
       return;
@@ -820,7 +859,9 @@ function bindEvents(container: HTMLElement): void {
       render();
       void apiJson<ApplyPreview>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/slots/${encodeURIComponent(el.dataset.arenaPreviewSlot)}/preview-apply`, {})
         .then((preview) => {
-          if (active.arena.id === state.selectedArenaId) state.preview = preview;
+          if (active.arena.id !== state.selectedArenaId) return;
+          observePatch(preview);
+          state.preview = preview;
         })
         .catch((error) => {
           state.error = error instanceof Error ? error.message : String(error);
@@ -839,11 +880,8 @@ function bindEvents(container: HTMLElement): void {
       state.error = state.notice = '';
       state.preview = null;
       state.applyConfirmed = state.synthConfirmed = false;
-      state.diffSlotA = state.diffSlotB = '';
-      const ordered = [...(currentArena()?.slots ?? [])];
-      if (state.blind) ordered.sort((a,b) => a.id.localeCompare(b.id));
-      state.diffSlotA = ordered[0]?.id ?? '';
-      state.diffSlotB = ordered[1]?.id ?? '';
+      const selected = currentArena();
+      if (selected) resetDiffPair(selected);
       render();
       return;
     }
@@ -927,7 +965,12 @@ function bindEvents(container: HTMLElement): void {
       render();
       void apiJson<ArenaPayload>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/test`, { confirmed: true, snapshotHash: active.arena.snapshotHash })
         .then((updated) => {
-          state.notice = '统一测试执行完成，结果已更新。';
+          const labels = displaySlots(updated);
+          const skipped = updated.skipped?.map(({ slotId, reason }) => {
+            const label = labels.find((s) => s.id === slotId)?.label;
+            return label + '（' + (reason === 'missing_worktree' ? '工作树不可用' : STATUS_LABELS[reason] ?? reason) + '）';
+          });
+          state.notice = '统一测试执行完成。' + (skipped?.length ? '已跳过 ' + skipped.join('、') : '');
           replaceArena(updated);
         })
         .catch((error) => { state.error = error instanceof Error ? error.message : String(error); })

@@ -24,6 +24,7 @@ import { writeFileSync } from 'node:fs';
 let prompt = '';
 process.stdin.on('data', c => { prompt += c.toString(); });
 process.stdin.on('end', () => {
+  if (prompt.includes('等待取消')) { setTimeout(() => process.exit(1), 60000); return; }
   if (prompt.includes('综合方案 Agent')) {
     writeFileSync('solution.js', 'export const answer = 42; // synthesized\\n');
     writeFileSync('synth-proof.txt', 'from-codex-synth\\n');
@@ -237,6 +238,29 @@ console.log('arena verify passed');
   const diffB = await h.request(`${baseUrl}/${draft.arena.id}/slots/${piSlot.id}/diff`);
   assert.match(diffB.patch, /answer = 0/);
 
+  // 保留取消方案的真实工作树，另外两个方案仍能批量检查。
+  const arenaUrl = baseUrl + '/' + draft.arena.id;
+  const pending = await h.request(arenaUrl + '/synthesize', {
+    employeeId: codexEmp.id, sourceSlotIds: [codexSlot.id], instruction: '等待取消', confirmed: true,
+  });
+  const cancelledId = pending.slots[2].id;
+  let stopped = await h.request(arenaUrl + '/cancel', {});
+  const stopDeadline = Date.now() + 20000;
+  while (stopped.slots[2].status !== 'cancelled' && Date.now() < stopDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    stopped = await h.request(arenaUrl);
+  }
+  assert.deepEqual(stopped.slots.map((s) => s.status), ['completed', 'completed', 'cancelled']);
+  assert.ok(stopped.slots[2].worktreePath);
+  const batch = { confirmed: true, snapshotHash: stopped.arena.snapshotHash };
+  await h.request(testUrl, { ...batch, slotId: cancelledId }, 400);
+  await h.request(testUrl, { ...batch, slotId: '' }, 400);
+  const rerun = await h.request(testUrl, batch);
+  assert.deepEqual(rerun.skipped, [{ slotId: cancelledId, reason: 'cancelled' }]);
+  assert.deepEqual(rerun.slots.map((s) => s.results.length), [2, 2, 0]);
+  assert.ok(rerun.slots.slice(0, 2).every((s, i) => s.testedAt !== tested.slots[i].testedAt));
+  assert.deepEqual(rerun.recommendation.slotIds, [codexSlot.id]);
+
   // 6. 冲突保护：工作区脏时必须阻止应用
   await writeFile(join(h.project, 'dirty.txt'), 'uncommitted\n');
   const dirtyPreview = await h.request(`${baseUrl}/${draft.arena.id}/slots/${codexSlot.id}/preview-apply`, {});
@@ -276,7 +300,7 @@ console.log('arena verify passed');
     instruction: '合并最优结果并写入 synth-proof.txt',
     confirmed: true,
   });
-  const synthSlot = synthStarted.slots.find((s) => s.role === 'synthesizer');
+  const synthSlot = synthStarted.slots.find((s) => s.role === 'synthesizer' && s.id !== cancelledId);
   assert.ok(synthSlot);
 
   let synthDone;
