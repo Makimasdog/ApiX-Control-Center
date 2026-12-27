@@ -113,6 +113,11 @@ try {
   const foreign=await h.request('/api/assistant/sessions',{projectId:beta.id});
   await h.request(`/api/chat-history/assistant/${archived.id}`,{version:archived.version,action:'archive'});
   await h.request(`/api/chat-history/assistant/${deleted.id}`,{version:deleted.version,action:'delete'});
+  // 让旧标签落到服务端最近 100 条之外，核验按 ID 补查仍隔离归档、删除和跨项目会话。
+  for(let i=0;i<100;i++)await h.request('/api/assistant/sessions',{projectId:h.projectId});
+  const recent=await h.request('/api/assistant/sessions?projectId='+h.projectId);
+  assert.equal(recent.length,100);
+  assert.equal(recent.some(item=>item.id===first.slice(5)),false);
   await page.evaluate(({key,ids})=>{
     const saved=JSON.parse(sessionStorage.getItem(key));
     sessionStorage.setItem(key,JSON.stringify([...saved,...ids]));
