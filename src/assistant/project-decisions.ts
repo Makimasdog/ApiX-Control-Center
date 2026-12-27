@@ -59,7 +59,7 @@ export function createProjectDecisions({db,row,now}:Store, invalidate:(project:s
     const active=list(project).filter(d=>!d.expired).map(({history:_,expired:__,...item})=>item);
     if(!active.length) return undefined;
     const conflicts:string[]=[];
-    const lines=query.split('\n');
+    const lines=query.split(/\r?\n/);
     for(const item of active){
       if(record) db.prepare('INSERT OR IGNORE INTO assistant_memory_usage VALUES (?,?,?,?,?,?)').run(project,item.id,session,item.version,'assistant',now());
       for(const line of lines){
