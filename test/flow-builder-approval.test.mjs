@@ -217,6 +217,26 @@ test('ISS-001 正向：真实 legacy=0 下批准人工门与下游节点可推�
   }, { label: '执行节点进入运行' });
   assert.ok(['running', 'completed', 'accepted'].includes(started.status), `执行节点未真正启动：${started.status} ${started.result}`);
   assert.ok(runCountOf(execNode.taskId) >= 1, '批准后必须真的创建运行记录');
+
+  await until(() => taskOf(execNode.taskId).status === 'accepted', { label: '原流程自动验收' });
+  const base = `/api/projects/${projectId}`;
+  const saved = await call('POST', `${base}/flow-templates`, { id: 'reuse-agent', name: '重新执行', sourcePlanId: run.planId });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const created = await call('POST', `${base}/flow-runs`, {
+    name: '第二次执行', goal: '仅检查项目说明', definition: saved.data.definition,
+    templateId: saved.data.id, templateVersion: saved.data.version, authorizeRun: true,
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const next = created.data.run;
+  assert.deepEqual(grantsOfPlan(next.planId), []);
+  const worker = nodeOf(next, 'step-2');
+  const approve = id => call('POST', `${base}/flow-runs/${next.id}/nodes/${id}/gate`, { approved: true });
+  assert.equal((await approve('step-1')).status, 200);
+  assert.equal(runCountOf(worker.taskId), 0);
+  const launch = await approve('step-2');
+  assert.equal(launch.status, 200, JSON.stringify(launch.data));
+  assert.equal(grantOf(worker.taskId).source, 'user');
+  await until(() => runCountOf(worker.taskId) === 1, { label: '新流程收到新授权后启动执行器' });
 });
 
 test('ISS-001 已完成但未验收的前置不可放行，缺少节点策略或审批目标漂移时不签发授权', async () => {

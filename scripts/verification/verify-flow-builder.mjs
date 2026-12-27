@@ -165,6 +165,33 @@ try {
     }
   }
 
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const runs = `/api/projects/${fixture.projectId}/flow-runs`;
+  const { run } = await fixture.request(runs, { goal: '旧目标', definition: {
+    nodes: [{ id: 'approval', type: 'gate', label: '审批' }], edges: [],
+  } });
+  await fixture.request(`${runs}/${run.id}/nodes/approval/gate`, { approved: true });
+  await click('[data-fb-refresh]');
+  await page.locator('[data-fb-source]').selectOption(run.planId);
+  await page.locator('[data-fb-new-name]').fill('复用审批');
+  await click('[data-fb-convert]');
+  await idle();
+  assert.equal(await page.locator('[data-fb-template-name]').inputValue(), '复用审批');
+  assert.equal(await page.locator('[data-fb-goal]').inputValue(), '');
+  await page.locator('[data-fb-run-name]').fill('本次审批');
+  await page.locator('[data-fb-goal]').fill('本次目标');
+  const dialogs = [];
+  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });
+  const before = (await fixture.request(runs)).runs.length;
+  await click('[data-fb-preview]');
+  assert.equal((await fixture.request(runs)).runs.length, before);
+  await click('[data-fb-generate-run]');
+  await idle();
+  assert.equal(dialogs.length, 2);
+  assert.ok(dialogs.every(text => text.includes('本次审批') && text.includes('本次目标') && !text.includes('旧目标')));
+  const created = (await fixture.request(runs)).runs.find(item => item.name === '本次审批');
+  assert.equal(created.status, 'awaiting_approval');
+  assert.notEqual(created.planId, run.planId);
   assert.deepEqual(errors, [], '页面不应有运行时 JS 错误');
   console.log(JSON.stringify({ passed: true, mockModelCalls: fixture.calls.length - baselineCalls, output }));
 } finally {
