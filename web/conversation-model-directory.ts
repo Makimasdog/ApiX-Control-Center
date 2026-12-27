@@ -6,7 +6,7 @@ type Current={selectedProviderId?:string;selectedProviderVersion?:number;follows
 export function openDirectory(input:HTMLInputElement,c:Current,choose:(payload:Record<string,unknown>)=>void){
   const panel=document.createElement('div');
   panel.className='model-directory';panel.popover='auto';panel.role='dialog';panel.setAttribute('aria-label','选择对话模型');
-  panel.innerHTML='<input type="search" aria-label="搜索模型或供应商" placeholder="搜索模型或供应商"><div role="status">正在读取模型…</div><div class="model-results"></div><footer><button type="button" hidden>刷新模型</button><button type="button" data-use-global-model>恢复 ApiX 默认模型</button></footer>';
+  panel.innerHTML='<input type="search" aria-label="搜索模型或供应商" placeholder="搜索模型或供应商"><div role="status">正在读取模型…</div><small>也可在对话栏直接输入模型 ID，按 Enter 保存</small><div class="model-results"></div><footer><button type="button" hidden>刷新模型</button><button type="button" data-use-global-model>恢复 ApiX 默认模型</button></footer>';
   const search=panel.querySelector('input')!,results=panel.querySelector('.model-results')!,status=panel.querySelector('[role=status]')!;
   const refresh=panel.querySelector('button')!;
   const controller=new AbortController(),{signal}=controller;
