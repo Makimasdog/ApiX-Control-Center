@@ -1,6 +1,6 @@
 import {needsLaunchPreview} from './launch-path.js';
 
-type Target = {taskLimits?:{files:'none'|'read'|'project';network:boolean;commands:boolean};name:string;agent:string;runtime:string;backend:string;model:string;cwd:string;root:string;decision:'allow'|'ask'|'deny';cost:string};
+type Target = {taskLimits?:{files:'none'|'read'|'project';network:boolean;commands:boolean};name:string;agent:string;runtime:string;backend:string;model:string;cwd:string;root:string;decision:'allow'|'ask'|'deny'|'meeting'|'review';cost:string};
 type State = {sessionsStopped:number;revision:number;paused:number;cancelled:number;requested:number;exited:number;unknown:number};
 async function control<T>(endpoint:string, body?:unknown):Promise<T> {
   const response = await fetch('/api/execution-control/'+endpoint,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -14,7 +14,7 @@ export async function launchFetch(path:string, init?:RequestInit) {
   const body = JSON.parse(init.body);
   if (!needsLaunchPreview(path,body)) return fetch(path,init);
   const preview = await control<{targets:Target[];fingerprint:string}>('preview',{path,body});
-  const modes = {allow:'完全访问，可读写文件和运行命令',ask:'逐次审批，授权后可能写文件或运行命令',deny:'只读，执行受限'};
+  const modes = {meeting:'隔离目录，无工具，仅提交规划建议',review:'审查模型只读，可触发主助手返工',allow:'完全访问，可读写文件和运行命令',ask:'逐次审批，授权后可能写文件或运行命令',deny:'只读，执行受限'};
   function restrictions(t:Target) {
     const limits=t.taskLimits;
     if (!limits) return '未指定额外任务限制';
@@ -42,7 +42,7 @@ export function mountLaunchControls() {
     if (state.revision<revision) return '';
     revision=state.revision;
     paused=!!state.paused;
-    const summary=`已取消排队 ${state.cancelled} · 已请求停止 ${state.requested} · 确认退出 ${state.exited} · 主助手循环已停 ${state.sessionsStopped} · 未知 ${state.unknown}`;
+    const summary=`已取消排队 ${state.cancelled} · 已请求停止 ${state.requested} · 确认退出 ${state.exited} · 主助手或审查循环已停 ${state.sessionsStopped} · 未知 ${state.unknown}`;
     button.textContent=paused?'已急停 · 恢复':'■ 紧急停止';
     button.title=paused?summary:'暂停所有项目的 Agent 调度，取消排队并请求停止运行中的任务和直聊';
     return summary;

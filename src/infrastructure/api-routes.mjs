@@ -39,7 +39,7 @@ export const apiRoutes = [
   post(/^\/api\/execution-control\/preview$/,({body:{path,body}})=>{
     if(typeof path!=='string'||!needsLaunchPreview(path,body))throw new Error('不支持的启动目标');
     return launchPreview(path,body);
-  },[300000,true],owner),
+  },[6*1024*1024+4096,true],owner),
   ...personalRoutes,
   ...botsRoutes,
   ...memoryRoutes,
@@ -63,11 +63,12 @@ export const apiRoutes = [
   const {req,body}=ctx;
   const path=new URL(req.url,'http://localhost').pathname;
   if (blockedDuringStop.some(pattern=>pattern.test(path))) globalStop.assertOpen();
-  if(needsLaunchPreview(path,body)) {
+  const signature=req.headers['x-apix-launch'];
+  const previewRequired=needsLaunchPreview(path,body);
+  if(previewRequired || signature!==undefined) {
     globalStop.assertOpen();
-    const signature=req.headers['x-apix-launch'];
     // 浏览器必须确认。保留现有非浏览器 API 客户端的审批协议。
-    if((signature !== undefined || req.headers['sec-fetch-site']) && signature!==launchPreview(path,body).fingerprint) {
+    if(!previewRequired || ((signature !== undefined || req.headers['sec-fetch-site']) && signature!==launchPreview(path,body).fingerprint)) {
       const error=new Error('启动目标或权限已变化，请重新预览并确认');
       error.statusCode=409;
       throw error;

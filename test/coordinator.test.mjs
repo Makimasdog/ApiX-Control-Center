@@ -981,6 +981,41 @@ test('direct manager uses its own API credentials and creates no Pi configuratio
   const plan=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});
   assert.equal(plan.agent.mode,'api');assert.equal(plan.status,'plan_review');
 },{APIX_FIXTURE_MODERN_PI:'1',APIX_TEST_MANAGER_KEY:'fixture-secret-value'}));
+test('planning meetings 全局急停中断两个受控 CLI，恢复时不重放',async()=>harness(async h=>{
+  const {employeeId,s}=await setup(h);
+  const second=(await h.request('/api/employees',{name:'第二参与者',runtime:'claude',role:'验证'})).id;
+  const base=`/api/coordination/sessions/${s.id}`;
+  const p=await h.request(base+'/confirm',{revision:s.revision});
+  const path=base+'/planning-meetings';
+  const body={meetingId:crypto.randomUUID(),revision:p.revision,planVersion:p.planVersion,approved:true,participants:[{employeeId},{employeeId:second}]};
+  const preview=await h.request('/api/execution-control/preview',{path,body});
+  assert.deepEqual(preview.targets.map(x=>x.runtime),['pi','claude']);
+  const running=h.request(path,body,200,{'X-ApiX-Launch':preview.fingerprint});
+  const deadline=Date.now()+15000;
+  for(const target of preview.targets){
+    assert.equal(target.decision,'meeting');
+    while(!(await readFile(join(target.cwd,'started'),'utf8').catch(()=>''))){
+      if(Date.now()>deadline)assert.fail('规划替身未在预览目录启动');
+      await new Promise(done=>setTimeout(done,80));
+    }
+  }
+  const stopped=await h.request('/api/execution-control/stop',{});
+  assert.equal(stopped.requested,2);
+  assert.equal((await running).planningMeetings.at(-1).status,'interrupted');
+  const status=await h.request('/api/execution-control/status');
+  assert.equal(status.exited,2);assert.equal(status.requested,0);
+  assert.match((await h.request(path,body,400)).error,/全局紧急停止/);
+  await h.request('/api/execution-control/resume',{revision:stopped.revision});
+  await h.request(path,body,409,{'X-ApiX-Launch':preview.fingerprint});
+  const meetings=(await h.request(base)).planningMeetings;
+  assert.equal(meetings.length,1);
+  const retry={...body,meetingId:crypto.randomUUID(),previousId:meetings[0].id,participants:[{employeeId:second}]};
+  const fresh=await h.request('/api/execution-control/preview',{path,body:retry});
+  const result=await h.request(path,retry,200,{'X-ApiX-Launch':fresh.fingerprint});
+  assert.deepEqual(result.planningMeetings.map(m=>m.status),['interrupted','completed']);
+  assert.match((await h.request(path,{...retry,meetingId:crypto.randomUUID()},400)).error,/最多两次/);
+},{APIX_PI_ENTRY:join(root,'test/fake-planning-hold.mjs'),APIX_CLAUDE_ENTRY:join(root,'test/fake-planning-hold.mjs')}));
+
 test('planning meetings isolate participants, record disagreements and require a new plan approval',async()=>harness(async h=>{
   const {projectId,employeeId,s}=await setup(h);const second=(await h.request('/api/employees',{name:'第二参与者',runtime:'claude',role:'验证'})).id;
   let p=await h.request(`/api/coordination/sessions/${s.id}/confirm`,{revision:s.revision});

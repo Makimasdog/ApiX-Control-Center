@@ -20,8 +20,33 @@ async function delivered(t,review){
   while(Date.now()<end){const state=await app.request(base);if(!state.independentActive)return state;await wait(100);}
   assert.fail('审查未停止');
  }
- return {app,base,d,start,settled};
+ return {app,base,d,start,settled,version:s.version};
 }
+test('全局急停中断已完成会话的独立审查并允许重新确认',{timeout:150000,skip:process.platform!=='win32'},async t=>{
+ const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+ const {app,base,d,start,settled,version}=await delivered(t,async data=>{
+   entered.resolve();await gate.promise;
+   return {deliveryId:data.deliveryId,verdict:'pass',findings:[]};
+ });
+ const body={action:'independent',version,deliveryId:d.id,deliveryVersion:d.version,requestId:crypto.randomUUID(),reviewer:'local-reader',maxRepairs:2,callBudget:12};
+ const preview=await app.request('/api/execution-control/preview',{path:base+'/delivery-review',body});
+ assert.equal(preview.targets[0].model,body.reviewer);
+ assert.match(preview.targets[0].cost,/12 次/);
+ try{
+   await start(body);await entered.promise;
+   assert.equal((await app.request(base)).status,'completed');
+   const stopped=await app.request('/api/execution-control/stop',{});
+   assert.equal(stopped.requested,1);
+   assert.match((await start({},400)).error,/全局紧急停止/);
+   const done=await settled();
+   assert.match(done.independentReports[0].content,/已停止/);
+   assert.equal(done.review.latestDelivery.status,'awaiting_review');
+   const status=await app.request('/api/execution-control/status');
+   assert.equal(status.sessionsStopped,1);assert.equal(status.exited,0);
+   await app.request('/api/execution-control/resume',{revision:stopped.revision});
+ }finally{gate.resolve();}
+ await start();assert.match((await settled()).independentReports[0].content,/通过/);
+});
 test('审查回执覆盖并发、进行中、完成、冲突、重启和新 ID 重审',{timeout:180000,skip:process.platform!=='win32'},async t=>{
  const gate=Promise.withResolvers(),entered=Promise.withResolvers();
  const {app,start,settled}=await delivered(t,async data=>{

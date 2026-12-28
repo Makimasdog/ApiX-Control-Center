@@ -27,7 +27,15 @@ test('全局急停打断等待本地替身回复的主助手，禁止继续',asy
   t.after(async()=>{pending.resolve();await app.close();});
   const session=await app.request('/api/assistant/sessions',{projectId:app.projectId});
   const path='/api/assistant/sessions/'+session.id;
-  await app.request(path+'/messages',{content:'请检查项目中加法函数的行为',format:'plain'});
+  const channel=path+'/channel-messages';
+  const plain={content:'请检查项目中加法函数的行为',format:'plain',requestId:crypto.randomUUID()};
+  const body={...plain,taskLimits:{files:'read',network:false,commands:false}};
+  const preview=await app.request('/api/execution-control/preview',{path:channel,body});
+  assert.deepEqual(preview.targets[0].taskLimits,body.taskLimits);
+  const send=payload=>fetch(app.origin+channel,{method:'POST',headers:{'Content-Type':'application/json','X-ApiX-Launch':preview.fingerprint},body:JSON.stringify(payload)});
+  assert.equal((await send(plain)).status,409);
+  assert.equal((await send({...body,taskLimits:{...body.taskLimits,commands:true}})).status,409);
+  assert.equal((await send(body)).status,200);
   await until(()=>started,Boolean);
   await app.request('/api/execution-control/stop',{});
   pending.resolve();
