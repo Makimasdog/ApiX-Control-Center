@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
@@ -67,6 +68,7 @@ try {
 
   await fixture.authorize(page);
   await page.goto(origin);
+  await useProfessionalMode(page);
 
   const loc = s => page.locator(s);
   const switchProject = async id => {

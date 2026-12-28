@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
@@ -23,6 +24,7 @@ try {
   page.on('websocket',socket=>{if(socket.url().endsWith('/terminal'))sockets.push(socket);});
   await fixture.authorize(page);
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   const loc = selector=>page.locator(selector);
   const click = selector=>loc(selector).click();
   const view = name=>click(`.workspace-view-switch [data-workspace-view-target="${name}"]`);

@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -77,6 +78,7 @@ console.log('ok');
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); else if (m.text().startsWith('[diag]')) console.log(m.text()); });
   await fixture.authorize(page);
   await page.goto(origin);
+  await useProfessionalMode(page);
 
   // 切换到测试项目（若已选中当前项目则直接继续）
   if (await page.locator('#main-navigation').evaluate((el) => el.inert)) {

@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
@@ -34,6 +35,7 @@ try {
     })));
   }
   await page.goto(app.origin);
+  await useProfessionalMode(page);
   await page.locator('#assistant-bot[aria-label="消息接收方：ApiX 助手"]').waitFor();
   await checkRow();
   await page.locator('#assistant-bot').getByText('智能体 · ApiX 助手',{exact:true}).waitFor();

@@ -1,4 +1,5 @@
 // Run from the repository root. All network requests stay inside this isolated Edge context.
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -82,6 +83,7 @@ async function setup(section){
 }
 try{
   await page.goto(origin);
+  await useProfessionalMode(page);
   await page.getByText('测试项目',{exact:true}).first().waitFor({state:'attached'});
   await waitMode('hybrid');
   await page.locator('#workspace-terminal').click();

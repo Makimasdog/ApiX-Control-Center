@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -24,6 +25,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await h.authorize(page);
   await page.goto(h.origin);
+  await useProfessionalMode(page);
   const projects = page.locator('#sidebar-projects [data-select-project]');
   const positions = () => projects.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().y));
   async function select(index) {

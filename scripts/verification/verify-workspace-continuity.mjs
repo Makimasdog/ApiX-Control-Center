@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, unlink, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
@@ -87,6 +88,7 @@ try {
     if(!localStorage.getItem(key)) localStorage.setItem(key,session);
   },{project:projA,session:sA1.id});
   await page.goto(origin);
+  await useProfessionalMode(page);
 
   const loc = s => page.locator(s);
   const projectNames = {[projA]: '连续性项目A', [projB]: '连续性项目B'};

@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
@@ -11,6 +12,7 @@ try{
   await mkdir(output,{recursive:true});browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:1440,height:960}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));await fixture.authorize(page);await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   const openBoard=()=>page.locator('[data-mode-jump="coordinator"]').click();
   const openOverview=async()=>{
     await page.locator('#sidebar-more-popover > summary').click();
