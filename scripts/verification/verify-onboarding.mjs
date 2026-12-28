@@ -30,6 +30,17 @@ try{
     console.log(await page.evaluate(()=>({dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),guide:!!document.querySelector('#external-guide'),seen:localStorage.getItem('apix.quickStart.seen'),selected:!!localStorage.getItem('apix.selectedProject')})),unexpected);
     throw error;
   });await fits();
+  for(let round=0;round<2;round++){
+    await guide.locator('[data-trial]').click();
+    await page.locator('#history li').first().waitFor();
+    assert.equal(await page.locator('#history li').count(),1);
+    assert.match(await page.locator('#source').innerText(),/price \+ count/);
+    await page.locator('#next').click();await page.locator('#next').click();
+    assert.match(await page.locator('#source').innerText(),/price \* count/);
+    await page.getByRole('link',{name:'退出试用，返回快速开始'}).click();
+    await guide.waitFor();
+    assert.equal(new URL(page.url()).hash,'');
+  }
   await guide.locator('[data-skip]').click();await page.reload();
   await page.waitForFunction(()=>document.querySelector('.provider-center')?.dataset.defaultModel!==undefined);
   assert.equal(await dialog.isVisible(),false);
@@ -111,7 +122,7 @@ try{
   await dialog.locator('[data-policy]').click();
   await page.locator('#desktop-workflow').getByText('项目执行方式',{exact:true}).waitFor();
   await open();await guide.locator('[data-trial]').click();
-  await page.waitForURL(app.origin+'/sandbox.html');
+  await page.waitForURL(app.origin+'/sandbox.html#quick-start');
   await page.getByText('修复购物车的小计',{exact:true}).waitFor();
   assert.deepEqual(unexpected,[]);assert.deepEqual(app.calls,[]);
   console.log('首次、跳过、重访、重扫、手填框命中、项目、待澄清与外部草稿隔离、慢请求和 403 通过，390×844 / 1360×900，无探测和发送');

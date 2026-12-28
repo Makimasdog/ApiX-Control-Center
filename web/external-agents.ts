@@ -220,17 +220,18 @@ export function mountExternalAgents(actions:Actions){
   }
   document.addEventListener('apix:quick-start',guide);
   document.addEventListener('apix:snapshot',()=>{
+    if(location.hash==='#quick-start'){
+      history.replaceState(history.state,'',location.pathname+location.search);
+      guide();
+      return;
+    }
     if(!localStorage.getItem(seen)&&!actions.state().selectedProjectId&&!document.querySelector('dialog[open]'))guide();
   },{once:true});
   button('skip').onclick=()=>dialog.close();
   button('project').onclick=()=>{leave();document.querySelector<HTMLButtonElement>('#sidebar-add-project')!.click();};
   button('model').onclick=()=>{leave();document.querySelector<HTMLButtonElement>('#top-model-button')!.click();};
   button('agents').onclick=()=>show('external-connections');
-  button('trial').onclick=()=>{
-    const trial=document.querySelector<HTMLAnchorElement>('a[href="/sandbox.html"]');
-    if(trial)trial.click();
-    else guideStatus.textContent='当前版本未接入离线试用，可先打开项目。';
-  };
+  button('trial').onclick=()=>location.assign('/sandbox.html#quick-start');
   button('question').onclick=()=>{
     if(!actions.state().selectedProjectId){guideStatus.textContent='请先打开项目，再回来准备首问。';return;}
     if(document.dispatchEvent(new CustomEvent('apix:prepare-first-question',{detail:actions.state().selectedProjectId,cancelable:true}))){
