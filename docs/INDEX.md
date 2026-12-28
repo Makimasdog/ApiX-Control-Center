@@ -7,7 +7,7 @@
 
 | 功能 | 状态 | 契约文档 | 验收方式（脚本/测试） | 最新验收记录 | 已知限制 |
 | --- | --- | --- | --- | --- | --- |
-| Beta.12 跨功能联验 | 本地试用 | [试用指南](releases/ApiX-0.6.0-beta.12-试用说明.txt) | `node --test test/acp-session-import-http.test.mjs`、`node scripts/verification/verify-onboarding.mjs` | [七线集成自审](../协作/审查/2026-12/2026-12-28-B12七线集成自审.md) | 固定离线替身，未覆盖真实服务、安装及全量回归 |
+| Beta.12 跨功能联验 | 本地试用 | [试用指南](releases/ApiX-0.6.0-beta.12-试用说明.txt) | `node --test test/acp-session-import-http.test.mjs`、`node scripts/verification/verify-onboarding.mjs` | [七线集成自审](../协作/审查/2026-12/2026-12-28-B12七线集成自审.md)、[试用修复集成自审](../协作/审查/2026-12/2026-12-28-B12试用修复集成自审.md) | 固定离线替身，未覆盖真实服务、安装及全量回归 |
 | Beta.12 任务状态、主助手审批与处理 | beta | [待办计数与入口](专题/任务状态与处理.md) | `node --test test/task-center.test.mjs`、`node scripts/verification/verify-task-center-offline.mjs` | [任务自审](../协作/审查/2026-12/2026-12-28-beta12任务自审.md) | 跨项目计数依赖已加载数据，离线快照未覆盖真实启动 |
 | Git 面板和代码审查的 Markdown 差异 | beta | [轻量文件阅读器](轻量文件阅读器.md) | `node --test test/file-reader.test.mjs`、`node scripts/verification/verify-file-reader.mjs` | [试用复核与自审](../协作/审查/2026-12/2026-12-28-审查返回与差异复核.md) | 刷新恢复差异标签时默认看差异，不记忆临时切换的预览或源码 |
 | 简洁与专业工作台、中文快速导航 | beta | [工作台导航](专题/工作台导航.md) | `node --test test/command-palette.test.mjs test/workspace-navigation.test.mjs`、`node scripts/verification/verify-workspace-navigation.mjs`、`node scripts/verification/verify-navigation-controls.mjs` | [导航自审](../协作/审查/2026-12/2026-12-28-工作台导航自审.md) | 站点本地偏好，中文按常用表达匹配，验收需手动确认 |
