@@ -86,7 +86,7 @@ export function mountAgentNavigator(
   dialog.setAttribute('aria-labelledby','navigator-title');
   dialog.innerHTML=`<header><strong id="navigator-title">快速导航与命令</strong><button type="button" class="text-action" data-navigator-close>关闭</button></header>
     <div class="navigator-controls">
-      <input autofocus type="text" role="combobox" aria-label="搜索项目、会话、视图或操作" placeholder="搜索项目、会话、视图或常用操作…" aria-controls="navigator-list" aria-expanded="true" autocomplete="off">
+      <input autofocus type="text" role="combobox" aria-label="搜索项目、会话、视图或操作" placeholder="搜索项目或会话，也可以问「任务做到哪了」" aria-controls="navigator-list" aria-expanded="true" autocomplete="off">
       <select aria-label="会话状态"></select>
     </div>
     <div class="navigator-scopes" role="tablist" aria-label="筛选范围"></div>
@@ -164,7 +164,7 @@ export function mountAgentNavigator(
     emptyBox.hidden=true;
     list.hidden=false;
     note.textContent=`${matches.length} 条结果${suffix}`;
-    if(activeScope==='all'){
+    if(activeScope==='all'&&!input.value.trim()){
       const groups=groupPaletteItems(matches);
       list.innerHTML=groups.map(group=>html`<div class="navigator-group" role="group" aria-label="${group.label}">
         <div class="navigator-group-label" role="presentation">${group.label} · ${group.items.length}</div>` +
@@ -246,7 +246,7 @@ export function mountAgentNavigator(
     if(item.type==='action'){
       const spec=item.action;
       // 关闭弹窗后再执行动作，避免焦点恢复覆盖新打开的目标弹窗或页面。
-      const skipRestore = spec.kind==='click';
+      const skipRestore = spec.kind==='click'||(spec.kind==='view'&&spec.view==='B');
       if(skipRestore) lastFocused=null;
       dialog.close();
       if(spec.kind==='view') handlers.setView?.(spec.view);
@@ -288,7 +288,7 @@ export function mountAgentNavigator(
   dialog.addEventListener('close',()=>{
     if(!dialog.open){
       clear();
-      restoreFocus();
+      if(lastFocused) restoreFocus();
     }
   });
   dialog.querySelector('[data-navigator-close]')!.addEventListener('click',()=>closeWithFocus());

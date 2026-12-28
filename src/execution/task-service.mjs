@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { changeBus } from '../infrastructure/change-bus.mjs';
+import {rejectUnsupportedLimits} from '../../dist/src/execution/task-limits.js';
 import { isSubagent } from '../../dist/src/coordination/permissions.js';
 
 export function createTaskService({ db, row, rows, now }, {
-  running, preparingRuns, permissions, runtimeController, runBackendAvailable, codeHandoffs,
+  running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs, globalStop,
   decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask, grantFlowApproval,
 }) {
   // ===== 任务创建与审批 =====
@@ -23,12 +24,15 @@ export function createTaskService({ db, row, rows, now }, {
    */
   const sessionTurnApproval = 'start-agent-session-turn';
   function createTask(input, withinTransaction, {approvalAction = 'start-agent-in-project', acpContinuation = false} = {}) {
+    globalStop?.assertOpen();
+    rejectUnsupportedLimits(input);
     const project = row("SELECT id,path FROM projects WHERE id=?", input.projectId);
     const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
     // ACP 员工不依赖本机旧 CLI；其它运行时仍要求本机命令可用。
     const runtime = employee && runBackendAvailable(employee.runtime, employee.id) ? {id: employee.runtime} : null;
     const prompt = String(input.prompt ?? "").trim();
     if (!project || !runtime || !prompt || prompt.length > 20000) throw new Error("请选择可用员工和项目，并填写任务内容");
+    executorPolicy.assertEmployee(project.id, employee.id);
     const conversation = input.conversationId ? row("SELECT * FROM conversations WHERE id=? AND project_id=?", input.conversationId, project.id) : null;
     if (input.conversationId && !conversation) throw new Error("对话不属于当前项目");
     if (conversation && row("SELECT id FROM tasks WHERE conversation_id=? AND status IN ('awaiting_approval','queued','running','stopping') LIMIT 1", conversation.id)) throw new Error("当前对话还有待审批或运行中的任务，请先处理该任务");
@@ -88,6 +92,7 @@ export function createTaskService({ db, row, rows, now }, {
    * 4. 调用 launch() 启动 Agent
    */
   async function resolveApproval(id, approved, scoped = false, source = 'user') {
+    if(approved) globalStop?.assertOpen();
     const approval = row("SELECT * FROM approvals WHERE id=?", id);
     if (!approval || approval.status !== "pending") throw new Error("审批已处理或不存在");
     const task = row("SELECT * FROM tasks WHERE id=?", approval.task_id);
@@ -194,6 +199,7 @@ export function createTaskService({ db, row, rows, now }, {
   }
 
   function resumeTask(id, input) {
+    rejectUnsupportedLimits(input);
     const previous = row("SELECT * FROM tasks WHERE id=? AND plan_id IS NULL AND conversation_id IS NOT NULL", id);
     if (!previous || !["failed", "cancelled", "unknown", "needs_revision"].includes(previous.status)) throw new Error("只有中断或失败的普通对话任务可继续");
     if (previous.status === "unknown") {

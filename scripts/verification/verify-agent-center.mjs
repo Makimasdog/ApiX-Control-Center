@@ -27,7 +27,7 @@ try {
   await page.goto(h.origin);
   const center=page.locator('#agent-center'),open=page.locator('#agent-center-open');
   const click=name=>center.getByRole('button',{name}).click();
-  await page.getByText('任务中心 · 待处理 1',{exact:true}).waitFor();
+  await page.getByText('任务中心 · 未读 1',{exact:true}).waitFor();
   for(const [selector,route] of [['[data-mode-jump=coordinator]','coordinator'],['#sidebar-overview-open','overview']]){
     await open.click();
     await center.waitFor();
@@ -45,9 +45,9 @@ try {
   await open.click();
   await h.request('/api/agent-sessions/turns',{projectId:beta.id,conversationId:agent.id,agentId:'runtime:codex',prompt:'跨项目测试'});
   await center.getByText('跨项目测试').waitFor();
-  assert.match(await open.textContent(),/待处理 2$/);
+  assert.match(await open.textContent(),/待办 1 · 其中待审批 1 · 未读 1$/);
   await click(/审批与待办 1/);
-  await click('审查并启动');
+  await click('审查启动请求');
   await page.locator('#confirm-dialog[open]').waitFor();
   assert.match(await page.locator('#confirm-message').innerText(),/beta/i);
   await page.locator('#confirm-cancel').click();
@@ -74,11 +74,11 @@ try {
   const second=await h.request('/api/conversations',{projectId:beta.id,title:'运行状态回归'});
   await h.request('/api/agent-sessions/turns',{projectId:beta.id,conversationId:second.id,agentId:'runtime:codex',prompt:'hold-codex: center'});
   await click(/审批与待办 1/);
-  await click('审查并启动');
+  await click('审查启动请求');
   await page.locator('#confirm-accept').click();
   await click(/运行状态 · 执行中 1/);
   await center.getByText(/Run .*运行中/).waitFor();
-  await center.getByText(/Run .*已完成/).waitFor();
+  await center.getByText(/Run .*已结束/).waitFor();
   assert.deepEqual(approvals,[{approved:false},{approved:true}]);
   const gateway=`/api/projects/${beta.id}/gateway`;
   await h.request(gateway+'/rules',{name:'测试文件变化',trigger:{kind:'file',path:'notice.txt',intervalSeconds:2}});

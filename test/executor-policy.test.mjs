@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, delimiter, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as wait } from 'node:timers/promises';
+import { createExecutorPolicy } from '../src/coordination/executor-policy.mjs';
+import { createPermissions } from '../dist/src/coordination/permissions.js';
+import { createMemory } from '../dist/src/coordination/memory.js';
+import { sessionAccess } from '../dist/web/session-tools.js';
+import { executorControls } from '../dist/web/executor-policy.js';
+import { startDeliveryFixture } from './delivery-fixture.mjs';
+
+const id = 'runtime:pi';
+const entry = resolve('test/fake-direct-pi.mjs');
+
+test('升级只迁移有证据的授权，自动发现、临时身份、旧任务和换入口均不能借权', t=>{
+  const db = new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY);
+    INSERT INTO projects VALUES ('default'),('implicit'),('explicit'),('workflow'),('closed');
+    CREATE TABLE employees(id TEXT PRIMARY KEY,name TEXT,runtime TEXT,enabled INTEGER,deleted_at TEXT);
+    INSERT INTO employees VALUES ('runtime:pi','Pi','pi',1,NULL),('manual','Pi','pi',1,NULL);
+    CREATE TABLE apix_adapters(id TEXT PRIMARY KEY);
+    CREATE TABLE apix_workflows(project_id TEXT,body TEXT);
+    INSERT INTO apix_workflows VALUES ('closed','{"version":2,"enabled":false,"employeeIds":["runtime:pi"]}');
+    INSERT INTO apix_workflows VALUES ('workflow','{"version":1,"enabled":true,"employeeIds":["runtime:pi"]}');`);
+  const store = { db, now:()=>new Date().toISOString(), row:(sql,...args)=>db.prepare(sql).get(...args), rows:(sql,...args)=>db.prepare(sql).all(...args) };
+  const memory = createMemory(store);
+  const permissions = createPermissions(store,memory);
+  permissions.save('explicit',id,'full_access',0);
+  db.exec("INSERT INTO apix_policies VALUES ('implicit','runtime:pi','full_access',1,'old')");
+  let command = {executable:process.execPath,prefix:[entry]};
+  const deps = {...store,memory,runtimeSettings:()=>({backend:'cli'}),commandFor:()=>command};
+  const policy = createExecutorPolicy(deps);
+  const state = project=>policy.list(project).find(e=>e.id===id);
+  assert.equal(state('default').available,true);
+  assert.equal(state('default').discovered,true);
+  assert.equal(state('default').authorized,false);
+  assert.equal(state('implicit').authorized,false);
+  assert.equal(state('explicit').authorized,true);
+  assert.equal(state('workflow').authorized,true);
+  assert.equal(state('closed').authorized,false);
+  assert.equal(state('closed').version,0);
+  policy.assertEmployee('default','manual');
+  permissions.save('default',id,'full_access',0);
+  for(const actor of [id,null,'subagent:pi']) assert.throws(()=>policy.assertAllowed('default',actor,'pi','cli'),/执行器授权/);
+  assert.throws(()=>policy.assertAllowed('explicit',id,'codex','cli'),/身份/);
+  assert.throws(()=>policy.assertAllowed('explicit','subagent:codex','pi','cli'),/身份/);
+  const original = state('default');
+  assert.match(executorControls([original]),/自动发现 · 可用 · 未授权/);
+  policy.save('default',{...original,authorized:true});
+  policy.assertEmployee('default','subagent:pi');
+  assert.equal(state('implicit').authorized,false);
+  command={...command,prefix:[resolve('test/fake-pi.mjs')]};
+  assert.throws(()=>policy.assertEmployee('default',id),/执行器授权/);
+  assert.equal(state('default').source,'changed');
+  assert.throws(()=>policy.save('default',{...original,version:1,authorized:true}),/变化/);
+  command={...command,prefix:[entry]};
+  policy.save('default',{...state('default'),authorized:false});
+  assert.throws(()=>createExecutorPolicy(deps).assertEmployee('default',id),/执行器授权/);
+});
+
+test('ACP 历史 GET 与导入 POST 在撤权或全局急停时均不调用 spawn',async t=>{
+  const fixture=resolve('test/fake-acp-agent.mjs');
+  // 在服务端直接数 spawn 调用，包含进程未能成功启动的尝试。
+  const observer=`import cp from 'node:child_process';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {appendFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    const spawn=cp.spawn;
+    cp.spawn=function(file,args,opts){
+      if(args?.includes(${JSON.stringify(fixture)})) appendFileSync(join(process.env.APIX_DATA_DIR,'acp-spawn.log'),'1');
+      return spawn(file,args,opts);
+    };
+    syncBuiltinESMExports();`;
+  const h=await startDeliveryFixture({nodeArgs:['--import','data:text/javascript,'+encodeURIComponent(observer)],startupMs:45000,requestMs:30000});
+  t.after(()=>h.close());
+  const {request,projectId}=h;
+  const base=`/api/projects/${projectId}`;
+  const employeeId=(await request('/api/employees',{name:'历史夹具',runtime:'codex',role:'验证'})).id;
+  const employee=`/api/employees/${employeeId}`;
+  await request(employee+'/acp-provider',{name:'固定 ACP',command:process.execPath,args:[fixture],env:{}});
+  await request(employee+'/runtime-settings',{expectedVersion:0,backend:'acp',acknowledgeExperimental:true});
+  const history=base+'/acp-sessions?employeeId='+employeeId;
+  const log=join(h.dir,'data','acp-spawn.log');
+  async function deny(reason){
+    assert.match((await request(history,undefined,400)).error,reason);
+    assert.equal(existsSync(log),false);
+    assert.match((await request(base+'/acp-session-tasks',{employeeId,sessionId:'sess-fixture',prompt:'继续'},400)).error,reason);
+    assert.equal(existsSync(log),false);
+  }
+  const current=(await request(base+'/workflow')).executors.find(e=>e.id===employeeId);
+  const input={id:employeeId,identity:current.identity,version:current.version};
+  const revoked=await request(base+'/executors',{...input,authorized:false});
+  await deny(/执行器授权/);
+  await request(base+'/executors',{...input,version:revoked.version,authorized:true});
+  const db=new DatabaseSync(join(h.dir,'data','apix.sqlite'));
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS execution_brake(id INTEGER PRIMARY KEY,paused INTEGER NOT NULL,revision INTEGER NOT NULL);
+      INSERT OR REPLACE INTO execution_brake VALUES(1,1,1)`);
+    await deny(/全局紧急停止/);
+    db.exec('UPDATE execution_brake SET paused=0,revision=2 WHERE id=1');
+  } finally { db.close(); }
+  assert.equal((await request(history)).sessions.length,1);
+  assert.equal(readFileSync(log,'utf8'),'1');
+});
+
+test('仅 PATH 发现的 Pi 在完全访问与工作流开启后也不会自动执行',{skip:process.platform!=='win32'},async t=>{
+  const bin=mkdtempSync(join(tmpdir(),'apix-policy-path-'));
+  const pkg=join(bin,'node_modules','@earendil-works','pi-coding-agent');
+  mkdirSync(pkg,{recursive:true});
+  writeFileSync(join(bin,'pi.cmd'),'@exit /b 1');
+  writeFileSync(join(pkg,'package.json'),JSON.stringify({bin:{pi:'fixture.mjs'}}));
+  copyFileSync(entry,join(pkg,'fixture.mjs'));
+  const env={APIX_PI_ENTRY:'',PATH:[bin,dirname(process.execPath),join(process.env.SystemRoot,'System32')].join(delimiter)};
+  const h=await startDeliveryFixture({serverEnv:env,startupMs:45000,requestMs:20000});
+  t.after(async()=>{await h.close();rmSync(bin,{recursive:true,force:true});});
+  const {request,projectId}=h;
+  const base=`/api/projects/${projectId}`;
+  const current=async()=>(await request(base+'/workflow')).executors.find(e=>e.id===id);
+  const initial=await current();
+  assert.deepEqual([initial.discovered,initial.available,initial.authorized],[true,true,false]);
+  await request(base+'/workflow',{enabled:true,version:0,managerVersion:1,approved:true,employees:[{id,version:0}]});
+  await h.restart();
+  assert.equal((await current()).authorized,false);
+  const snapshot=await request('/api/snapshot');
+  assert.equal(sessionAccess(snapshot,projectId,id).enabled,false);
+  assert.match((await request('/api/agent-sessions/turns',{projectId,agentId:id,prompt:'deny'},400)).error,/执行器授权/);
+  assert.match((await request(base+'/direct-chat/messages',{agentId:id,content:'deny',requestId:'path-blocked'},400)).error,/执行器授权/);
+  assert.equal(existsSync(join(h.project,'direct-pi-spawns.jsonl')),false);
+  assert.equal((await request('/api/snapshot')).tasks.length,0);
+  await request(base+'/executors',{id,identity:initial.identity,version:0,authorized:true});
+  assert.equal((await current()).authorized,true);
+  assert.equal(sessionAccess(await request('/api/snapshot'),projectId,id).enabled,true);
+});
+
+test('所有者撤权后前端禁发，自动审批、排队重启和直聊均零启动',async t=>{
+  const h = await startDeliveryFixture({runtimeEntries:{APIX_PI_ENTRY:entry},startupMs:45000,requestMs:20000});
+  t.after(()=>h.close());
+  const {projectId,request}=h;
+  const base=`/api/projects/${projectId}`;
+  const current=async()=>(await request(base+'/workflow')).executors.find(e=>e.id===id);
+  const initial=await current();
+  assert.equal(initial.source,'manual');
+  assert.equal(initial.authorized,true);
+  const body={id,identity:initial.identity,version:0,authorized:false};
+  const response=await fetch(h.origin+base+'/executors',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  assert.equal(response.status,401);
+  await request(base+'/execution',{paused:true,version:0});
+  const submit={projectId,agentId:id,prompt:'queued'};
+  const queued=await request('/api/agent-sessions/turns',submit);
+  assert.equal(queued.status,'queued');
+  const chat=await request(base+'/direct-chat/messages',{agentId:id,content:'queued',requestId:'before-revoke'});
+  const thread=()=>request(base+'/direct-chat/threads/'+chat.threadId);
+  assert.equal((await thread()).turns[0].status,'queued');
+  await request(base+'/executors',body);
+  await request(base+'/executors',{...body,authorized:true},400);
+  await h.restart();
+  const snapshot=await request('/api/snapshot');
+  const access=sessionAccess(snapshot,projectId,id);
+  assert.equal(access.enabled,false);
+  assert.match(access.label,/执行器授权/);
+  assert.match(executorControls([await current()]),/已撤销/);
+  assert.match((await request('/api/agent-sessions/turns',submit,400)).error,/执行器授权/);
+  assert.match((await request(base+'/direct-chat/messages',{agentId:id,content:'deny',requestId:'blocked-1'},400)).error,/执行器授权/);
+  await request(base+'/execution',{paused:false,version:1});
+  let details;
+  for(let i=0;i<150;i++){
+    details=await request(`/api/tasks/${queued.taskId}/details`);
+    if(details.task.status==='failed')break;
+    await wait(100);
+  }
+  assert.match(details.task.result,/执行器授权/);
+  assert.equal(details.runs.length,0);
+  assert.equal((await thread()).turns[0].status,'failed');
+  assert.match((await thread()).messages.at(-1).error,/执行器授权/);
+  const log=join(h.project,'direct-pi-spawns.jsonl');
+  assert.equal(existsSync(log),false);
+  await request(base+'/executors',{...body,version:1,authorized:true});
+  assert.equal(sessionAccess(await request('/api/snapshot'),projectId,id).enabled,true);
+  await request(base+'/direct-chat/messages',{agentId:id,content:'allow',requestId:'allowed-1'});
+  for(let i=0;i<100&&!existsSync(log);i++)await wait(100);
+  assert.equal(readFileSync(log,'utf8').trim().split('\n').length,1);
+});

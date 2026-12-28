@@ -1,4 +1,5 @@
 // Optional Playwright audit: no remote model calls or personal application data.
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {resolve, join, isAbsolute} from 'node:path';
@@ -38,6 +39,7 @@ async function verifyWorkspace(page) {
   };
   await page.route('**/api/snapshot',empty);
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   await page.locator('#sidebar-projects').getByText('暂无项目').waitFor();
   await page.screenshot({path:join(output,'empty.png')});
   await page.locator('[data-create-project]').click();
@@ -136,6 +138,7 @@ try {
       console.log(`UI audit: ${theme} ${width}px`);
       await page.setViewportSize({width,height:900});
       await fixture.authorize(page);await page.goto(fixture.origin, {waitUntil:'load'});
+      await useProfessionalMode(page);
       await page.waitForSelector('#assistant-input');
       await page.waitForSelector('.sidebar-project', {state:'attached'});
       // 供应商编辑表单改为按需抽屉（data-provider-drawer），页面就绪以工具栏为准。

@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {startDeliveryFixture,verifyInitialProbe} from '../../test/delivery-fixture.mjs';
@@ -16,6 +17,7 @@ try{
   const initial=await snapshot();
   await verifyInitialProbe(app);
   await page.goto(app.origin);
+  await useProfessionalMode(page);
   const open=page.locator('#team-roles-open');
   const team=page.locator('#team-roles');
   const field=name=>team.locator(`[name=${name}]`);

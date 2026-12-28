@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -77,6 +78,7 @@ console.log('ok');
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); else if (m.text().startsWith('[diag]')) console.log(m.text()); });
   await fixture.authorize(page);
   await page.goto(origin);
+  await useProfessionalMode(page);
 
   // 切换到测试项目（若已选中当前项目则直接继续）
   if (await page.locator('#main-navigation').evaluate((el) => el.inert)) {
@@ -146,11 +148,11 @@ console.log('ok');
   await page.locator('[data-arena-action="refresh"]').click();
   await page.locator('[data-arena-action="refresh"]:enabled').waitFor({ timeout: 45000 });
   await checkPair();
-  page.once('dialog', (dialog) => dialog.dismiss());
   await page.locator('[data-arena-action="run-tests"]').click();
+  await page.locator('#confirm-cancel').click();
   assert.equal(await page.locator('.arena-table .arena-badge-passed').count(), 0);
-  page.once('dialog', (dialog) => dialog.accept());
   await page.locator('[data-arena-action="run-tests"]').click();
+  await page.locator('#confirm-accept').click();
   await page.locator('.arena-table td > .arena-badge-passed').waitFor({ timeout: 15000 });
   assert.match(await page.locator('[data-arena-recommendation]').innerText(), /推荐 匿名/);
   assert.match(await page.locator('.arena-table').innerText(), /2\/2 项通过/);
@@ -165,8 +167,8 @@ console.log('ok');
   await page.locator('.arena-diff-code').filter({ hasText: 'diff-change' }).first().waitFor();
   await assertStale();
   await writeFile(source, 'export const v = 42; // rechecked\n');
-  page.once('dialog', (dialog) => dialog.accept());
   await page.locator('[data-arena-action="run-tests"]').click();
+  await page.locator('#confirm-accept').click();
   await page.locator('.arena-table td > .arena-badge-passed').waitFor({ timeout: 45000 });
   assert.match(await page.locator('[data-arena-recommendation]').innerText(), /推荐 匿名/);
   await writeFile(source, 'export const v = 44; // preview-change\n');

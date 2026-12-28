@@ -73,6 +73,7 @@ import {createTaskRecoveryActions} from './src/coordination/task-recovery-action
 import { createDirectorService } from './src/coordination/director-service.mjs';
 import { createAgentMessaging } from './src/messaging/agent-service.mjs';
 import { createAcpSessions } from './src/agents/acp-sessions.mjs';
+import { createExecutorPolicy } from './src/coordination/executor-policy.mjs';
 import { createDirectChatService } from './src/agents/direct-chat.mjs';
 import { openCliRuntime } from './dist/src/agents/cli-runtime.js';
 import { createMailboxService } from "./src/messaging/mailbox.mjs";
@@ -158,7 +159,12 @@ const createRuntimeCatalog = await discoverRuntimeCatalog();
 // 注意：初始化顺序很重要，后面的服务可能依赖前面的服务
 
 // store 对象封装数据库访问，传给各服务模块
+import {createGlobalStop} from './src/execution/global-stop.mjs';
+import {createLaunchPreview} from './src/execution/launch-preview.mjs';
 const store = { db, row, rows, now };
+export const globalStop=createGlobalStop(store,{
+  stopRun:id=>stopRun(id),assistant:()=>assistant,chat:()=>directChat,recordTask:(...args)=>coordinator.recordTask(...args),pump:()=>pumpTasks(),
+});
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
 const botRegistry=createBotRegistry(store,{dataDir});
 botRegistry.ensureDefault();
@@ -206,7 +212,7 @@ try {
   for (const task of recoveredTasks) memory.append(task.project_id, task.id, 'task.status_changed', { status: 'unknown', reason: 'service-restart' });
   db.exec("COMMIT");
 } catch (error) { db.exec("ROLLBACK"); throw error; }
-const permissions = createPermissions(store, memory);
+const permissions = createPermissions(store, memory, (projectId, id) => executorPolicy.assertEmployee(projectId, id));
 const runtimeController=createRuntimeController(store);
 const acpProviders=createAcpProviders(store);
 const { commandFor, piShellEnvironment, runtimes, scanRuntimes, runtimeAdapters, runtimeExecutor, acpExecutor, registerRuntimeAdapter } =
@@ -247,6 +253,19 @@ function ensureRuntimeIdentities() {
   for (const runtime of runtimeAdapters.catalog()) save.run(runtimeIdentity(runtime.id), runtime.name, runtime.id, '执行与验证', stamp, stamp);
 }
 ensureRuntimeIdentities();
+const executorPolicy = createExecutorPolicy({ ...store, memory, commandFor, runtimeSettings, acpProviders });
+export function saveExecutorPolicy(projectId, input) {
+  db.exec('SAVEPOINT executor_change');
+  try {
+    const result = executorPolicy.save(projectId, input);
+    if (!result.authorized) directChat.revokePending(projectId, result.id);
+    db.exec('RELEASE executor_change');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK TO executor_change; RELEASE executor_change');
+    throw error;
+  }
+}
 function availableAgentConnections() {
   return rows("SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL ORDER BY (id LIKE 'runtime:%'),rowid")
     .filter(agent => runBackendAvailable(agent.runtime, agent.id));
@@ -481,6 +500,7 @@ function parallelScope(task) {
   return null;
 }
 function admission(task) {
+  if(globalStop.paused())return '全局紧急停止中';
   const waiting=executionControl.admission(task);if(waiting)return waiting;
   if(!task.employee_id && !task.plan_id && process.env.APIX_LEGACY_API==='1') {
     const policy=scheduling.policy(task.project_id);
@@ -488,7 +508,7 @@ function admission(task) {
   }
   return scheduling.admission(task) || parallelScope(task);
 }
-const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task)||(typeof flowBuilder!=='undefined'&&flowBuilder.hasPendingAutoRetry(task)),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
+const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, paused:globalStop.paused, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task)||(typeof flowBuilder!=='undefined'&&flowBuilder.hasPendingAutoRetry(task)),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
 
 function textFromMessage(message) {
   const content = message?.content;
@@ -595,10 +615,12 @@ function eventForTask(taskId, source, kind, payload = {}) {
  * - 健康监控：agentHealth 监控输出，超时触发停止
  */
 async function launch(task) {
+  globalStop.assertOpen();
+  const backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';
+  const identity = executorPolicy.assertAllowed(task.project_id, task.employee_id, task.runtime, backend);
   coordinator.assertExecution(task);
   const project = row("SELECT * FROM projects WHERE id=?", task.project_id);
   // ACP 的员工运行不依赖本机安装的 legacy CLI；只有 CLI 路径才需要先解析命令。
-  const backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';
   const acp=backend==='acp'?(task.employee_id?acpProviders.get(task.employee_id):null):null;
   if(backend==='acp'&&!acp)throw new Error('此员工尚未配置 ACP 代理，未启动运行');
   const command = backend==='acp'?{executable:acp.command,prefix:acp.args}:commandFor(task.runtime);
@@ -664,11 +686,13 @@ async function launch(task) {
   let cwd;
   const preparing={cancelled:false};preparingRuns.set(runId,preparing);
   const assertStarting=()=>{
+    globalStop.assertOpen();
     const current=row('SELECT * FROM tasks WHERE id=?',task.id);
     if(preparing.cancelled||row('SELECT status FROM runs WHERE id=?',runId)?.status!=='starting')throw new Error('任务准备已停止，不会启动 Agent');
     if(!current||current.status!=='running'||['prompt','employee_id','runtime','repository_id','plan_id'].some(key=>current[key]!==task[key]))throw new Error('任务准备期间执行内容已变化');
     const currentProject=row('SELECT path FROM projects WHERE id=?',task.project_id),currentRepository=task.repository_id?row('SELECT path FROM project_repositories WHERE id=? AND project_id=?',task.repository_id,task.project_id):null;
     if((currentRepository?.path??currentProject?.path)!==sourcePath)throw new Error('任务准备期间项目路径已变化');
+    executorPolicy.assertAllowed(task.project_id, task.employee_id, task.runtime, backend, identity);
     coordinator.assertExecution(current);
     if(task.employee_id&&JSON.stringify({profile:scheduling.profile(task.employee_id),runtime:runtimeSettings(task.employee_id)})!==approvedProfile)throw new Error('准备期间员工能力配置已变化');
     const provider=agentProviders.prepare(task.employee_id,task.runtime,process.env,managerApiKeys());
@@ -704,7 +728,7 @@ async function launch(task) {
       }catch(error){db.exec('ROLLBACK TO preparation_deferred');db.exec('RELEASE preparation_deferred');throw error;}
       return null;
     }
-  } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
+  } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed',preparing.cancelled?'preparation-cancelled':'workspace');throw error;}
   finally{preparingRuns.delete(runId);}
   const policySubject = taskPolicySubject(task);
   const basePolicy = isSubagent(policySubject) ? 'deny' : permissions.decision(task.project_id, policySubject);
@@ -722,7 +746,9 @@ async function launch(task) {
   // 委托桥的令牌只在 ACP 的 mcpServers env 里传给 MCP 子进程，不进 argv、日志或模型上下文。
   const mcpServers=delegationAvailable?apixMcpServers(acpProviders.get(task.employee_id),{url:mailboxUrl,token,employeeId:task.employee_id,taskId:task.id}):[];
   const effectiveModel = flowCtx?.effectiveModel || (providerConfig.provider?.model??(task.employee_id?scheduling.profile(task.employee_id).model:''));
-  try { handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,readOnly:policy==='deny',allowedTools:flowCtx?.allowedTools,mcpServers,model:effectiveModel,configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
+  try {
+    executorPolicy.assertAllowed(task.project_id, task.employee_id, task.runtime, backend, identity);
+    handle = runtimeController.open({command,args,cwd,runtime:task.runtime,format:backend==='acp'?'jsonl':runtimeAdapters.format(task.runtime),prompt,runId,fullAccess,readOnly:policy==='deny',allowedTools:flowCtx?.allowedTools,mcpServers,model:effectiveModel,configArgs:args.flatMap((value,index)=>value==='-c'?['-c',args[index+1]]:[]),env: { ...(task.runtime==='pi'?piShellEnvironment(environment):environment), APIX_AGENT_TOKEN: token, APIX_PROJECT_ID: task.project_id, APIX_AGENT_ID: task.employee_id ?? '', APIX_TASK_ID:task.id, APIX_RUN_ID:runId, APIX_MAILBOX_URL: mailboxUrl } },isSubagent(task.employee_id)?null:task.employee_id??null); }
   catch (error) { setRun(runId, "failed", "spawn"); event(runId, "apix", "spawn_error", { message: error.message }); throw error; }
   if(mcpServers.length)event(runId,'apix','delegation.injected',{serverNames:mcpServers.map(server=>server.name),depth:delegationDepth,employeeId:task.employee_id});
   running.set(runId, { handle, runtime: task.runtime, output: "", stderr: "", stopped: false, settled: false });
@@ -822,6 +848,10 @@ function finishRuntime(runId,task,code,signal,evidence,outcome){
     if (status === "failed" && !active.output.trim() && active.stderr.trim()) db.prepare("UPDATE tasks SET result=?,updated_at=? WHERE id=?").run(active.stderr.trim(), now(), task.id);
     event(runId, "process", "run_exited", { code, signal, status, ...(outcome?{nativeOutcome:outcome}:{}), stopRequested: active.stopped, stopConfirmed: confirmedStop });
     running.delete(runId);
+    if(globalStop.paused()){
+      answeringTerminalQuestions.delete(task.id);
+      return;
+    }
     if(takingOver){
       // 终端问句先交给 ApiX；不能让自主返工抢先派发，导致答复未进入下一次运行。
       void takeoverTerminalQuestion(runId,task,questionScope,pendingQuestion).finally(()=>{
@@ -923,7 +953,8 @@ export function snapshot(ifNoneMatch) {
     runtimes: runtimes(),
     employees: rows("SELECT * FROM employees WHERE deleted_at IS NULL AND id NOT LIKE 'runtime:%' ORDER BY created_at DESC"),
     agentConnections: rows("SELECT id,name,runtime,enabled FROM employees WHERE deleted_at IS NULL ORDER BY (id NOT LIKE 'runtime:%'),name").map(agent=>({
-      ...agent, requiresFullAccess:agent.runtime==='amp' && runtimeSettings(agent.id).backend!=='acp' && commandFor(agent.runtime)?.protocol==='amp',
+      modelConfigured:!!scheduling.profile(agent.id).model,
+      ...agent, executorAccess:executorPolicy.sessionAccess(agent), requiresFullAccess:agent.runtime==='amp' && runtimeSettings(agent.id).backend!=='acp' && commandFor(agent.runtime)?.protocol==='amp',
       backend:runtimeSettings(agent.id).backend, available:!!agent.enabled && runBackendAvailable(agent.runtime,agent.id)
     })),
     sessionPolicies: rows('SELECT project_id,subject,mode FROM apix_policies'),
@@ -1054,7 +1085,7 @@ export { createConversation, renameConversation, createProject, updateProject, s
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
 const { createTaskFromRequest, resolveApproval: baseResolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
   createTaskService(store, {
-    running, preparingRuns, permissions, runtimeController, runBackendAvailable, codeHandoffs,
+    running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs, globalStop,
     decisionGates, event, admission, scheduleDependents, pumpTasks, launch, grantFlowApproval,
     assertExecution: task => coordinator.assertExecution(task),
     recordTask: (...args) => coordinator.recordTask(...args),
@@ -1219,6 +1250,7 @@ export function createAgentSessionTurn({projectId, conversationId, agentId, prom
   const id = previous?.employee_id ?? agentId;
   const agent = typeof id === 'string' && row('SELECT id,runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL', id);
   if (!agent || !runBackendAvailable(agent.runtime, agent.id)) throw new Error('请选择可用的 Agent');
+  executorPolicy.assertAllowed(projectId, agent.id, agent.runtime, runtimeSettings(agent.id).backend);
   const decision = permissions.decision(projectId, agent.id);
   if (decision === 'deny') throw new Error('项目或 Agent 处于只读权限，无法提交运行');
   if (runtimeSettings(agent.id).backend === 'acp' || previous?.native_session_id) {
@@ -1251,7 +1283,7 @@ function assertAgentSessionExecution(task) {
 }
 
 const { acpEmployeeOptions, acpSessionCandidates, createAcpSessionTask, assertAcpDirectExecution } =
-  createAcpSessions(store, { permissions, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys });
+  createAcpSessions(store, { permissions, executorPolicy, globalStop, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys });
 export { acpEmployeeOptions, acpSessionCandidates, createAcpSessionTask };
 
 export const { createDirectorPlan, plans, saveWorkflowPack, workflowPack, createCollaborativePlan } =
@@ -1338,6 +1370,7 @@ async function askPiEmployee(prompt,consultation) {
     const prepared=agentProviders.prepare(consultation.employeeId,'pi',process.env,managerApiKeys());
     const env=piShellEnvironment(prepared.env);
     const child=spawn(command.executable,[...command.prefix,'--mode','rpc','--no-session','--no-extensions','--no-tools','--no-skills','--no-prompt-templates','--no-context-files',...(prepared.provider?prepared.args:consultation.model?['--model',consultation.model]:[])],{cwd:consultation.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
+    globalStop.watchChild(child);
     let raw='',answer='',stderr='',settled=false,failed=false,finished=false;const decoder=new TextDecoder();
     child.stderr.setEncoding('utf8');
     const timer=setTimeout(()=>{failed=true;child.kill();},90000);
@@ -1509,7 +1542,22 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   catch(error){if(context?.purpose==='connection_test')throw new Error(quotaFailure(error.message)?'模型额度不足或触发速率限制，请核对后恢复账户':'连接测试失败，请检查模型 API 地址、模型 ID 与认证配置（90 秒后请求终止调用）');throw error;}
 } }), resolveApproval, stopRun, sendMessage, capabilities:runtimes,reviewTask:(id,accepted,fingerprint)=>acceptTask(id,accepted,fingerprint),
   reportManagerFailure:(projectId,sourceId,error)=>{if(quotaFailure(error))scheduling.pauseAccountId(scheduling.policy(projectId).managerAccountId,sourceId);},
-  consult:async(employeeId,prompt)=>{const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');const command=commandFor(e.runtime);if(!command)throw new Error('规划员工运行时不可用');const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});const model=scheduling.profile(employeeId).model;try{return await (e.runtime==='claude'?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys())):askPiEmployee(prompt,{cwd,model,employeeId}));}catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}},
+  meetingSignal:globalStop.signal,
+  consult:async(employeeId,prompt,projectId,workspace)=>{
+    globalStop.assertOpen();
+    const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);
+    if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');
+    executorPolicy.assertAllowed(projectId,employeeId,e.runtime,'cli');
+    const command=commandFor(e.runtime);
+    if(!command)throw new Error('规划员工运行时不可用');
+    const cwd=join(dataDir,'consultations',workspace);
+    mkdirSync(cwd,{recursive:true});
+    const model=scheduling.profile(employeeId).model;
+    try{return await (e.runtime==='claude'
+      ?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys()),globalStop.watchChild)
+      :askPiEmployee(prompt,{cwd,model,employeeId}));}
+    catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}
+  },
   scopedEmployee,
   employees: availableAgentConnections,
   assertDirectExecution(task) {
@@ -1553,10 +1601,11 @@ setInterval(() => {
     try { run(); } catch { process.stderr.write(`Agent ${name}失败，其余监督继续；请核对任务状态。\n`); }
   }
 }, supervisionTickMs).unref();
-setInterval(() => {void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
-setInterval(() => {void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
+setInterval(() => {if(globalStop.paused())return;void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
+setInterval(() => {if(globalStop.paused())return;void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
 // 决策门：先投递到期提醒，再做过期回收与失联检测；任一步失败不影响其他监督器
 setInterval(() => {
+  if(globalStop.paused())return;
   try { decisionGates.claimDue(); decisionGates.tick(); }
   catch { process.stderr.write('决策门监督发生错误，请检查待办记录。\n'); }
 }, supervisionTickMs).unref();
@@ -1596,7 +1645,7 @@ export function terminalDirectory(id) {
 export const projectWorktrees = createProjectWorktrees({project:id=>assistantProject(id),permissions,dataDir,projectAtDirectory,createProject});
 export const projectGit = createProjectGit({project:id=>assistantProject(id),permissions,dataDir});
 export const projectGitSync = createProjectGitSync({project:id=>assistantProject(id),permissions,dataDir});
-export const arenaService = createArenaService(store,{project:id=>assistantProject(id),permissions,scheduling,executionControl,runBackendAvailable,dataDir,launch,stopRun,pumpTasks,recordTask:(...args)=>coordinator.recordTask(...args),recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
+export const arenaService = createArenaService(store,{globalStop,project:id=>assistantProject(id),permissions,executorPolicy,scheduling,executionControl,runBackendAvailable,dataDir,launch,stopRun,pumpTasks,recordTask:(...args)=>coordinator.recordTask(...args),recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
 export const projectGitHub = createProjectGitHub({project:id=>assistantProject(id),permissions,dataDir});
 export const sshWorkspace = createSshWorkspaceService({project:id=>assistantProject(id),permissions});
 export const sessionHandoffs = createSessionHandoffService(store, {
@@ -1606,8 +1655,14 @@ export const sessionHandoffs = createSessionHandoffService(store, {
   createAgentSessionTurn,
 });
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
+export const launchPreview=createLaunchPreview(store,{
+  assistantModel:id=>conversationModels.get('assistant',id),
+  brake:globalStop,dataDir,permissions,executorPolicy,settings:runtimeSettings,commandFor,acpProviders,flowContext:task=>flowBuilder.executionContext(task),
+  profile:id=>scheduling.profile(id),provider:(id,runtime)=>agentProviders.prepare(id,runtime,process.env,managerApiKeys()).provider,
+});
 export const directChat = createDirectChatService({
-  db, row, rows, now, dataDir, permissions, scheduling, executionControl, agentProviders,
+  globalStop,
+  db, row, rows, now, dataDir, permissions, executorPolicy, scheduling, executionControl, agentProviders,
   commandFor, piShellEnvironment, runtimeAdapters, runBackendAvailable, runtimeSettings,
   gitRoot, managerApiKeys, acpProviders, openRuntime: openCliRuntime, projectFor: assistantProject,
   redactText: value => redact(String(value ?? ''), false),
@@ -1762,7 +1817,7 @@ function delegationUnavailable(projectId){
   if(access.role!=='coordinator'||access.deny.includes('delegate')||access.allow.length&&!access.allow.includes('delegate'))reasons.push('工具策略禁止团队委派');
   return reasons.length?reasons.join('、')+'。请在协作设置检查项目权限、授权可用员工和验收命令后重试，或切换到混合模式自行处理。':null;
 }
-const assistant=createAssistantLoop({...store,checkpoints:assistantCheckpoints,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
+const assistant=createAssistantLoop({...store,globalStop,checkpoints:assistantCheckpoints,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
   defaultBot:()=>botRegistry.defaultBotId(),
   assertBot:id=>{const saved=botRegistry.get(id);if(saved.status!=='active')throw new Error('Bot 已归档，不能创建或切换对话');return saved.id;},
   botInfo:id=>{const saved=id?botRegistry.get(id):botRegistry.ensureDefault();return {id:saved.id,name:saved.name,purpose:saved.purpose,template:saved.template,status:saved.status};},
@@ -1983,7 +2038,7 @@ export const assistantChannels=createChannelRelay(store,assistant,fetch,{
   async files(id){return (await inspectTaskDelivery(id)).inspection?.files;},
 });
 notifyAssistant=id=>assistant.notify(id);
-setInterval(()=>{void assistant.tick().catch(()=>process.stderr.write('Assistant loop 监督失败\n'));},1000).unref();
+setInterval(()=>{if(globalStop.paused())return;void assistant.tick().catch(()=>process.stderr.write('Assistant loop 监督失败\n'));},1000).unref();
 // ===== 导出函数与 Agent 工具通道 =====
 // 以下导出函数供 server.mjs 调用，实现 HTTP API
 export const createAssistantSession=assistant.create;
@@ -2123,7 +2178,7 @@ export const setCoordinationInteractionMode = coordinator.setInteractionMode;
 export const editCoordinationPlan = coordinator.editPlan;
 export const runPlanningMeeting=coordinator.runPlanningMeeting;
 export const applyPlanningMeeting=coordinator.applyPlanningMeeting;
-export const workflowSettings=projectId=>({...coordinator.workflowSettings(projectId),manager:permissions.get(projectId),employees:rows('SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL').filter(e=>runBackendAvailable(e.runtime,e.id)).map(e=>({id:e.id,name:e.name,runtime:e.runtime,...permissions.get(projectId,e.id)}))});
+export const workflowSettings=projectId=>({...coordinator.workflowSettings(projectId),executors:executorPolicy.list(projectId),manager:permissions.get(projectId),employees:rows('SELECT * FROM employees WHERE enabled=1 AND deleted_at IS NULL').filter(e=>runBackendAvailable(e.runtime,e.id)).map(e=>({id:e.id,name:e.name,runtime:e.runtime,...permissions.get(projectId,e.id)}))});
 export const saveWorkflow=coordinator.saveWorkflow;
 export const autonomySettings=autonomy.settings;
 export const saveAutonomySettings=autonomy.save;
@@ -2212,7 +2267,7 @@ function autoVerifyModel(settings){
   if(!project)return;
   void modelVerification.verify(settings,project.id).catch(()=>{});
 }
-export function readiness(projectId){
+export function readiness(projectId, passive=false){
   const settings=managerSettings(),managerAvailable=managerModelAvailable();
   let verification=null;
   if(managerAvailable&&settings.model){
@@ -2220,10 +2275,10 @@ export function readiness(projectId){
     if(project){
       verification=modelVerification.statusFor(settings);
       // 没测过或配置变了：现在就自动测，界面下一轮刷新会看到「正在自动验证/已验证」
-      if(verification.state==='pending')void modelVerification.verify(settings,project.id).catch(()=>{});
+      if(!passive&&verification.state==='pending')void modelVerification.verify(settings,project.id).catch(()=>{});
     }
   }
-  return projectReadiness({project:row('SELECT * FROM projects WHERE id=?',projectId),runtimes:runtimes(),settings,managerAvailable,policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null,verification});
+  return projectReadiness({passive,project:row('SELECT * FROM projects WHERE id=?',projectId),runtimes:runtimes(),settings,managerAvailable,policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null,verification});
 }
 export const testManagerConnection = coordinator.testModelConnection;
 export const searchCoordinationMemory = memory.search;

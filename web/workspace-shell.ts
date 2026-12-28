@@ -7,7 +7,7 @@ const viewNames = ['A','B','C','IDE'] as const;
 const panels = {files:'assistant-files-toggle',git:'assistant-git-toggle',process:'assistant-details'};
 type Snapshot = {projectId:string; data:{projects:{id:string; name:string; path:string}[]}};
 
-export function mountWorkspaceShell(go:(page:string)=>void) {
+export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boolean, dismissNavigation:()=>void) {
   type ShellView=WorkspaceView|'IDE';
   let view:ShellView='A';
   let projectId:string|null=null;
@@ -18,6 +18,33 @@ export function mountWorkspaceShell(go:(page:string)=>void) {
   const assistant=element('page-assistant');
   const rail=element('workspace-rail');
   const switcher=document.querySelector<HTMLElement>('.workspace-view-switch')!;
+
+  const modeButton=element('workspace-mode');
+  const path=document.querySelector<HTMLElement>('.task-path')!;
+  element('agent-navigator-open').after(path.cloneNode(true));
+  const modeKey='apix.workspaceMode';
+  function setMode(simple:boolean){
+    const mode=simple?'simple':'pro';
+    document.body.dataset.workspaceMode=mode;
+    modeButton.textContent=simple?'专业模式':'简洁模式';
+    modeButton.title=simple?'当前为简洁模式，切换到专业模式以显示全部工具':'当前为专业模式，切换到简洁模式';
+    try{localStorage.setItem(modeKey,mode);}catch{ /* 仅本页生效 */ }
+  }
+  const preference=localStorage.getItem(modeKey);
+  setMode(preference==='simple'||(preference!=='pro'&&!legacyNavigation));
+  modeButton.onclick=()=>setMode(document.body.dataset.workspaceMode!=='simple');
+  for(const button of document.querySelectorAll<HTMLButtonElement>('[data-task-path]')){
+    button.onclick=()=>{
+      dismissNavigation();
+      if(button.dataset.taskPath==='start'){
+        navigate('A');
+        document.dispatchEvent(new Event('apix:focus-composer'));
+        return;
+      }
+      navigate('B');
+      views.selectBoardFilter(button.dataset.taskPath==='review'?'review':'all');
+    };
+  }
 
   const navigationToggle=element('ws-navigation-toggle');
   const navigationKey='apix.navigationCollapsed';

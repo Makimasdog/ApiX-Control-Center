@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
@@ -24,6 +25,7 @@ try {
   page.on('pageerror',err=>errors.push(err.message));
   await app.authorize(page);
   await page.goto(app.origin);
+  await useProfessionalMode(page);
   await page.locator('[data-mode-jump="workspace"]').click();
   const panel=page.locator('#page-workspace');
     for(const prompt of ['hello','hello again']) {

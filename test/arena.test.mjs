@@ -158,6 +158,13 @@ console.log('arena verify passed');
   const piDraftSlot = draft.slots.find((s) => s.employeeId === piEmp.id);
   assert.equal(piDraftSlot.estimateMinor, null);
   assert.equal(piDraftSlot.costSource, 'unknown');
+  const launch=await h.request('/api/execution-control/preview',{
+    path:`${baseUrl}/${draft.arena.id}/authorize`,body:{confirmed:true,snapshotHash:draft.arena.snapshotHash},
+  });
+  assert.equal(launch.targets.length,2);
+  assert.equal(launch.targets.find(item=>item.agent===piEmp.id).cwd,join(h.dir,'data','arena-worktrees',draft.arena.id,piDraftSlot.id));
+  assert.match(launch.targets.find(item=>item.agent===piEmp.id).cost,/未知/);
+  assert.match(launch.targets.find(item=>item.agent===codexEmp.id).cost,/250 USD/);
 
   // 项目隔离：其他项目不能访问该 Arena
   await h.request(`/api/projects/${otherProject.id}/arenas/${draft.arena.id}`, undefined, 400);
@@ -172,6 +179,14 @@ console.log('arena verify passed');
     snapshotHash: draft.arena.snapshotHash,
   }, 400);
   await h.request('/api/permissions', { projectId: h.projectId, subject: 'apix', mode: 'full_access', version: 2 });
+
+  const executors = `/api/projects/${h.projectId}/executors`;
+  const pi = (await h.request(`/api/projects/${h.projectId}/workflow`)).executors.find(e=>e.id===piEmp.id);
+  const revoked = await h.request(executors, {id:pi.id, version:pi.version, identity:pi.identity, authorized:false});
+  const denied = await h.request(`${baseUrl}/${draft.arena.id}/authorize`, {confirmed:true, snapshotHash:draft.arena.snapshotHash}, 400);
+  assert.match(denied.error, /执行器授权/);
+  assert.equal((await h.request('/api/snapshot')).tasks.length, snapshot.tasks.length);
+  await h.request(executors, {id:pi.id, version:revoked.version, identity:pi.identity, authorized:true});
 
   // 3. 明确授权并行启动
   await h.request(`${baseUrl}/${draft.arena.id}/authorize`, {

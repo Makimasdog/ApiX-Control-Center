@@ -511,9 +511,17 @@ export function createSessionHandoffService(store: Store, deps: SessionHandoffDe
     };
   }
 
+  function assertHandoffAllowed(sessionId: string) {
+    const task = row<{body:string}>("SELECT body FROM assistant_events WHERE session_id=? AND kind='task_started' ORDER BY id DESC LIMIT 1",sessionId);
+    if (task && JSON.parse(task.body).taskLimits) {
+      throw new ToolError('TOOL_FORBIDDEN', '任务限制：外部 Agent 无法保证当前文件和命令限制，已拒绝交接。请在主助手继续。', 'request_owner', {}, 403);
+    }
+  }
+
   async function createPreview(input: Record<string, unknown>) {
     const projectId = assertProject(input.projectId);
     const session = assertSession(projectId, input.sourceSessionId);
+    assertHandoffAllowed(session.id);
     const targetAgentId = typeof input.targetAgentId === 'string' ? input.targetAgentId : '';
     const target = deps.availableAgents().find(agent => agent.id === targetAgentId);
     if (!target) {
@@ -566,6 +574,7 @@ export function createSessionHandoffService(store: Store, deps: SessionHandoffDe
 
   function confirmAndDispatch(idRaw: unknown, input: Record<string, unknown>) {
     const record = assertHandoff(idRaw, input.projectId);
+    assertHandoffAllowed(record.source_session_id);
     if (input.confirmed !== true) {
       throw new ToolError('CONFIRMATION_REQUIRED', '请明确勾选确认后再派发给目标 Agent', 'correct_input', {}, 400);
     }

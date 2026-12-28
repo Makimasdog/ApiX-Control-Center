@@ -30,6 +30,7 @@ const assets = new Map([
   ['monaco-worker.js','web/monaco-worker.js'],
   ['vendor/marked/marked.esm.js', 'node_modules/marked/lib/marked.esm.js'],
   ['index.html', 'web/index.html'],
+  ['sandbox.html', 'web/sandbox.html'],
   ['agent-os.js', 'web/agent-os.js'],
   ['owner-login.js','web/owner-login.js'],
   ...['tokens', 'styles', 'phase4', 'director', 'coordinator', 'overview', 'desktop', 'assistant', 'design-system', 'components', 'agent-workbench', 'workflow-graph', 'flow-builder', 'knowledge', 'workspace-appearance', 'workspace-views', 'workspace-shell', 'navigation-focus', 'task-feedback', 'project-editor', 'checkpoints', 'session-handoff', 'arena', 'context-control', 'ssh-workspace', 'direct-chat', 'activity-insights', 'file-reader']

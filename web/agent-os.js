@@ -1,3 +1,5 @@
+import {launchFetch, mountLaunchControls} from './dist/web/launch-controls.js';
+mountLaunchControls();
 import {mountProjectDecisions} from './dist/web/project-decisions.js';
 import {filesController} from './dist/web/assistant.js';
 import {askToLeave, createProjectSelection} from './dist/web/project-selection.js';
@@ -49,7 +51,7 @@ settings.mcps ??= [];
 const saveSettings = () => localStorage.setItem(localKey, JSON.stringify(settings));
 
 async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const response = await launchFetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const value = await response.json();
   if (!response.ok) throw new Error(systemMessage(value.error ?? `HTTP ${response.status}`));
   return value;
@@ -84,6 +86,7 @@ function confirmAction(title, message) {
   return new Promise((resolve) => {
     const dialog = $("#confirm-dialog");
     $("#confirm-title").textContent = title;
+    $("#confirm-accept").textContent = '确认';
     $("#confirm-message").textContent = message;
     const finish = (accepted) => {
       dialog.close();
@@ -145,7 +148,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape" && navigation.querySelector(".sidebar-bottom details[open]")) return;
   if (event.key === "Escape") { event.preventDefault(); setNavigation(false, true); }
   if (event.key === "Tab") {
-    const controls = [...navigation.querySelectorAll("button, a, summary, input, select, textarea")].filter(element => !element.disabled && element.checkVisibility({visibilityProperty:true}) && (!element.closest("details:not([open])") || element.tagName === "SUMMARY"));
+    const controls = [...navigation.querySelectorAll("button, a, summary, input, select, textarea")].filter(element => element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[hidden], [inert]") && element.checkVisibility({visibilityProperty:true, opacityProperty:true}));
     const first = controls[0], last = controls.at(-1);
     const index = controls.indexOf(document.activeElement);
     if (event.shiftKey && index <= 0) { event.preventDefault(); last?.focus(); }
@@ -607,21 +610,9 @@ document.addEventListener("click", async (event) => {
     const plan = data.plans.find((item) => item.id === d.cancelPlan);
     if (plan && await confirmAction("取消未启动步骤", `计划：${plan.goal.slice(0, 180)}\n\n待审批、排队和已阻塞的步骤会取消；运行中的 外部 Agent 不受此操作影响，需要单独请求停止。`)) await mutate(`/api/director/plans/${plan.id}/cancel-pending`, {});
   }
-  else if (d.planApprove) {
-    const approval = data.approvals.find((item) => item.id === d.planApprove);
-    const selected = approval && data.tasks.find((item) => item.id === approval.task_id);
-    const destination = selected && data.projects.find((item) => item.id === selected.project_id);
-    if (approval && selected && destination) {
-      const confirmed = await confirmAction("审批计划步骤", `角色：${selected.employee_name ?? names[selected.runtime]}（${names[selected.runtime]}）\n工作目录：计划任务将创建独立 Git worktree\n项目：${destination.path}\n\n前置任务完成后才会启动此步骤。`);
-      if (confirmed) await mutate(`/api/approvals/${approval.id}`, { approved: true });
-    }
-  } else if (d.approve) {
-    const approval = data.approvals.find((item) => item.id === d.approve);
-    const selected = data.tasks.find((item) => item.id === approval?.task_id);
-    const destination = data.projects.find((item) => item.id === selected?.project_id);
-    if (!selected || !destination) return;
-    if (!(await confirmAction("审批启动外部 Agent", `外部 Agent：${selected.employee_name ?? names[selected.runtime] ?? selected.runtime}\n项目目录：${destination.path}\n任务：${selected.prompt.slice(0, 180)}\n\nAgent 将按项目和运行时的授权读取或修改文件。`))) return;
-    await mutate(`/api/approvals/${d.approve}`, { approved: true });
+  else if (d.planApprove || d.approve) {
+    const approval = data.approvals.find(item => item.id === (d.planApprove || d.approve));
+    if (approval?.status === 'pending') await mutate(`/api/approvals/${approval.id}`, {approved:true});
   } else if (d.reject) await mutate(`/api/approvals/${d.reject}`, { approved: false });
   else if (d.stop) await mutate(`/api/runs/${d.stop}/stop`, {});
   else if (d.accept || d.revise) await mutate(`/api/tasks/${d.accept ?? d.revise}/review`, { accepted: !!d.accept });
@@ -1016,10 +1007,14 @@ mountAgentNavigator(() => data, labels, async entry => {
   selectProject: id => selectProject(id),
   goPage: page => go(page),
   setView: view => {
-    const target = document.querySelector(`.workspace-view-switch [data-workspace-view-target="${view}"]`);
+    dismissNavigation();
+    const target = view === 'B'
+      ? document.querySelector('.workspace-toolbar [data-task-path="progress"]')
+      : document.querySelector(`.workspace-view-switch [data-workspace-view-target="${view}"]`);
     target?.click();
   },
   openPanel: panel => {
+    dismissNavigation();
     if (panel === "terminal") {
       $("#ws-terminal-dock-toggle")?.click();
       return;
@@ -1160,6 +1155,8 @@ function positionSidebarHistory() {
   const anchor = selected && (mode === "inline" || mode === "all") ? selected : $("#sidebar-projects-section");
   if (anchor.nextElementSibling !== sidebarHistory) anchor.after(sidebarHistory);
 }
+// 旧版每次启动都会写入布局，必须在首次写入前读取迁移标记。
+const legacyNavigation = localStorage.getItem('apix.sidebarMode') !== null || !!selectedProjectId;
 function applySidebarMode(mode) {
   const normalized = ["compact", "projects", "inline", "all"].includes(mode) ? mode : "projects";
   sidebarNav.dataset.sidebarMode = normalized;
@@ -1219,7 +1216,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 // 工作台外壳：三视图切换、导航轨、右侧面板入口与外观入口接线。
-window.apixWorkspaceShell = mountWorkspaceShell(go);
+window.apixWorkspaceShell = mountWorkspaceShell(go, legacyNavigation, dismissNavigation);
 mountTaskFeedback({
   getCurrentProjectId: () => selectedProjectId ?? '',
   selectProject: (projectId) => selectProject(projectId),

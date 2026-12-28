@@ -28,7 +28,7 @@ try{
   const endpoint='/api/agent-providers',preview=endpoint+'/preview';
   const unauthorized=await fetch(fixture.origin+preview,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseUrl,apiType:'openai-responses',version:0})});
   assert.equal(unauthorized.status,401);assert.equal(calls.length,0);
-  browser=await chromium.launch({headless:true,args:['--no-proxy-server']});
+  browser=await chromium.launch({channel:process.env.APIX_BROWSER_CHANNEL,headless:true,args:['--no-proxy-server']});
   const page=await browser.newPage({viewport:{width:1440,height:1000}});
   page.setDefaultTimeout(10000);
   page.on('pageerror',error=>errors.push(error.message));
@@ -50,6 +50,8 @@ try{
   };
   await add();await field('name').fill('Magpie');await field('apiType').selectOption('openai-responses');
   await field('baseUrl').fill(baseUrl);await field('apiKey').fill(secret);
+  await page.waitForTimeout(650);assert.equal(calls.length,0);
+  await form.locator('[data-provider-discover]').click();
   await form.locator('[data-provider-model="beta"]').waitFor();
   assert.deepEqual(calls,[{path:'/v1/models',method:'GET',authenticated:true}]);
   assert.equal((await fixture.request(endpoint)).providers.length,0);
@@ -71,6 +73,7 @@ try{
   assert.match(await page.locator('[data-provider-count]').innerText(),/3 个模型/);
   const reread=page.waitForResponse(r=>r.url().endsWith(preview));
   await page.locator(`[data-provider-edit="${saved.id}"]`).click();
+  await form.locator('[data-provider-discover]').click();
   const response=await reread;assert.equal(response.status(),200);assert(!response.request().postData().includes(secret));
   assert(!((await response.text()).includes(secret)));assert(calls.at(-1).authenticated);
   assert.equal(await field('apiKey').inputValue(),'');assert.equal(await field('model').inputValue(),'beta');
@@ -80,8 +83,10 @@ try{
   await close();await add();await field('name').fill('手填');
   await field('baseUrl').fill(baseUrl+'/slow');await field('apiKey').fill(secret);
   const slow=page.waitForResponse(r=>r.url().endsWith(preview)&&r.request().postData().includes('/slow'));
+  await form.locator('[data-provider-discover]').click();
   await Promise.race([pending,page.waitForTimeout(4000).then(()=>{throw Error('未启动慢请求');})]);
   await field('baseUrl').fill(baseUrl+'/failure');assert.equal(await field('apiKey').inputValue(),'');
+  await form.locator('[data-provider-discover]').click();
   await field('model').fill('manual');await form.locator('[data-provider-discovery-status]').filter({hasText:'401'}).waitFor();
   release();await slow;await page.waitForTimeout(150);
   assert.equal(await field('model').inputValue(),'manual');assert.equal(await form.locator('[data-provider-model]').count(),0);
@@ -100,7 +105,7 @@ try{
   const unknown=await (await switched).json();assert.equal(unknown.settings.contextWindow,null);
   assert.equal((await fixture.request(endpoint)).providers[0].model,'beta');
   assert(calls.every(c=>c.method==='GET'));assert.deepEqual(fixture.calls,[]);assert.deepEqual(errors,[]);
-  console.log('通过：严格鉴权、自动预览、暗色 390px、筛选、非首项、旧密钥、乱序、失败手填、主会话切换。推理请求 0');
+  console.log('通过：严格鉴权、显式预览、暗色 390px、筛选、非首项、旧密钥、乱序、失败手填、主会话切换。推理请求 0');
 }finally{
   release();await browser?.close();await fixture.close();provider.closeAllConnections();provider.close();
 }

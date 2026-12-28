@@ -318,6 +318,8 @@
 
 .task-feedback-toast-close {
   flex: none;
+  min-width: 40px;
+  min-height: 40px;
   border: 0;
   background: transparent;
   color: var(--text-secondary);

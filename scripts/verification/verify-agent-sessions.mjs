@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -15,6 +16,7 @@ try {
   page.on('pageerror',error=>errors.push(error.message));
   await fixture.authorize(page);
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
 
   const workspace = page.locator('#page-workspace');
   const openWorkspace = () => page.getByRole('button',{name:'外部直聊',exact:true}).click();

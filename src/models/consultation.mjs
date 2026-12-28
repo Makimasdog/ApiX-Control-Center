@@ -26,12 +26,13 @@ import {workerEnvironment} from '../infrastructure/environment.mjs';
  * @returns Claude 返回的纯文本提案
  */
 // No execution sandbox claim: this adapter removes CLI tools, hooks and project discovery.
-export function consultClaude(command,prompt,cwd,model='',managerKey='',prepared=null) {
+export function consultClaude(command,prompt,cwd,model='',managerKey='',prepared=null,watchChild=null) {
   // 构建 CLI 参数：禁用工具、禁用 MCP、禁用钩子、流式 JSON 输出
   const args=['--bare','--restricted','-p','--tools','','--disallowedTools','*','--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--settings',prepared?.consultSettings??'{"disableAllHooks":true}','--setting-sources','','--no-session-persistence','--output-format','stream-json','--verbose',...(model?['--model',model]:[])];
   const env=prepared?.env??workerEnvironment(process.env,'claude',managerKey);
   return new Promise((resolve,reject)=>{
     const child=spawn(command.executable,[...command.prefix,...args],{cwd,env,stdio:['pipe','pipe','pipe'],windowsHide:true});
+    watchChild?.(child);
     let buffer='';let answer='';let failed=false;let stderr='';let finished=false;let size=0;
     // 90 秒超时保护
     const timer=setTimeout(()=>{failed=true;stderr='规划参与者超时';child.kill();},90000);

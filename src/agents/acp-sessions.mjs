@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 import { listAcpSessions } from '../../dist/src/agents/acp-session-list.js';
 
-export function createAcpSessions({ db, now, rows, row }, { permissions, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys }) {
+export function createAcpSessions({ db, now, rows, row }, { permissions, executorPolicy, globalStop, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys }) {
   /**
    * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
    *
@@ -20,6 +20,9 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, runtime
     const provider=acpProviders.get(employee.id);
     if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
     if(permissions.decision(projectId,employee.id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能续跑','inspect_result',{},409);
+    // ACP 历史查询同样会启动适配器。
+    globalStop.assertOpen();
+    executorPolicy.assertAllowed(projectId, employee.id, employee.runtime, 'acp');
     if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
     return {project,employee,provider};
   }
@@ -53,7 +56,7 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, runtime
     const {project,employee,provider}=acpResumeScope(projectId,employeeId);
     const prepared=agentProviders.prepare(employee.id,employee.runtime,process.env,managerApiKeys());
     const bound={employeeId:employee.id,cwd:project.path,providerCommand:provider.command,providerArgs:provider.args,providerVersion:provider.version};
-    const listed=await listAcpSessions({command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});
+    const listed=await listAcpSessions({signal:globalStop.signal(),command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});
     return {listed:{cwd:project.path,loadSession:listed.loadSession,sessions:listed.sessions},bound};
   }
   /** 查询后核对：员工、项目目录、代理命令/参数/版本、授权都不能在等待期间变化。 */

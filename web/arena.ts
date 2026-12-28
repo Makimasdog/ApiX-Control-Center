@@ -1,3 +1,4 @@
+import {launchFetch} from './launch-controls.js';
 /**
  * arena.ts - Arena 并行多方案比较前端视图
  *
@@ -5,7 +6,7 @@
  * 复用现有 owner token、项目隔离、13 套语义主题变量与 390px 响应式布局。
  */
 import { escapeHtml as esc } from './html.js';
-import { toast } from './ui.js';
+import { confirmAction, toast } from './ui.js';
 
 type Employee = {
   id: string;
@@ -215,7 +216,7 @@ function statusBadge(status: string | null | undefined, map = STATUS_LABELS): st
 }
 
 async function apiJson<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, {
+  const response = await launchFetch(url, {
     ...(body === undefined ? {} : {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -563,9 +564,10 @@ function renderArenaDetail(payload: ArenaPayload): string {
         `).join('')}
         <div class="arena-cost-line" style="border-top:1px solid var(--border);padding-top:6px;">
           <span>已知合计 / 总上限</span>
-          <span><strong>${esc(formatMinor(costSummary.knownTotalMinor, costSummary.currency))}</strong> / <strong>${esc(formatMinor(costSummary.totalLimitMinor, costSummary.currency))}</strong> · 未知方案：<strong>${costSummary.unknownCount}</strong> / ${costSummary.totalSlots}</span>
+          <span><strong>${esc(costSummary.unknownCount === costSummary.totalSlots ? '暂无已知预估' : formatMinor(costSummary.knownTotalMinor, costSummary.currency))}</strong> / <strong>${esc(formatMinor(costSummary.totalLimitMinor, costSummary.currency))}</strong> · 未知方案：<strong>${costSummary.unknownCount}</strong> / ${costSummary.totalSlots}</span>
         </div>
       </div>
+      ${costSummary.unknownCount ? '<p class="arena-banner arena-banner-warn">未知费用未计入已知合计，不代表免费。总上限仅校验已知预估，实际费用可能超出上限。</p>' : ''}
       ${costSummary.exceedsBudget ? '<div class="arena-banner arena-banner-danger" style="margin-top:8px;">已知方案费用总和超过预设总上限，无法启动。</div>' : ''}
       ${isDraft ? `
         <label class="arena-check-row">
@@ -605,12 +607,12 @@ function renderArenaDetail(payload: ArenaPayload): string {
                 <td><strong>${esc(s.label)}</strong>${s.id === arena.selectedSlotId ? ' · 已选用' : ''}${!blind && s.role === 'synthesizer' ? ' <span class="arena-badge">综合</span>' : ''}</td>
                 <td>${blind ? '已隐藏' : esc(s.employeeName) + ' · ' + esc(s.runtime)}</td>
                 <td>${statusBadge(s.status)}</td>
-                <td>${statusBadge(s.testStatus ?? 'skipped', TEST_LABELS)}${s.testStatus !== 'stale' && s.testExitCode !== null ? ` <span class="arena-mono">(${s.testExitCode})</span>` : ''}</td>
+                <td>${statusBadge(s.testStatus ?? 'skipped', TEST_LABELS)}${s.testStatus !== 'stale' && s.testExitCode !== null ? ` <span class="arena-mono">退出码 ${s.testExitCode}</span>` : ''}</td>
                 <td class="arena-mono">${s.diffFingerprint ? `+${s.filesAdded} ~${s.filesModified} -${s.filesDeleted}` : '未知'}</td>
                 <td class="arena-mono">${s.diffFingerprint ? `<span class="arena-stat-add">+${s.linesAdded}</span> / <span class="arena-stat-del">-${s.linesDeleted}</span>` : '未知'}</td>
                 <td class="arena-mono">${esc(formatDuration(s.durationMs))}</td>
                 <td class="arena-mono">${esc(formatTokens(s))}</td>
-                <td class="arena-mono">${s.costReported ? esc(formatMinor(s.reportedCostMinor, s.reportedCurrency)) : '<span class="arena-muted">未知</span>'}</td>
+                <td class="arena-mono">${s.costReported ? esc(formatMinor(s.reportedCostMinor, s.reportedCurrency)) : '<span class="arena-muted">未知（未报告）</span>'}</td>
                 <td>
                   <div class="arena-actions">
                     ${s.worktreePath ? `<button type="button" class="arena-btn" data-arena-diff-slot="${esc(s.id)}">Diff</button>` : ''}
@@ -822,7 +824,7 @@ function bindEvents(container: HTMLElement): void {
     }
   });
 
-  container.addEventListener('click', (event) => {
+  container.addEventListener('click', async (event) => {
     const el = (event.target as Element).closest<HTMLElement>('[data-arena-action],[data-arena-select],[data-arena-diff-slot],[data-arena-preview-slot]');
     if (!el) return;
 
@@ -959,7 +961,12 @@ function bindEvents(container: HTMLElement): void {
 
     if (action === 'run-tests') {
       const commands = [active.arena.testCommand, ...active.arena.checks].filter(Boolean);
-      if (!window.confirm('将在各方案工作树运行本机命令，项目代码可访问本机资源。仅对可信代码确认。\n' + commands.join('\n'))) return;
+      const confirmed = await confirmAction({
+        title: '确认运行统一测试',
+        message: '将在各方案工作树运行本机命令，项目代码可访问本机资源。仅对可信代码确认。\n' + commands.join('\n'),
+        confirmLabel: '确认运行',
+      });
+      if (!confirmed || currentArena() !== active) return;
       state.busy = 'test';
       state.error = '';
       render();
@@ -1015,6 +1022,7 @@ function bindEvents(container: HTMLElement): void {
       state.error = '';
       render();
       void apiJson<ArenaPayload>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/synthesize`, {
+        slotId: crypto.randomUUID(),
         employeeId: state.synthEmployeeId,
         sourceSlotIds: [...state.synthSourceIds],
         instruction: state.synthInstruction,

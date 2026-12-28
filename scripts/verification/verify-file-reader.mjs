@@ -98,6 +98,8 @@ try {
     }
   });
 
+  const localOnly = route => new URL(route.request().url()).origin === h.origin ? route.continue() : route.abort();
+  await page.route('**/*', localOnly);
   await page.route('**/reader-harness', route => route.fulfill({
     contentType: 'text/html; charset=utf-8',
     headers: {'Content-Security-Policy': strictCsp},
@@ -345,6 +347,7 @@ try {
     const url = req.url();
     if ((url.startsWith('http://') || url.startsWith('https://')) && !url.startsWith(h.origin)) workExternal.push(url);
   });
+  await work.route('**/*', localOnly);
   await h.authorize(work);
   await work.addInitScript(id => localStorage.setItem('apix.selectedProject', id), h.projectId);
   await work.goto(h.origin);
@@ -455,6 +458,11 @@ try {
 
   // 暂存 Markdown 预览 / 源码 / 差异三态区分
   await gitPane.locator('[data-git-group="staged"] [data-git-diff-path="guide.md"]').click();
+  const addedTitle = gitReader.locator('.git-diff-line.is-add').filter({hasText: '暂存版标题V1'});
+  await addedTitle.waitFor();
+  await work.reload();
+  await addedTitle.waitFor();
+  await gitReader.locator('[data-reader-mode="preview"]').click();
   await gitReader.locator('.file-reader-markdown h1').filter({hasText: '暂存版标题V1'}).waitFor({state: 'visible'});
   await gitReader.locator('[data-reader-mode="source"]').click();
   await gitReader.locator('[data-reader-markdown-source]').waitFor({state: 'visible'});
@@ -469,6 +477,14 @@ try {
   console.log('工作台 Git 面板预览/差异与暂存索引隔离通过');
 
   // 3) 视图 C 代码审查：阅读器集成、选择不同 scope、原有暂存/取消暂存能力保留
+  await work.keyboard.press('Control+k');
+  const search = work.locator('#agent-navigator input');
+  await search.fill('这次改了哪些文件');
+  await search.press('Enter');
+  await work.locator('.wv-q-main[data-key="staged|guide.md"]').click();
+  await work.locator('.wv-c-diff [data-reader-diff-host]').filter({hasText: '暂存版标题V1'}).waitFor();
+  await work.locator('.wv-c-side').getByRole('button', {name: '返回工作台'}).click();
+  await work.locator('body[data-workspace-view="A"]').waitFor();
   await work.locator('[data-workspace-view-target="C"]:visible').first().click();
   await work.locator('[data-wv-view="C"]').waitFor({state: 'visible'});
   await work.locator('.wv-q-main[data-key="staged|sample.pdf"]').waitFor({state: 'visible'});

@@ -1,3 +1,4 @@
+import { confirmAction } from './ui.js';
 import { html } from './html.js';
 import { systemMessage } from './display-terms.js';
 import { permissionLabel, permissionShortLabel, permissionDecisionLabel, acceptanceStatusLabel } from './permission-labels.js';
@@ -166,8 +167,9 @@ const permLabels: Record<string, string> = {
 const root = document.querySelector<HTMLElement>('#page-flow-builder');
 if (root) initFlowBuilder(root);
 
+import {launchFetch} from './launch-controls.js';
 async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(
+  const response = await launchFetch(
     path,
     body === undefined
       ? undefined
@@ -378,7 +380,7 @@ function initFlowBuilder(container: HTMLElement) {
           <select data-fb-source aria-label="已成功完成的计划"></select>
           <input data-fb-new-name maxlength="100" placeholder="新模板名称" aria-label="新模板名称" />
           <button type="button" class="outline-button" data-fb-convert>转为项目模板</button>
-          <span class="coord-muted">仅复用结构和角色，逐步重新审批</span>
+          <span class="coord-muted">复用流程结构，步骤名和执行人可能变化。请核对角色并逐步重新审批。</span>
         </div>
         <div class="fb-toolbar-group fb-goal-input">
           <input data-fb-run-name maxlength="100" placeholder="本次流程名称" aria-label="本次流程名称" />
@@ -1208,14 +1210,21 @@ function initFlowBuilder(container: HTMLElement) {
       void withBusy(async () => {
         const sourcePlanId = q<HTMLSelectElement>('[data-fb-source]').value;
         const name = q<HTMLInputElement>('[data-fb-new-name]').value.trim();
-        if (!sourcePlanId || !name) throw new Error('请选择成功计划并填写新模板名称');
+        if (!sourcePlanId) throw new Error('请选择成功计划');
+        if (!name) throw new Error('请填写新模板名称');
         const target = projectId;
         const saved = await api<FlowTemplate>(`/api/projects/${encodeURIComponent(target)}/flow-templates`, {
           sourcePlanId, name, id: `reuse-${crypto.randomUUID()}`,
         });
         if (target !== projectId) return;
         templates.unshift(saved);
-        if (!window.confirm(`模板「${saved.name}」已保存。现在加载并替换当前画布吗？未保存的编辑将丢失。选择取消可保留当前草稿。`)) {
+        const replace = await confirmAction({
+          title: '加载已保存的模板',
+          message: `模板「${saved.name}」已保存。现在加载并替换当前画布吗？未保存的编辑将丢失。选择取消可保留当前草稿。`,
+          confirmLabel: '替换当前画布',
+        });
+        if (target !== projectId) return;
+        if (!replace) {
           q<HTMLSelectElement>('[data-fb-template-select]').add(new Option(`${saved.name} (v${saved.version})`, saved.id), 1);
           setNotice('模板已保存，已保留当前草稿。可稍后从模板列表加载。', 'ok');
           return;
@@ -1290,7 +1299,9 @@ function initFlowBuilder(container: HTMLElement) {
       return;
     }
     if (button.hasAttribute('data-fb-preview')) {
-      void withBusy(async () => { window.alert(preview()); });
+      void withBusy(async () => {
+        await confirmAction({ title: '流程预览', message: preview(), confirmLabel: '关闭预览' });
+      });
       return;
     }
     if (button.hasAttribute('data-fb-generate') || button.hasAttribute('data-fb-generate-run')) {
@@ -1298,7 +1309,15 @@ function initFlowBuilder(container: HTMLElement) {
       void withBusy(async () => {
         if (!projectId) throw new Error('请先选择项目');
         if (!goalDraft.trim()) throw new Error('请先输入工作流目标');
-        if (authorizeRun && activeTemplateId && !window.confirm(preview() + '\n\n确认创建新计划并按当前权限运行？')) return;
+        if (authorizeRun && activeTemplateId) {
+          const target = projectId;
+          const confirmed = await confirmAction({
+            title: '创建新计划并按当前权限运行？',
+            message: preview(),
+            confirmLabel: '创建并运行',
+          });
+          if (!confirmed || target !== projectId) return;
+        }
         const res = await api<{ run: FlowRun; launched: string[]; waitingGates: string[]; blocked: { nodeId: string; reason: string }[] }>(
           `/api/projects/${encodeURIComponent(projectId)}/flow-runs`,
           {

@@ -196,11 +196,12 @@ export function compareArenaSlots(slots) {
 export function createArenaService(
   { db, row, rows, now },
   {
+    globalStop,
     project,
     permissions,
     scheduling,
     executionControl,
-    runBackendAvailable,
+    runBackendAvailable, executorPolicy,
     dataDir,
     launch,
     stopRun,
@@ -526,7 +527,7 @@ export function createArenaService(
     return hydrateArena(created);
   }
 
-  async function spawnSlotTask(arena, slot, promptText, repo) {
+  async function spawnSlotTask(arena, slot, promptText, repo, revision) {
     const emp = getEmployee(slot.employee_id);
     if (!emp || !emp.enabled || !runBackendAvailable(emp.runtime, emp.id)) {
       throw new Error(`员工 ${emp?.name ?? slot.employee_id} 当前不可用`);
@@ -540,6 +541,7 @@ export function createArenaService(
     mkdirSync(join(arenaWorktreeRoot, arena.id), { recursive: true });
     await runGit(repo.root, ['worktree', 'add', '-b', slot.branch_name, '--', wtDir, arena.base_sha]);
 
+    if (globalStop?.state().revision !== revision) throw new Error('全局调度状态已改变，请重新确认');
     const taskId = randomUUID();
     const approvalId = randomUUID();
     const stamp = now();
@@ -592,6 +594,8 @@ export function createArenaService(
   }
 
   async function authorizeAndStart(projectId, arenaId, input = {}) {
+    globalStop?.assertOpen();
+    const revision = globalStop?.state().revision;
     if (input.confirmed !== true) throw new Error('必须明确确认授权后才能并行启动 Arena 方案');
     const proj = project(projectId);
     const arena = assertArenaBelongs(projectId, arenaId);
@@ -600,6 +604,7 @@ export function createArenaService(
     if (perm.mode === 'read_only') throw new Error('当前项目为只读权限，无法启动 Arena 执行');
 
     const rawSlots = rows('SELECT * FROM arena_slots WHERE arena_id=? ORDER BY ordinal ASC', arenaId);
+    for (const slot of rawSlots) executorPolicy.assertEmployee(projectId, slot.employee_id);
     const currentHash = buildSnapshotHash(arena, rawSlots);
     if (input.snapshotHash !== currentHash) {
       throw new Error('Arena 预检快照已变化，请刷新确认后再启动');
@@ -636,7 +641,7 @@ export function createArenaService(
 
     await Promise.allSettled(rawSlots.map(async (slot) => {
       try {
-        await spawnSlotTask(arena, slot, arena.prompt, repo);
+        await spawnSlotTask(arena, slot, arena.prompt, repo, revision);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         db.prepare('UPDATE arena_slots SET status=?,error=?,ended_at=?,updated_at=? WHERE id=?').run(
@@ -927,6 +932,10 @@ export function createArenaService(
   }
 
   async function synthesize(projectId, arenaId, input = {}) {
+    globalStop?.assertOpen();
+    const revision = globalStop?.state().revision;
+    const slotId = input.slotId ?? randomUUID();
+    if (typeof slotId !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(slotId)) throw new Error('综合方案标识无效');
     if (input.confirmed !== true) throw new Error('必须明确确认授权后才能启动综合方案 Agent');
     const proj = project(projectId);
     if (permissions.get(projectId).mode === 'read_only') {
@@ -965,7 +974,7 @@ export function createArenaService(
 
     const repo = await requireGitRepo(proj.path);
     const ordinal = allSlots.length + 1;
-    const slotId = randomUUID();
+    if (globalStop?.state().revision !== revision) throw new Error('全局调度状态已改变，请重新确认');
     const label = `综合方案 ${ordinal}`;
     const branchName = `apix/arena/${arena.id.slice(0, 8)}/synth-${ordinal}-${safeSlug(emp.runtime)}`;
     const est = resolveEstimate(employeeId, input.estimate, arena.budget_currency);
@@ -979,7 +988,7 @@ export function createArenaService(
     db.prepare('UPDATE arenas SET status=?,updated_at=? WHERE id=?').run('synthesizing', stamp, arena.id);
 
     const newSlot = assertSlotBelongs(arena.id, slotId);
-    await spawnSlotTask(arena, newSlot, synthPrompt, repo);
+    await spawnSlotTask(arena, newSlot, synthPrompt, repo, revision);
     try { pumpTasks?.(); } catch { /* 调度器继续处理 */ }
     return syncArena(projectId, arenaId);
   }

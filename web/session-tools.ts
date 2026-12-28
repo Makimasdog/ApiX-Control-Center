@@ -5,7 +5,7 @@ type Task = {id:string; project_id:string; conversation_id:string|null; employee
 type Snapshot = {
   conversations:{id:string; project_id:string; title:string}[];
   tasks:Task[];
-  agentConnections:{id:string; name:string; available:boolean; backend:string; requiresFullAccess?:boolean}[];
+  agentConnections:{id:string; name:string; available:boolean; backend:string; executorAccess?:{defaultAuthorized:boolean;projects:Record<string,boolean>}; requiresFullAccess?:boolean}[];
   sessionPolicies:{project_id:string; subject:string; mode:string}[];
   taskImports:{task_id:string}[];
 };
@@ -23,6 +23,8 @@ export function supportsDirectChat(agent:Snapshot['agentConnections'][number]){
 export function sessionAccess(data:Snapshot,projectId:string,agentId:string){
   const agent = data.agentConnections.find(a=>a.id===agentId);
   if(!agent?.available) return {enabled:false,label:agentId?'外部 Agent 不可用':'请选择 外部 Agent'};
+  const access=agent.executorAccess;
+  if(access && !(access.projects[projectId] ?? access.defaultAuthorized))return {enabled:false,label:'未获本项目授权，请到「项目执行方式 → 执行器授权」核对'};
   const modes = data.sessionPolicies?.filter(p=>p.project_id===projectId && (p.subject==='apix' || p.subject===agentId)).map(p=>p.mode);
   if(!modes) return {enabled:false,label:'等待权限信息'};
   if(modes.includes('read_only')) return {enabled:false,label:'只读，无法提交'};

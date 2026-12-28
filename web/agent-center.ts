@@ -1,3 +1,4 @@
+import {buildSupersededSet, isTaskNeedsMine, taskStatusLabel} from './task-recovery-model.js';
 import {html} from './html.js';
 
 type Project = {id:string;name:string};
@@ -9,10 +10,10 @@ type Snapshot = {
   messages:{id:string;project_id:string;task_id:string|null;from_agent:string;to_agent:string;payload:unknown;status:string;created_at:string}[];
 };
 type Action = {id:string;title:string;action:string;interactionId?:string};
-type Goal = {id:string;title:string;derivedStatus:string;discussionIssue?:string};
+type Goal = {plan_id?:string|null;id:string;title:string;derivedStatus:string;discussionIssue?:string};
 type Gateway = {unread:number;runs:{id:string;rule_name:string;message:string;read_at:number|null;created_at:number}[]};
 type Target = {taskId:string;runId?:string}|{assistant:{id:string;approval:boolean;delivery:boolean}}|{goal:string}|{page:'overview'};
-type Row = {project:string;title:string;summary:string;target:Target;approval?:string;plan?:boolean;read?:string;pending?:number};
+type Row = {needsApproval?:boolean;aggregatePlan?:string;board?:boolean;project:string;title:string;summary:string;target:Target;approval?:string;plan?:boolean;read?:string;};
 const actions:Record<string,string>={approve:'操作待审批',answer:'等待回答',inspect:'需检查',review:'交付待审阅',model_config:'模型待配置'};
 const goals:Record<string,string>={clarifying:'等待澄清',ready:'需求待确认',plan_review:'计划待审查',awaiting_acceptance:'待验收',attention:'需检查',model_blocked:'模型不可用'};
 const gatewayPath=(id:string)=>`/api/projects/${encodeURIComponent(id)}/gateway`;
@@ -39,7 +40,7 @@ async function projectInbox({id}:Project){
   }
   if(coordination.status==='fulfilled')for(const goal of coordination.value){
     const summary=goals[goal.discussionIssue??goal.derivedStatus];
-    if(summary)decisions.push({project:id,title:goal.title,summary,target:{goal:goal.id}});
+    if(summary)decisions.push({project:id,title:goal.title,summary,aggregatePlan:!goal.discussionIssue&&['attention','awaiting_acceptance'].includes(goal.derivedStatus)?goal.plan_id??undefined:undefined,target:{goal:goal.id}});
   }
   if(gateway.status==='fulfilled')for(const run of gateway.value.runs){
     messages.push({project:id,title:run.message,summary:`${run.rule_name} · ${new Date(run.created_at).toLocaleString()}`,
@@ -49,7 +50,7 @@ async function projectInbox({id}:Project){
     incomplete:[assistant,coordination,gateway].some(result=>result.status==='rejected')};
 }
 
-function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<typeof projectInbox>>>,labels:Record<string,string>){
+export function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<typeof projectInbox>>>,labels:Record<string,string>){
   const projects=new Map(data.projects.map(p=>[p.id,p.name]));
   const tasks=new Map(data.tasks.filter(t=>projects.has(t.project_id)).map(t=>[t.id,t]));
   const agents=new Map(data.employees.map(e=>[e.id,e.name]));
@@ -59,22 +60,21 @@ function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<typeof proj
   const approvals=new Map(data.approvals.filter(a=>a.status==='pending').map(a=>[a.task_id,a.id]));
   const activity:Row[]=[],decisions:Row[]=[],messages:Row[]=[];
   let unread=0;
-  const active=(task:Task)=>Number(['running','stopping'].includes(runs.get(task.id)?.status??task.status));
+  const superseded=buildSupersededSet([...tasks.values()]);
+  const pendingPlans=new Set<string>();
+  const active=(task:Task)=>Number(['running','stopping'].includes(task.status));
   for(const task of [...tasks.values()].sort((a,b)=>active(b)-active(a))){
     const run=runs.get(task.id);
-    const summary=[task.employee_name??task.runtime,labels[task.status]??task.status,
-      run&&`Run ${run.id.slice(0,8)} · ${labels[run.status]??run.status}`,run?.runtime_phase].filter(Boolean).join(' · ');
+    const summary=[task.employee_name??task.runtime,taskStatusLabel(task.status),
+      run&&`Run ${run.id.slice(0,8)} · ${run.status==='completed'?'已结束':labels[run.status]??run.status}`,run?.runtime_phase].filter(Boolean).join(' · ');
     const row={project:task.project_id,title:task.prompt,summary,target:{taskId:task.id}};
     activity.push({...row,target:run&&!task.conversation_id?{taskId:task.id,runId:run.id}:row.target});
-    const approval=approvals.get(task.id);
-    if(approval&&task.status==='awaiting_approval')decisions.push({...row,approval,plan:!!task.plan_id});
-  }
-  for(const run of data.runs){
-    const task=tasks.get(run.task_id);
-    if(!task||!run.pending_interactions)continue;
-    decisions.push({project:task.project_id,title:task.prompt,pending:run.pending_interactions,
-      summary:`${task.employee_name??task.runtime} · Run ${run.id.slice(0,8)} · ${run.pending_interactions} 项待交互`,
-      target:{taskId:task.id,runId:run.id}});
+    if(!isTaskNeedsMine(task,run,superseded))continue;
+    if(task.plan_id)pendingPlans.add(task.plan_id);
+    const approval=task.status==='awaiting_approval'?approvals.get(task.id):undefined;
+    const count=task.status==='running'?run?.pending_interactions:0;
+    decisions.push({...row,board:true,needsApproval:task.status==='awaiting_approval',approval,plan:!!task.plan_id,
+      summary:count?summary+' · '+count+' 项待交互':summary});
   }
   for(const m of data.messages){
     if(!projects.has(m.project_id))continue;
@@ -86,14 +86,15 @@ function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<typeof proj
       read:seen?undefined:key,target:m.task_id&&tasks.get(m.task_id)?.project_id===m.project_id?{taskId:m.task_id}:{page:'overview'}});
   }
   for(const inbox of inboxes.values()){
-    decisions.push(...inbox.decisions);
+    decisions.push(...inbox.decisions.filter(row=>!row.aggregatePlan||!pendingPlans.has(row.aggregatePlan)));
     messages.push(...inbox.messages);
     unread+=inbox.unread;
   }
   messages.sort((a,b)=>Number(!!b.read)-Number(!!a.read));
-  const pending=decisions.reduce((total,item)=>total+(item.pending??1),0);
-  const running=[...runs.values()].filter(r=>r.status==='running').length;
-  return {projects,lists:[activity,decisions,messages],pending,unread,running};
+  const pending=decisions.length;
+  const approvalsDue=decisions.filter(row=>row.needsApproval||('assistant' in row.target&&row.target.assistant.approval)).length;
+  const running=[...tasks.values()].filter(r=>r.status==='running').length;
+  return {projects,lists:[activity,decisions,messages],pending,unread,running,approvalsDue};
 }
 
 export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promise<boolean>,api:(path:string,body:object)=>Promise<unknown>,jump:(project:string,target:Target)=>void){
@@ -124,12 +125,11 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
       list.replaceChildren();nav.replaceChildren();signature='';rows=[];
       status.textContent='快照不可用，正在重试';return;
     }
-    const {projects,lists,pending,unread,running}=collect(snapshot,inboxes,labels);
+    const {projects,lists,pending,unread,running,approvalsDue}=collect(snapshot,inboxes,labels);
     const incomplete=inboxes.size!==projects.size||[...inboxes.values()].some(i=>i.incomplete);
-    const total=pending+unread;
     if(incomplete)delete trigger.dataset.pending;
-    else trigger.dataset.pending=String(total);
-    label.textContent=total?`任务中心 · 待处理 ${total}${incomplete?' +':''}`:incomplete?'任务中心 · 部分数据':'任务中心';
+    else trigger.dataset.pending=String(pending);
+    label.textContent=['任务中心',pending?'待办 '+pending:'',approvalsDue?'其中待审批 '+approvalsDue:'',unread?'未读 '+unread:'',incomplete?'部分数据':''].filter(Boolean).join(' · ');
     if(!dialog.open)return;
     filters.hidden=false;
     const nextProjects=html`<option value="">全部项目</option>`+[...projects].map(([id,name])=>html`<option value="${id}">${name}</option>`).join('');
@@ -156,17 +156,17 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     readAllButton.hidden=!(tab===2&&(readAllBusy||hasUnreadVisible));
     readAllButton.disabled=readAllBusy||!hasUnreadVisible;
     readAllButton.textContent=readAllBusy?'标记中...':'全部已读';
-    status.textContent=readNotice||(incomplete?'部分待办或提醒尚不可用，计数仅含已加载项':`自动刷新 · ${projects.size} 个项目`);
+    status.textContent=readNotice||(incomplete?'部分待办或提醒尚不可用，计数仅含已加载项':`全部 ${projects.size} 个项目 · 待办按任务或独立事项计数，待审批含任务启动与主助手操作请求`);
     const next=JSON.stringify([tab,projectFilter,query,rows,[...projects]]);
     if(signature===next)return;
     signature=next;
     const emptyText=allRows.length?'无匹配事项':['暂无任务','暂无待处理事项','暂无消息'][tab]!;
     list.innerHTML=rows.map((row,i)=>{
-      const approval=row.plan?html`<button class="primary-button" data-plan-approve="${row.approval}">审查步骤</button>`:html`<button class="primary-button" data-approve="${row.approval}">审查并启动</button>`;
+      const approval=row.plan?html`<button class="primary-button" data-plan-approve="${row.approval}">审查步骤启动请求</button>`:html`<button class="primary-button" data-approve="${row.approval}">审查启动请求</button>`;
       return html`<article><strong>${projects.get(row.project)}</strong> · <small>${row.summary}${tab===2?(row.read?' · 未读':' · 已读'):''}</small><p>${row.title}</p><footer>`
         +(row.approval?approval+html`<button class="outline-button" data-reject="${row.approval}">拒绝</button>`:'')
         +(row.read?html`<button class="outline-button" data-read="${i}">标为已读</button>`:'')
-        +html`<button class="text-action" data-jump="${i}">${'page' in row.target?'打开项目':'查看详情'}</button></footer></article>`;
+        +html`<button class="text-action" data-jump="${i}">${row.board?'去看板处理':'page' in row.target?'打开项目':'查看详情'}</button></footer></article>`;
     }).join('')||html`<p>${emptyText}</p>`;
   }
   async function load(){
@@ -180,12 +180,11 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   projectSelect.addEventListener('change',()=>{projectFilter=projectSelect.value;readNotice='';list.scrollTop=0;render();});
   searchInput.addEventListener('input',()=>{searchQuery=searchInput.value;readNotice='';list.scrollTop=0;render();});
   document.addEventListener('apix:snapshot',((event:CustomEvent<{data:Snapshot}>)=>{
-    const changed=snapshot?.tasks!==event.detail.data.tasks;
     snapshot=event.detail.data;
     const ids=JSON.stringify(snapshot.projects.map(p=>p.id));
     if(scope!==ids){scope=ids;inboxes.clear();updated=0;}
     if(Date.now()-updated>(dialog.open?10000:60000))void load();
-    if(changed)render();
+    render();
   }) as EventListener);
   window.addEventListener('storage',event=>{if(event.key?.startsWith('apix.agentRead.'))render();});
   document.addEventListener('apix:snapshot-error',()=>{version++;snapshot=undefined;scope='';inboxes.clear();render();});
@@ -217,7 +216,10 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
       try{if(await refresh())await load();}finally{button.disabled=false;}
     }
     if(d.tab){readNotice='';tab=Number(d.tab);list.scrollTop=0;render();}
-    if(d.jump){const row=rows[Number(d.jump)]!;dialog.close();jump(row.project,row.target);}
+    if(d.jump){const row=rows[Number(d.jump)]!;dialog.close();
+      if(row.board&&'taskId' in row.target&&document.getElementById('workspace-views')){
+        document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail:{projectId:row.project,taskId:row.target.taskId}}));
+      }else jump(row.project,row.target);}
     if('readAll' in d){
       if(readAllBusy)return;
       const targets=rows.filter(row=>row.read);

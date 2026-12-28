@@ -165,6 +165,7 @@ export function createDirectChatService(deps) {
     if (backend === 'acp' && !provider) fail('请先在外部连接中配置 ACP 代理');
     const command = provider ? { executable: provider.command, prefix: provider.args, protocol: 'acp' } : commandFor(agent.runtime);
     if (!command || !runBackendAvailable(agent.runtime, agent.id)) fail('所选外部 Agent 的 CLI 当前不可用');
+    const identity = deps.executorPolicy.assertAllowed(projectId, agent.id, agent.runtime, backend);
     const decision = permissions.decision(projectId, agent.id);
     if (decision === 'deny') fail('当前项目或 Agent 为只读权限，无法发送消息');
     if (decision === 'ask' && command.protocol === 'amp') fail('Amp 非交互模式不支持逐次确认，请调整权限或更换 Agent');
@@ -174,7 +175,7 @@ export function createDirectChatService(deps) {
     if (threadId && row('SELECT fingerprint FROM external_chat_acp_bindings WHERE thread_id=?', threadId)?.fingerprint !== fingerprint) {
       fail('直聊工作目录或代理配置已变化，请新建对话', 409);
     }
-    return { agent, command, decision, fingerprint, env: provider?.env };
+    return { agent, command, decision, fingerprint, env: provider?.env, identity, backend };
   }
 
   function safeText(value, limit = 1500) {
@@ -248,6 +249,7 @@ export function createDirectChatService(deps) {
   }
 
   async function startTurn(turnId) {
+    if (deps.globalStop?.paused()) return false;
     const turn = row('SELECT * FROM external_chat_turns WHERE id=?', turnId);
     if (!turn || turn.status !== 'queued') return false;
     for (const active of activeHandles.values()) {
@@ -308,7 +310,7 @@ export function createDirectChatService(deps) {
     try {
       const acp = usable.command.protocol === 'acp';
       const skipGit = !acp && turn.runtime === 'codex' ? !(await gitRoot(project.path)) : false;
-      if (row('SELECT status FROM external_chat_turns WHERE id=?', turn.id)?.status !== 'queued') {
+      if (deps.globalStop?.paused() || row('SELECT status FROM external_chat_turns WHERE id=?', turn.id)?.status !== 'queued') {
         scheduling.settle(reservationId, null, true);
         return false;
       }
@@ -345,6 +347,7 @@ export function createDirectChatService(deps) {
       };
       // 不声明 loadSession 的代理每轮新建，沿用同一直聊最近已完成的公开上下文。
       const probe = {};
+      deps.executorPolicy.assertAllowed(turn.project_id, turn.agent_id, turn.runtime, usable.backend, usable.identity);
       handle = acp ? openAcpRuntime(input, summary => { probe.loadSession = summary.loadSession; }) : openRuntime(input);
       const active = {
         id: turn.id, threadId: turn.thread_id, projectId: turn.project_id, agentId: turn.agent_id, runtime: turn.runtime,
@@ -693,6 +696,7 @@ export function createDirectChatService(deps) {
   }
 
   async function sendMessage(projectId, body) {
+    deps.globalStop?.assertOpen();
     if (!body || typeof body !== 'object') fail('请求格式无效');
     const content = validatePrompt(body.content);
     const requestId = typeof body.requestId === 'string' && body.requestId.length <= 80 ? body.requestId : null;
@@ -748,6 +752,7 @@ export function createDirectChatService(deps) {
   }
 
   function approveTurn(projectId, turnId, approved) {
+    if (approved) deps.globalStop?.assertOpen();
     const turn = getTurnInProject(projectId, turnId);
     if (turn.status !== 'awaiting_approval') fail('本轮不在等待审批状态');
     if (approved !== true) {
@@ -794,6 +799,7 @@ export function createDirectChatService(deps) {
   }
 
   function retryTurn(projectId, turnId) {
+    deps.globalStop?.assertOpen();
     const turn = getTurnInProject(projectId, turnId);
     if (!RETRYABLE_TURNS.has(turn.status)) fail('只有失败、已停止或状态未知的轮次可以重试');
     const active = activeHandles.get(turn.id);
@@ -883,6 +889,12 @@ export function createDirectChatService(deps) {
     scheduleFlush();
   }
 
+  function revokePending(projectId, agentId) {
+    const pending = rows(`SELECT id,thread_id,assistant_message_id FROM external_chat_turns
+      WHERE project_id=? AND agent_id=? AND status IN ('queued','awaiting_approval')`, projectId, agentId);
+    for (const turn of pending) markUnstartedFailure(turn, '执行器授权已撤销，请在「项目执行方式 → 执行器授权」重新核对后重试');
+  }
+
   async function close() {
     const active = [...activeHandles.values()];
     for (const entry of active) {
@@ -893,7 +905,7 @@ export function createDirectChatService(deps) {
   }
 
   return {
-    listThreads, getThread, sendMessage, approveTurn, answerPermission, stopTurn, retryTurn, streamThread, close,
+    listThreads, getThread, sendMessage, approveTurn, answerPermission, stopTurn, retryTurn, streamThread, revokePending, close,
     isActive: turnId => activeHandles.get(turnId)?.handle.isActive() ?? false,
   };
 }

@@ -1,5 +1,8 @@
+import {launchFetch} from './launch-controls.js';
 import { dispatchPanel, type DispatchOption } from './dispatch-recommendations.js';
+import {taskStatusLabel, isTaskNeedsMine, buildSupersededSet} from './task-recovery-model.js';
 import {html} from './html.js';
+import {executorControls, type Executor} from './executor-policy.js';
 import {confirmAction} from './ui.js';
 import {systemMessage} from './display-terms.js';
 import {createWorkflowGraph} from './workflow-graph.js';
@@ -40,13 +43,13 @@ interface Session {
 }
 interface Delivery {nativeRecovery?:boolean;taskId:string;status:string;workspacePath?:string;inputCommit?:string;deliveryCommit?:string;error?:string;inspection?:{fingerprint:string|null;files:string[];conflicts:string[];preview:string;previewTruncated?:boolean};handoff?:{status:string;report:{error?:string}};latestRun?:{id:string;status:string;pid:number|null};processMayExist:boolean|null;managedActive:boolean;recoveryFingerprint:string|null;sourceHead?:string|null}
 interface ExecutionPolicy {projectLimit:number;employeeLimit:number;paused:boolean;version:number;runtimePauses:{runtime:string;reason:string}[]}
-interface Snapshot { projects:{id:string;name:string}[]; employees:{id:string;name:string;runtime:string}[]; artifacts:{id:string;run_id:string;content:string}[]; runs:{id:string;task_id:string}[] }
+interface Snapshot { projects:{id:string;name:string}[]; employees:{id:string;name:string;runtime:string}[]; artifacts:{id:string;run_id:string;content:string}[]; runs:{id:string;task_id:string;status:string;runtime_phase?:string;pending_interactions?:number}[] }
 const root = document.querySelector<HTMLElement>('#page-coordinator')!;
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => (root.querySelector<T>(selector) ?? document.querySelector<T>(selector))!;
 let snapshot: Snapshot = {projects:[],employees:[],artifacts:[],runs:[]};
 let projectId = ''; let sessionId = ''; let current: Session | null = null; let loading = false; let reloading = false; let editingBrief = false; let planKey = ''; let draft: Step[] = []; let reloadVersion = 0;
 let streaming = false; let isComposing = false;
-type Workflow={enabled:boolean;version:number;employeeIds:string[];manager:Policy;employees:{id:string;name:string;runtime:string;version:number}[]};
+type Workflow={executors:Executor[];enabled:boolean;version:number;employeeIds:string[];manager:Policy;employees:{id:string;name:string;runtime:string;version:number}[]};
 let workflow:Workflow|null=null;
 let autonomyPolicy:AutonomyPolicy|null=null;
 const messageDrafts = new Map<string,string>();
@@ -59,7 +62,7 @@ let deliveryRequest=0;
 const fields = [['goal','目标'],['scope','范围与边界'],['constraints','约束'],['deliverable','交付物'],['acceptance','验收标准']];
 const statuses: Record<string,string> = {clarifying:'澄清中',ready:'待确认需求',plan_review:'待审查计划',running:'执行中',awaiting_acceptance:'待验收',completed:'已验收',attention:'等待你确认',cancelled:'已取消',awaiting_approval:'待批准',queued:'排队中',failed:'失败',blocked:'已阻塞',accepted:'已验收',stopping:'正在停止',unknown:'状态未知',needs_revision:'需要修改'};
 async function api<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path,body === undefined ? undefined : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const r = await launchFetch(path,body === undefined ? undefined : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data = await r.json(); if (!r.ok) throw new Error(systemMessage(data.error ?? `HTTP ${r.status}`)); return data as T;
 }
 function notice(message: string, error = false) { for(const target of [$('#coord-notice'),$('#settings-notice')]){target.textContent=message;target.classList.toggle('error',error);} }
@@ -207,7 +210,7 @@ let setupUpdated=0;let setupRequest=0;
 async function refreshReadiness(force=false){
   if(!force && Date.now()-setupUpdated<15000)return;
   setupUpdated=Date.now();const version=++setupRequest;const selected=projectId;
-  try{const result=await api<Readiness>('/api/readiness?projectId='+encodeURIComponent(selected));if(version===setupRequest && selected===projectId && !$('#desktop-readiness').contains(document.activeElement)){
+  try{const result=await api<Readiness>('/api/readiness?passive=1&projectId='+encodeURIComponent(selected));if(version===setupRequest && selected===projectId && !$('#desktop-readiness').contains(document.activeElement)){
       const expanded=$<HTMLDetailsElement>('#desktop-readiness details')?.open??false;
       $('#desktop-readiness').innerHTML=readinessView(result);$<HTMLDetailsElement>('#desktop-readiness details').open=expanded;
     }}
@@ -291,9 +294,20 @@ function renderWorkflow(next:Workflow){
   section.dataset.renderedProject=projectId;
   $('#desktop-capabilities').textContent=`${workflow.manager.mode==='full_access'?'工具已开启':workflow.manager.mode==='read_only'?'只读工具':'工具待授权'} · ${workflow.enabled?'自动协作':'计划待审'}`;
   $('#desktop-workflow').innerHTML=html`<h3>项目执行方式</h3><p>普通任务和测试直接在“主对话”中运行，无需先配置角色或开启多角色协作。${permissionShortLabels.full_access}允许当前项目文件修改、命令和测试；现有预算继续生效。更改方式会使旧执行授权失效。</p><form id="project-execution" data-settings-managed><label>执行方式<select name="mode">` + (modeOptions(workflow.manager.mode)) + html`</select></label><button class="outline-button">保存执行方式</button></form><details><summary>多角色自动协作（高级，可选）</summary><h3>${workflow.enabled?'自动协作已开启':'按计划审查'}</h3><p>${workflow.enabled?'明确任务会自动规划和派发；自主交付开启时按授权实测、自审及返工，其他目标完成后等待你验收。':'明确工作请求会生成待审计划；开启自动协作后按授权派发。'}</p><form id="desktop-automation">` + (workflow.enabled?'':html`<p>确认后，ApiX 和勾选的角色将获得本项目完全访问权限，可读写文件、运行命令并产生模型费用。暂停自动协作不会撤销执行权限。</p>` + (workflow.employees.map(e=>html`<label><input type="checkbox" name="employee" value="${e.id}">${e.name} · ${e.runtime}</label>`).join('')||'<button type="button" data-team-roles class="text-action">在团队中配置角色</button><button type="button" data-connect-worker class="text-action">接入外部 Agent</button>')) + html`<button class="outline-button" ${!workflow.enabled&&!workflow.employees.length?'disabled':''}>${workflow.enabled?'暂停自动安排':'授权并开启自动协作'}</button></form></details>`;
+  section.insertAdjacentHTML('beforeend',executorControls(workflow.executors));
 }
 $('#desktop-workflow').addEventListener('click',event=>{
   const target=event.target as HTMLElement;
+  const button=target.closest<HTMLButtonElement>('[data-executor]');
+  if(button && $('#desktop-workflow').dataset.renderedProject===projectId){
+    const executor=workflow?.executors.find(e=>e.id===button.dataset.executor);
+    if(!executor)return;
+    const {id,name,identity,version,executable}=executor;
+    const authorized=button.dataset.allow==='yes';
+    if(authorized && !window.confirm(`允许 ${name} 在本项目执行任务和直聊？可能修改文件、运行命令并产生费用。\n${executable}`))return;
+    void action(async()=>{await api(`/api/projects/${projectId}/executors`,{id,identity,version,authorized});},authorized?'本项目已授权':'已撤销后续执行授权');
+    return;
+  }
   if(target.closest('[data-team-roles]'))$('#team-roles-open').click();
   if(target.closest('[data-connect-worker]')){
     $('#external-agents-open').click();
@@ -303,7 +317,7 @@ $('#desktop-workflow').addEventListener('click',event=>{
 $('#desktop-workflow').addEventListener('submit',event=>{event.preventDefault();const form=event.target as HTMLFormElement;trackSettingsSave(form,action(async()=>{if(form.id==='project-execution'){await api('/api/permissions',{projectId,subject:'apix',mode:new FormData(form).get('mode'),version:workflow!.manager.version});document.dispatchEvent(new CustomEvent('apix:settings-saved',{detail:{section:'execution',form}}));return;}const selected=new FormData(form).getAll('employee');
   if(!workflow!.enabled&&!selected.length)throw new Error('请选择至少一位要授权的角色');
   await api(`/api/projects/${projectId}/workflow`,{version:workflow!.version,enabled:!workflow!.enabled,approved:!workflow!.enabled,managerVersion:workflow!.manager.version,employees:workflow!.employees.filter(e=>selected.includes(e.id)).map(e=>({id:e.id,version:e.version}))});document.dispatchEvent(new CustomEvent('apix:settings-saved',{detail:{section:'execution',form}}));}));});
-meetingSection.addEventListener('submit',event=>{event.preventDefault();void action(async()=>{const form=event.target as HTMLFormElement;const v=new FormData(form);const participants=[...form.querySelectorAll<HTMLInputElement>('[data-participant]:checked')].map(e=>({employeeId:e.value,estimateMinor:v.get('cap:'+e.value)===''?null:Number(v.get('cap:'+e.value))}));await api(`/api/coordination/sessions/${sessionId}/planning-meetings`,{revision:current!.revision,planVersion:current!.planVersion,approved:v.has('approved'),participants,previousId:v.get('previousId')||undefined});});});
+meetingSection.addEventListener('submit',event=>{event.preventDefault();void action(async()=>{const form=event.target as HTMLFormElement;const v=new FormData(form);const participants=[...form.querySelectorAll<HTMLInputElement>('[data-participant]:checked')].map(e=>({employeeId:e.value,estimateMinor:v.get('cap:'+e.value)===''?null:Number(v.get('cap:'+e.value))}));await api(`/api/coordination/sessions/${sessionId}/planning-meetings`,{meetingId:crypto.randomUUID(),revision:current!.revision,planVersion:current!.planVersion,approved:v.has('approved'),participants,previousId:v.get('previousId')||undefined});});});
 meetingSection.addEventListener('click',event=>{const el=(event.target as Element).closest<HTMLElement>('[data-apply-meeting]');if(el)void action(async()=>{await api(`/api/coordination/sessions/${sessionId}/planning-meetings/apply`,{revision:current!.revision,planVersion:current!.planVersion,meetingId:el.dataset.applyMeeting});planKey='';});});
 const updateModel=conversationModelPicker(root.querySelector<HTMLElement>('#coord-conversation-model')!);
 const workflowGraph=createWorkflowGraph($('#coord-tasks'),{
@@ -332,13 +346,19 @@ function render(s: Session) {
   const finished=automaticQuality?undefined:s.tasks.find(t=>t.status==='completed');
   const queued=s.tasks.filter(t=>t.status==='queued');const queueReasons=[...new Set(queued.map(t=>t.queue_reason||'等待调度复核'))];
   const attentionReason=s.autonomy?.state==='attention'?s.autonomy.reason:s.tasks.find(t=>['failed','blocked','unknown','needs_revision','rejected'].includes(t.status))?.result;
-  activity.innerHTML=html`<div><strong>${statuses[s.derivedStatus]??s.derivedStatus}</strong><span>${s.tasks.filter(t=>t.status==='running').length} 个执行中 · ${queued.length} 个排队 · ${s.tasks.filter(t=>t.status==='completed').length} 个${automaticQuality?'等待自动检查':'待验收'}</span>` + (attentionReason?html`<p>${String(attentionReason).slice(0,500)}</p>`:'') + (queueReasons.map(r=>html`<p>${r}</p>`).join('')) + (queued.length?'<button class="outline-button" data-queue-settings>查看执行暂停与账户阻塞</button>':'') + html`</div>` + (s.status==='plan_review'?'<button class="outline-button" data-review-plan>检查计划与阻塞原因</button>':finished?html`<button class="outline-button" data-delivery="${finished.id}">查看变更并验收</button>`:'');
+  const superseded=buildSupersededSet(s.tasks);
+  const pendingTasks=s.tasks.filter(t=>!(automaticQuality&&t.status==='completed')&&isTaskNeedsMine(t,snapshot.runs.find(run=>run.task_id===t.id),superseded));
+  activity.onclick=event=>{
+    const taskId=(event.target as Element).closest<HTMLElement>('[data-process-task]')?.dataset.processTask;
+    if(taskId)document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail:{taskId,projectId:s.project_id}}));
+  };
+  activity.innerHTML=html`<div><strong>${statuses[s.derivedStatus]??s.derivedStatus}</strong><span>${s.tasks.filter(t=>t.status==='running').length} 个执行中 · ${queued.length} 个排队 · ${s.tasks.filter(t=>t.status==='completed').length} 个${automaticQuality?'等待自动检查':'待验收'} · ${pendingTasks.length} 个需我处理（含 ${pendingTasks.filter(t=>t.status==='awaiting_approval').length} 个待审批）</span>` + pendingTasks.map(t=>html`<button type="button" class="outline-button" data-process-task="${t.id}">处理步骤 ${s.tasks.indexOf(t)+1} · ${taskStatusLabel(t.status)}</button>`).join('') + (attentionReason?html`<p>${String(attentionReason).slice(0,500)}</p>`:'') + (queueReasons.map(r=>html`<p>${r}</p>`).join('')) + (queued.length?'<button class="outline-button" data-queue-settings>查看执行暂停与账户阻塞</button>':'') + html`</div>` + (s.status==='plan_review'?'<button class="outline-button" data-review-plan>检查计划与阻塞原因</button>':finished?html`<button class="outline-button" data-delivery="${finished.id}">查看变更并验收</button>`:'');
   $('#desktop-stop').hidden=!s.tasks.some(t=>['running','queued','awaiting_approval','stopping'].includes(t.status));
   if(s.scheduling)schedulingUI.render(projectId,s.scheduling,snapshot.employees);
   if(!meetingSection.contains(document.activeElement)){
     const expanded=[...meetingSection.querySelectorAll<HTMLDetailsElement>('details[open]')].map(d=>d.querySelector('summary')?.textContent);
     const meetings=s.planningMeetings??[];const active=meetings.filter(m=>m.plan_id===s.plan_id);const first=active.find(m=>m.round===1);
-    meetingSection.innerHTML=html`<h3>规划会议</h3><p>参与者独立提出可领取的步骤、依据与风险。当前支持 Pi 和具有 bare/restricted 模式的 Claude CLI；Pi 可配置不同模型。Codex 等其他 CLI 尚未验证。会议建议不等于执行审批。</p>` + (s.status==='plan_review'?html`<form data-meeting>` + (snapshot.employees.filter(e=>['pi','claude'].includes(e.runtime)).map(e=>html`<label><input type="checkbox" data-participant value="${e.id}">${e.name}<input name="cap:${e.id}" type="number" min="0" step="1" aria-label="${e.name} 会议费用上界" placeholder="费用上界，未知留空"></label>`).join('')||'<p>没有支持此会议模式的角色。</p>') + (first && !active.some(m=>m.round===2) && first.body.disagreements.length?html`<label><input type="checkbox" name="previousId" value="${first.id}">针对上一轮分歧进行第二轮</label>`:'') + html`<label><input type="checkbox" name="approved" required>批准以上参与者与本次会议费用预留（最多三位）</label><button class="outline-button" ${s.busy?'disabled':''}>召开规划会议</button></form>`:'') + (meetings.map(m=>html`<details><summary>第 ${m.round} 轮 · ${m.status}${m.plan_id!==s.plan_id?' · 历史计划':''}</summary><p>${m.body.minutes}</p>` + (m.body.proposals.map(p=>html`<article><strong>${snapshot.employees.find(e=>e.id===p.employeeId)?.name??p.employeeId} · ${p.status}</strong><pre>${p.error??JSON.stringify(p.claims,null,2)}</pre><p>${p.decline}</p></article>`).join('')) + html`<p>${m.body.disagreements.join('；')}</p>` + (m.status==='completed' && m.plan_id===s.plan_id && s.status==='plan_review'?html`<button class="outline-button" data-apply-meeting="${m.id}">按可用领取建议生成新待审计划</button>`:'') + html`</details>`).join(''));
+    meetingSection.innerHTML=html`<h3>规划会议</h3><p>参与者独立提出可领取的步骤、依据与风险。当前支持 Pi 和具有 bare/restricted 模式的 Claude CLI；Pi 可配置不同模型。Codex 等其他 CLI 尚未验证。会议建议不等于执行审批。</p>` + (s.status==='plan_review'?html`<form data-meeting>` + (snapshot.employees.filter(e=>['pi','claude'].includes(e.runtime)).map(e=>html`<label><input type="checkbox" data-participant value="${e.id}">${e.name}<input name="cap:${e.id}" type="number" min="0" step="1" aria-label="${e.name} 会议费用上界" placeholder="费用上界，未知留空"></label>`).join('')||'<p>没有支持此会议模式的角色。</p>') + (first && !active.some(m=>m.round===2) && (first.status==='interrupted'||first.body.disagreements.length)?html`<label><input type="checkbox" name="previousId" value="${first.id}">${first.status==='interrupted'?'重新召开中断的会议（占用第二轮，不沿用中断提案）':'针对上一轮分歧进行第二轮'}</label>`:'') + html`<label><input type="checkbox" name="approved" required>批准以上参与者与本次会议费用预留（最多三位）</label><button class="outline-button" ${s.busy?'disabled':''}>召开规划会议</button></form>`:'') + (meetings.map(m=>html`<details><summary>第 ${m.round} 轮 · ${m.status}${m.plan_id!==s.plan_id?' · 历史计划':''}</summary><p>${m.body.minutes}</p>` + (m.body.proposals.map(p=>html`<article><strong>${snapshot.employees.find(e=>e.id===p.employeeId)?.name??p.employeeId} · ${p.status}</strong><pre>${p.error??JSON.stringify(p.claims,null,2)}</pre><p>${p.decline}</p></article>`).join('')) + html`<p>${m.body.disagreements.join('；')}</p>` + (m.status==='completed' && m.plan_id===s.plan_id && s.status==='plan_review'?html`<button class="outline-button" data-apply-meeting="${m.id}">按可用领取建议生成新待审计划</button>`:'') + html`</details>`).join(''));
     for(const detail of meetingSection.querySelectorAll<HTMLDetailsElement>('details'))if(expanded.includes(detail.querySelector('summary')?.textContent))detail.open=true;
   }
   root.dataset.interactionMode=s.interaction_mode;
@@ -528,7 +548,7 @@ function renderDelivery(d:Delivery) {
   root.querySelector('#coord-delivery-panel')?.remove();
   const panel=document.createElement('section');panel.id='coord-delivery-panel';panel.className='surface-card coord-section';
   if(d.inspection?.fingerprint)deliveryFingerprints.set(d.taskId,d.inspection.fingerprint);else deliveryFingerprints.delete(d.taskId);
-  panel.innerHTML=html`<h3>代码差异与交接检查</h3><p>任务 ${current!.tasks.findIndex(t=>t.id===d.taskId)+1} · ${d.status==='completed'?'待验收':statuses[d.status] ?? d.status}</p><p>${d.error ?? d.handoff?.report.error ?? ''}</p><p>输入版本：${d.inputCommit ?? '未知'}<br>冻结交付：${d.deliveryCommit ?? '尚未冻结'}</p>` + (d.inspection ? html`<p>变更文件：${d.inspection.files.join('、') || '无代码变更'}</p><pre>${d.inspection.preview}</pre>` + (d.inspection.previewTruncated?'<p>预览已截断，请同时检查本地完整差异。</p>':'') : '') + (d.status==='completed'?html`<p>核对代码、运行结果与验收证据后，通过验收会冻结当前 Git 内容并允许后续步骤取得该版本。</p><button class="outline-button" data-coord-accept="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>通过验收</button>`:'') + (d.status==='accepted' && !d.deliveryCommit?html`<button class="outline-button" data-freeze-delivery="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>冻结已审查的历史交付</button>`:'');
+  panel.innerHTML=html`<h3>代码差异与交接检查</h3><p>任务 ${current!.tasks.findIndex(t=>t.id===d.taskId)+1} · ${taskStatusLabel(d.status)}</p><p>${d.error ?? d.handoff?.report.error ?? ''}</p><p>输入版本：${d.inputCommit ?? '未知'}<br>冻结交付：${d.deliveryCommit ?? '尚未冻结'}</p>` + (d.inspection ? html`<p>变更文件：${d.inspection.files.join('、') || '无代码变更'}</p><pre>${d.inspection.preview}</pre>` + (d.inspection.previewTruncated?'<p>预览已截断，请同时检查本地完整差异。</p>':'') : '') + (d.status==='completed'?html`<p>核对代码、运行结果与验收证据后，通过验收会冻结当前 Git 内容并允许后续步骤取得该版本。</p><button class="outline-button" data-coord-accept="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>通过验收</button>`:'') + (d.status==='accepted' && !d.deliveryCommit?html`<button class="outline-button" data-freeze-delivery="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>冻结已审查的历史交付</button>`:'');
   inspectionHost.append(panel);
   panel.querySelector('h3')!.insertAdjacentHTML('afterend',html`<p>工作区：${d.workspacePath ?? '尚未创建'}</p>`);
   if(d.sourceHead) panel.querySelector('p')!.insertAdjacentHTML('afterend',html`<p>源基线：${d.sourceHead}</p>`);

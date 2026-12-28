@@ -92,6 +92,12 @@
       <button class="icon-button navigation-toggle" id="navigation-toggle" aria-label="打开导航" aria-controls="main-navigation" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg></button>
       <div class="breadcrumb"><button type="button" class="sidebar-footer-pill is-project" id="sidebar-project-pill" title="进入项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="sidebar-project-pill-name">项目管理</span></button><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong id="breadcrumb-page">对话</strong></div>
       </div>
+      <nav class="task-path" aria-label="任务导航">
+        <button type="button" data-task-path="start">开任务</button>
+        <button type="button" data-task-path="progress">看进度</button>
+        <button type="button" data-task-path="review">验收</button>
+      </nav>
+      <button type="button" id="workspace-mode" title="切换工作台模式">专业模式</button>
       <div class="workspace-view-switch" role="tablist" aria-label="工作台视图"><button type="button" role="tab" data-workspace-view-target="A" aria-selected="true" title="开发工作台 (Alt+1)"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>工作台</span></button><button type="button" role="tab" data-workspace-view-target="B" aria-selected="false" title="任务看板 (Alt+2)"><svg class="icon" aria-hidden="true"><use href="#icon-board"/></svg><span>看板</span></button><button type="button" role="tab" data-workspace-view-target="C" aria-selected="false" title="代码审查 (Alt+3)"><svg class="icon" aria-hidden="true"><use href="#icon-diff"/></svg><span>审查</span></button><button type="button" role="tab" data-workspace-view-target="IDE" aria-selected="false" aria-keyshortcuts="Alt+4" title="IDE 模式 (Alt+4)"><span>IDE</span></button></div><div class="topbar-actions"><span class="preview-chip"><span class="preview-dot"></span>本地预览</span><span class="topbar-divider"></span><button type="button" id="ws-ssh-open" class="top-model-button" title="SSH 远程项目工作区" aria-label="SSH 远程项目工作区"><span class="top-model-icon"><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg></span><span>SSH</span></button><button type="button" id="workspace-appearance-open" class="top-model-button ws-appearance-button" data-open-appearance title="外观设置：主题、强调色、字体字号、密度" aria-label="外观设置"><span class="top-model-icon"><svg class="icon"><use href="#icon-palette"/></svg></span><span id="workspace-appearance-label">外观</span></button><button id="top-model-button" class="top-model-button"><span class="top-model-icon"><svg class="icon"><use href="#icon-spark"/></svg></span><span id="top-model-name">选择模型</span><svg class="icon chevron-down"><use href="#icon-chevron"/></svg></button></div>
     </header>
       <div class="workspace-body">
@@ -171,9 +177,9 @@
               <summary class="sidebar-more-trigger" aria-label="打开设置与更多页面" title="设置与更多页面"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>更多</summary>
               <div class="sidebar-popover-panel" role="group" aria-label="二级页面与设置">
                 <div class="popover-section">
-                  <div class="popover-section-label">侧边栏模式</div>
+                  <div class="popover-section-label">项目与对话布局</div>
                   <div class="popover-mode-group" role="group" aria-label="侧边栏模式">
-                    <button type="button" class="popover-mode-btn" data-sidebar-mode="compact" aria-pressed="false">简洁</button>
+                    <button type="button" class="popover-mode-btn" data-sidebar-mode="compact" aria-pressed="false">紧凑</button>
                     <button type="button" class="popover-mode-btn is-active" data-sidebar-mode="projects" aria-pressed="true">项目</button>
                     <button type="button" class="popover-mode-btn" data-sidebar-mode="inline" aria-pressed="false" title="在选中项目下展开对话">内嵌</button>
                     <button type="button" class="popover-mode-btn" data-sidebar-mode="all" aria-pressed="false">全部</button>
@@ -214,6 +220,7 @@
                 </div>
               </div>
             </details>
+            <a class="text-action" href="/sandbox.html">离线试用</a>
             <button type="button" class="sidebar-footer-icon" id="open-about" aria-label="关于 ApiX Control Center" title="关于 ApiX Control Center · 版本与更新"><span class="status-pulse" aria-hidden="true"></span></button>
           </div>
         </div>

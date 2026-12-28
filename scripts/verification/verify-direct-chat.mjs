@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -49,6 +50,7 @@ try {
 
   await fixture.authorize(page);
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   const workspace = page.locator('#page-workspace');
   await page.locator('[data-mode-jump="workspace"]').click();
   await workspace.waitFor({ state: 'visible' });

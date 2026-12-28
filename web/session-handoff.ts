@@ -1,3 +1,4 @@
+import {launchFetch} from './launch-controls.js';
 /**
  * session-handoff.ts - 同会话跨 Agent 交接前端模块
  *
@@ -114,7 +115,7 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 async function requestJson<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, body === undefined
+  const response = await launchFetch(url, body === undefined
     ? { cache: 'no-store' }
     : {
         method: 'POST',

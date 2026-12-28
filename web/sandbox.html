@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; img-src data:">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>离线试用 · ApiX</title>
+<style>
+body{margin:auto;max-width:880px;padding:4vw;background:#f4f6fb;color:#172541;font:16px/1.6 system-ui,sans-serif}header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}strong{padding:6px 14px;border-radius:24px;background:#ffe7af;color:#724100}section{background:white;border:1px solid #dae0ec;border-radius:16px;padding:22px;margin:18px 0}h1{font-size:clamp(24px,4vw,36px);margin-bottom:0}h2{font-size:17px;margin:0}pre{padding:18px;background:#18233b;color:#c5ffe6;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}button,a{font:inherit;color:#3340b3}button{background:#edf0ff;border:0;padding:9px 16px;border-radius:9px;cursor:pointer}button:first-child{background:#3340b3;color:white}button:disabled{opacity:.5;cursor:default}ol{padding-left:22px}li+li{margin-top:8px}
+</style></head><body>
+<header><strong>ApiX · 离线试用 · 全程模拟</strong><a href="/">退出试用，返回工作区</a></header>
+<main><h1>修复购物车的小计</h1><p>样例工程 cart-demo 只在此页运行。不会打开你的项目、调用模型或运行命令。退出或刷新即清空记录。</p>
+<section><h2>src/cart.js</h2><pre id="source"></pre><h2>test/cart.test.js</h2><pre>assert.equal(subtotal(12, 3), 36)</pre>
+<nav aria-label="演练操作"><button id="next">请助手排查</button><button id="check">模拟测试</button><button id="reset">重新试用</button></nav></section>
+<section><h2>本次试用记录</h2><ol id="history" aria-live="polite"></ol></section></main>
+<script type="module" src="/dist/web/sandbox.js"></script></body></html>

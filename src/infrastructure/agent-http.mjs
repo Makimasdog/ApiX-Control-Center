@@ -1,3 +1,4 @@
+import {rejectUnsupportedLimits} from '../../dist/src/execution/task-limits.js';
 import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 import { readBody } from './http-body.mjs';
 
@@ -12,6 +13,7 @@ export async function handleAgentRequest({ request, pathname, send }, agent) {
   const body=await readBody(request,30000);
   // 收 body 期间已经 await 过,令牌或其授权状态可能在这段空档里变化,动手前再校验一次(TOCTOU 防护)。
   const input = JSON.parse(body || '{}');
+  rejectUnsupportedLimits(input);
   actor = workerIdentity();
   if(/^\/api\/agent\/tools\/[a-zA-Z]\w{0,119}$/.test(pathname)){send(200,await invokeAgentTool(actor,pathname.split('/')[4],input));return;}
   if (pathname === '/api/agent/messages') {

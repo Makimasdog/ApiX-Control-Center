@@ -34,7 +34,7 @@ interface File {path:string;sha256:string;size:number;detail:string;content?:str
 /** 项目快照——包含所有文件的元数据和指纹，用于基线和最终对比 */
 interface Snapshot {scopeVersion:1;manifest:string;files:File[];scope:{included:string;excluded:string[]};fingerprint:string}
 /** 任务记录——对应 task_started 事件 */
-interface Task {id:string;description:string;startedEventId:number;createdAt:string}
+interface Task {taskLimits?:import('../execution/task-limits.js').TaskLimits;id:string;description:string;startedEventId:number;createdAt:string}
 /** 验证状态——来自 [→ 见 src/assistant/assistant-verification.ts] */
 interface Verification {verificationStatus:string;contract?:{version:string}|null;checks?:any[]}
 /** 交付记录接口——包含基线/最终快照引用、净变更、验证状态等 */
@@ -118,7 +118,7 @@ export function createAssistantDelivery(store:Store,deps:{root?:(projectId:strin
    return transaction(()=>{const ref=save(s,task,value);event(s,'system','task_baseline',{taskId:task.id,ref,version:value.manifest});return {taskId:task.id,ref,version:value.manifest};});
   })();baselines.set(task.id,job);try{return await job;}finally{baselines.delete(task.id);}
  }
- function start(s:Session,description:string){const task={id:randomUUID(),description:text(description,4000),createdAt:now()};event(s,'user','task_started',task);return current(s.id)!;}
+ function start(s:Session,description:string,taskLimits?:Task['taskLimits']){const task={taskLimits,id:randomUUID(),description:text(description,4000),createdAt:now()};event(s,'user','task_started',task);return current(s.id)!;}
  function net(s:Session,task:Task,initial:Snapshot,final:Snapshot){
   const key=(p:string)=>process.platform==='win32'?p.toLowerCase():p,old=new Map(initial.files.map(f=>[key(f.path),f])),latest=new Map(final.files.map(f=>[key(f.path),f]));
   let remaining=reviewLimits.totalDiffCharacters;const ops=entries(s,'file_edit_result').filter(e=>e.eventId>task.startedEventId);return [...new Set([...old.keys(),...latest.keys()])].sort().flatMap(k=>{const a=old.get(k),b=latest.get(k);if(a?.sha256===b?.sha256)return [];const path=b?.path??a!.path;const executors=new Set<string>();let chain=a?.sha256??null,known=false;for(const op of ops.filter(e=>key(relative(deps.root!(s.project_id),resolve(deps.root!(s.project_id),e.path)).replaceAll('\\','/'))===k)){if(op.beforeSha256!==chain){known=false;chain='external';break;}executors.add(op.executor??'归属不明');chain=op.afterSha256;known=true;}

@@ -11,13 +11,17 @@ import type {Command} from './runtime-adapters.js';
  */
 export interface ListedSession {sessionId:string;title:string;updatedAt:string|null}
 
-export async function listAcpSessions(input:{command:Command;cwd:string;env:NodeJS.ProcessEnv;timeoutMs?:number}):Promise<{sessions:ListedSession[];loadSession:boolean}>{
+export async function listAcpSessions(input:{command:Command;cwd:string;env:NodeJS.ProcessEnv;timeoutMs?:number;signal?:AbortSignal}):Promise<{sessions:ListedSession[];loadSession:boolean}>{
+  const {signal}=input;
+  signal?.throwIfAborted();
   const timeout=input.timeoutMs??60000;
   const transport=createAcpTransport({
     command:input.command,cwd:input.cwd,env:input.env,
     // 列表阶段不该出现宿主请求；收到就明确拒绝，避免代理等待超时。
     onRequest:(id)=>transport.respondError(id,-32601,'Unsupported host request'),
   });
+  const abort=()=>transport.close();
+  signal?.addEventListener('abort',abort,{once:true});
   try{
     const initialized=await transport.request('initialize',{protocolVersion:1,clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}},timeout);
     const listed=await transport.request('session/list',{cwd:input.cwd},timeout);
@@ -28,6 +32,8 @@ export async function listAcpSessions(input:{command:Command;cwd:string;env:Node
     return {sessions,loadSession:initialized?.agentCapabilities?.loadSession===true};
   }finally{
     await stopRuntimeTree(transport.child);
-    transport.close();
+    signal?.removeEventListener('abort',abort);
+    if(!signal?.aborted)transport.close();
+    signal?.throwIfAborted();
   }
 }

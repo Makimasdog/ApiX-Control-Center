@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -71,6 +72,7 @@ try {
 
   await fixture.authorize(page);
   await page.goto(fixture.origin, { waitUntil: 'load' });
+  await useProfessionalMode(page);
   await page.locator('#sidebar-more-popover > summary').click();
   await page.locator('[data-page-target="settings"]').first().click();
 
