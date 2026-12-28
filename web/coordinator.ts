@@ -207,7 +207,7 @@ let setupUpdated=0;let setupRequest=0;
 async function refreshReadiness(force=false){
   if(!force && Date.now()-setupUpdated<15000)return;
   setupUpdated=Date.now();const version=++setupRequest;const selected=projectId;
-  try{const result=await api<Readiness>('/api/readiness?projectId='+encodeURIComponent(selected));if(version===setupRequest && selected===projectId && !$('#desktop-readiness').contains(document.activeElement)){
+  try{const result=await api<Readiness>('/api/readiness?passive=1&projectId='+encodeURIComponent(selected));if(version===setupRequest && selected===projectId && !$('#desktop-readiness').contains(document.activeElement)){
       const expanded=$<HTMLDetailsElement>('#desktop-readiness details')?.open??false;
       $('#desktop-readiness').innerHTML=readinessView(result);$<HTMLDetailsElement>('#desktop-readiness details').open=expanded;
     }}

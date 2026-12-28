@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { externalAgents, scanExternalAgents } from '../../agent-discovery.mjs';
+import { externalAgents } from '../../agent-discovery.mjs';
 import { projectIo } from '../../dist/src/projects/project-io.js';
 import { createRuntimeAdapters } from '../../dist/src/agents/runtime-adapters.js';
 
@@ -43,7 +43,7 @@ export async function discoverRuntimeCatalog() {
       return [...managed, ...externalAgents().filter(a => !managed.some(m => m.id === a.id))];
     }
     async function scanRuntimes() {
-      await Promise.all([refreshExecutables(),scanExternalAgents()]);
+      await refreshExecutables();
       ensureRuntimeIdentities();
       return runtimes();
     }

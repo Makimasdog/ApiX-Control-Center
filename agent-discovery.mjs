@@ -13,7 +13,7 @@ const catalog = [
 ];
 // 扫描结果只驻留内存：控制面重启后一律从“扫描中”重新起步，各字段均由本机实时重建，
 // 不从数据库回灌。
-let cached = catalog.map((item) => ({ ...item, available: false, managed: false, observable: false, cancellable: false, resumable: false, stateSource: "扫描中", detectedNames: [] }));
+let cached = catalog.map((item) => ({ ...item, available: false, managed: false, observable: false, cancellable: false, resumable: false, stateSource: "未扫描", detectedNames: [] }));
 // 单飞标记：并发扫描请求复用同一次本机查询，而不是堆叠子进程；在 `finally` 中释放，
 // 扫描异常时同样释放。
 let inFlight = null;
@@ -58,5 +58,4 @@ export function scanExternalAgents() {
   return inFlight;
 }
 
-// 导入时异步预热缓存；首个 runtimes() 读取可能仍返回“扫描中”，命令查询失败按未发现处理。
-void scanExternalAgents();
+// 桌面应用枚举会启动系统命令，首次进入和 CLI 重扫均不触发。

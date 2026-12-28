@@ -70,7 +70,7 @@ export function providerCenter(container:HTMLElement,options:Options){
   // 卡片第三行优先用真实推理账本自证；账本里没有成功记录时才说“未验证连接”，本次页面的手动测试只作次要信息。
   function connectionText(provider:Provider,tested?:{text:string;ok:boolean}){
     const time=Date.parse(String(provider.lastSuccessAt??''));
-    const ledger=Number.isFinite(time)?`最近一次成功推理：${new Date(time).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replace(/\//g,'-')} · ${provider.lastSuccessModel??provider.model}`:'未验证连接';
+    const ledger=Number.isFinite(time)?`最近一次成功推理：${new Date(time).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replace(/\//g,'-')} · ${provider.lastSuccessModel??provider.model}`:'未验证连接 · 暂无成功推理记录，设为默认仅代表已选用';
     return tested?`${ledger} · 手动测试：${tested.ok?tested.text:'失败'}`:ledger;
   }
   // 连接测试的收费护栏按连接地址与密钥区分：本地回环且无密钥只需一次明确点击，其余仍要勾选批准。
@@ -181,7 +181,7 @@ export function providerCenter(container:HTMLElement,options:Options){
       <p class="coord-muted" data-provider-empty hidden></p>
       <section class="provider-catalog" ${showCatalog?'':'hidden'} aria-label="添加供应商">
         <div class="provider-heading"><h3>添加供应商</h3><button type="button" class="text-action" data-provider-template="custom">＋ 自定义供应商</button></div>
-        ` + (!apix.configured?'<p>首次配置请在“模型 API”选择供应商，或自定义本地服务。核对地址和模型 ID，远程服务需填写 API Key。应用目标选 ApiX，再点“保存并应用”。应用后返回主对话，按需重试本轮。自动验证和提问都可能收费。</p>':'') + html`
+        ` + (!apix.configured?'<p>首次配置请在“模型 API”选择供应商，或自定义本地服务。核对地址和模型 ID，远程服务需填写 API Key。应用目标选 ApiX，再点“保存并应用”。应用后返回主对话，按需重试本轮。测试连接和提问都可能收费。</p>':'') + html`
         <h4>订阅登录</h4><div class="provider-templates"><button type="button" class="outline-button" data-provider-template="codex-login">Codex · 本机登录</button></div>
         <h4>模型 API</h4><div class="provider-templates">` + presets.map(p=>html`<button type="button" class="outline-button" data-provider-template="${p.id}">${p.name}</button>`).join('') + html`</div>
       </section>
@@ -190,7 +190,7 @@ export function providerCenter(container:HTMLElement,options:Options){
         <p class="provider-current">当前：<strong>${current}</strong></p>
         <p class="coord-muted">${bound?`绑定供应商：${bound.name}`:'当前配置尚未绑定到供应商。'}</p>
         ` + (apix.adoptable?html`<div class="provider-adopt" role="note"><p>检测到现有 ApiX 模型配置尚未纳入供应商中心。导入后可在这里统一编辑、切换和测试。</p><button type="button" class="outline-button" data-provider-adopt>导入为供应商</button></div>`:'') + html`
-        <p class="coord-muted">应用后可能自动验证连接，产生模型费用。返回主对话后可重试本轮。</p>
+        <p class="coord-muted">应用仅设置默认值。测试连接和提问可能收费。返回主对话后可重试本轮。</p>
         <form data-agent="apix" data-settings-managed class="provider-agent provider-apix-form"><label>使用供应商<select name="providerId" data-saved-value="${apix.providerId??''}" required ${apixOptions?'':'disabled'}><option value="">选择兼容供应商</option>` + (apixOptions) + html`</select></label><button class="outline-button" ${apixOptions?'':'disabled'}>应用到 ApiX</button></form>` + (!apixOptions?'<p>暂无兼容供应商。<button type="button" class="text-action" data-show-providers>选择并添加供应商</button></p>':'') + html`
         ` + (manager.model&&manager.baseUrl?html`<details class="provider-test" open><summary>测试已保存的 ApiX 连接</summary><p class="coord-muted">使用当前项目预算调用一次模型；无项目工具、不启动角色。90 秒后请求终止；结果不证明工具或角色可用。</p>` + testGateHtml(false) + html`<button type="button" class="outline-button" data-test-connection ${testPending?'disabled':''}>${testPending?'正在测试…':'测试连接'}</button><p data-test-status role="status"></p></details>`:'<p class="coord-muted" data-test-unavailable>保存并应用供应商后，可在这里测试已保存的 ApiX 连接。</p>') + html`
       </section>
@@ -209,6 +209,7 @@ export function providerCenter(container:HTMLElement,options:Options){
         <form data-provider-form>
           <div class="provider-scroll">
             <label>切换供应商<select data-provider-editor form=""><option value="">新建供应商</option>` + (data.providers.map(p=>html`<option value="${p.id}" ${editingId===p.id?'selected':''}>${p.name} · ${p.model}</option>`).join('')) + html`</select></label>
+              <label>默认模型 ID（手填或从下方目录选择）<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
             <section class="provider-connection">
               <h4>连接与认证</h4>
               <label>从内置预设填充<select data-provider-preset><option value="">手动填写</option>` + (presets.map(p=>html`<option value="${p.id}">${p.name} · ${p.baseUrl}</option>`).join('')) + html`</select></label>
@@ -220,7 +221,7 @@ export function providerCenter(container:HTMLElement,options:Options){
               <p data-provider-auth-hint class="coord-muted">${editing?.apiType==='codex-login'?'仅供 Codex 角色使用，读取已有 ChatGPT 登录；请填写该订阅支持的模型。不会执行登录、充值或更改本机配置。':''}</p>
             </section>
             <section class="provider-models">
-              <h4>默认模型</h4>
+              <h4>可选模型目录</h4>
               <div data-provider-selection role="status"></div>
               <section data-provider-catalog hidden>
                 <div class="provider-heading"><strong data-provider-model-count>模型目录</strong><button type="button" class="text-action" data-provider-discover>刷新模型</button></div>
@@ -229,11 +230,10 @@ export function providerCenter(container:HTMLElement,options:Options){
                 <div data-provider-model-list></div>
               </section>
               <datalist id="provider-local-models"></datalist>
-              <label>默认模型 ID（可手填）<input name="model" maxlength="200" required list="provider-local-models" value="${editing?.model??''}" placeholder="该通道支持的完整模型 ID"></label>
             </section>
             <section class="provider-advanced">
               <h4>高级参数</h4>
-              <p>应用到 ApiX 后可能自动验证连接，调用模型可能收费。</p>
+              <p>测试连接或发送提问可能产生模型费用。</p>
               <p>${editing?'保存会更新已绑定此供应商的配置。':'“保存供应商”只保存资料，不会切换 ApiX 模型。要用于主对话，请在下方确认应用目标后点击“保存并应用”。'}</p>
               <label>声明的上下文窗口 (Token)<input name="contextWindow" type="number" min="4096" max="1000000" value="${editing?.contextWindow??''}" placeholder="留空使用模型目录或全局值"></label>
             </section>
@@ -241,7 +241,7 @@ export function providerCenter(container:HTMLElement,options:Options){
             <button class="outline-button" type="button" data-provider-delete ${editing?'':'hidden'}>删除未使用的供应商</button>
           </div>
           <div class="provider-apply-bar">
-            <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.name} · ${runtimeNames[a.runtime]??a.runtime}</option>`).join('')) + html`</select></label>
+            <label>应用目标（点击“保存并应用”生效）<select name="applyTarget"><option value="">仅保存，不应用</option>` + (data.agents.map(a=>html`<option value="${a.id}" ${applyTarget===a.id?'selected':''}>${a.id==='apix'?'ApiX':a.name+' · '+(runtimeNames[a.runtime]??a.runtime)}</option>`).join('')) + html`</select></label>
             <p data-provider-target-hint class="coord-muted" role="status"></p>
           </div>
           <footer class="provider-actions">
@@ -397,9 +397,11 @@ export function providerCenter(container:HTMLElement,options:Options){
         message.textContent='请填写有效的 HTTP(S) 地址，勿包含凭据或查询参数。';return;
       }
       if(!key.value&&!(same&&editing?.hasKey)&&(!isLoopback(baseUrl)||editing?.hasKey)){
-        message.textContent=editing?.hasKey?'连接已变化，请重新填写密钥。':'填写 API Key 后自动读取模型。';return;
+        message.textContent=editing?.hasKey?'连接已变化，请重新填写密钥。':'填写 API Key 后可点击刷新模型。';return;
       }
-      discover.disabled=false;message.textContent='正在读取模型目录…';
+      discover.disabled=false;
+      if(!refresh){message.textContent='点击刷新模型将请求供应商目录，也可直接手填。';return;}
+      message.textContent='正在读取模型目录…';
       timer=window.setTimeout(async()=>{
         if(!form.isConnected||!drawer.open||serial!==generation)return;
         try{
@@ -411,14 +413,14 @@ export function providerCenter(container:HTMLElement,options:Options){
           if(chosen?.contextWindow)context.value=String(chosen.contextWindow);
           else if((context as HTMLInputElement).readOnly)context.value='';
           drawModels();
-          if(!refresh&&!query.value)revealSelected();
+          if(!query.value)revealSelected();
           const savedCount=same?(editing?.models?.length||1):0;
           message.textContent=(chosen?'选择默认模型。':(model.value?'已保留目录外的默认值。':'请手填模型 ID。'))+
             (savedCount?'已保存 '+savedCount+' 个，':'')+'本次探测到 '+models.length+' 个模型，保存后将更新供应商目录。';
         }catch(error){
           if(serial===generation&&form.isConnected)message.textContent=(previewId?'仍沿用上次预览。':'')+'读取失败：'+(error instanceof Error?error.message:String(error))+'。可刷新或手填模型 ID。';
         }
-      },refresh?0:500);
+      },0);
     }
     discover.onclick=()=>syncDiscovery(true);
     key.addEventListener('input',()=>syncDiscovery());

@@ -49,7 +49,7 @@ export const projectQueryRoutes = [
   get(/^\/api\/assistant\/worker-notifications$/,()=>desktopWorkerRequests()),
   get(/^\/api\/assistant\/sessions\/([^/]+)$/,({m})=>assistantSession(m[1])),
   // 就绪检查（员工/项目是否准备好执行任务）
-  get(/^\/api\/readiness$/,async({query})=>readiness(query.get('projectId')??'')),
+  get(/^\/api\/readiness$/,async({query})=>readiness(query.get('projectId')??'',query.get('passive')==='1')),
   // 项目级工作流与自治设置
   get(/^\/api\/projects\/([^/]+)\/workflow$/,({m})=>workflowSettings(m[1])),
   get(/^\/api\/projects\/([^/]+)\/autonomy$/,({m})=>autonomySettings(m[1])),

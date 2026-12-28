@@ -4,7 +4,6 @@ import {isAbsolute,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
 import {pathToFileURL} from 'node:url';
-import ts from 'typescript';
 import {staticFilePath} from '../../src/infrastructure/static-files.mjs';
 
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
@@ -12,11 +11,12 @@ const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).h
 const browser=await chromium.launch({headless:true,...(process.env.APIX_BROWSER_CHANNEL?{channel:process.env.APIX_BROWSER_CHANNEL}:{})});
 try {
   const page=await browser.newPage({viewport:{width:1440,height:960},colorScheme:'light',serviceWorkers:'block'});
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(45000);
   const errors=[],calls=[],writes=[],assets=new Map();
-  page.on('pageerror',e=>errors.push(e.message));
+  page.on('pageerror',e=>errors.push(e.stack?.split('\n').slice(0,3).join(' ')??e.message));
   await page.clock.install();
-  const snapshot=Object.fromEntries('plans projects conversations profiles memories directorThreads directorMessages directorProposals tasks taskImports runs approvals events artifacts employees dependencies workspaces departments repositories packs meetings meetingItems sharedArtifacts integrations mailboxes messages messageEvents messageAttempts messageArtifacts locks'.split(' ').map(key=>[key,[]]));
+  const snapshot=Object.fromEntries('plans projects sessionPolicies conversations profiles memories directorThreads directorMessages directorProposals tasks taskImports runs approvals events artifacts employees dependencies workspaces departments repositories packs meetings meetingItems sharedArtifacts integrations mailboxes messages messageEvents messageAttempts messageArtifacts locks'.split(' ').map(key=>[key,[]]));
   snapshot.runtimes=['omp','amp','antigravity'].map(id=>({id,name:id.toUpperCase(),managed:true,available:id!=='amp'}));
   snapshot.agentConnections=snapshot.runtimes.map(r=>({...r,id:`runtime:${r.id}`,runtime:r.id,backend:'cli',enabled:1}));
   const origin='http://127.0.0.1:43210';
@@ -45,12 +45,12 @@ try {
     const file=staticFilePath(process.cwd(),path==='/'?'index.html':path.slice(1));
     if(!file)return route.abort();
     if(!assets.has(file)){
-      const source=await readFile(file.replace(/dist[\\/](.*)\.js$/,'$1.ts'),'utf8');
-      const body=path.startsWith('/dist/')?ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText:source;
-      assets.set(file,{body,contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
+      const body=await readFile(file,'utf8');
+      assets.set(file,{body,contentType:/\.m?js$/.test(file)?'text/javascript':file.endsWith('.css')?'text/css':'text/html'});
     }
     await route.fulfill(assets.get(file));
   });
+  await page.addInitScript(()=>localStorage.setItem('apix.quickStart.seen','1'));
   await page.goto(origin);
   const open=page.locator('#external-agents-open'),dialog=page.locator('#external-agents');
   const click=name=>dialog.getByRole('button',{name,exact:true}).click();

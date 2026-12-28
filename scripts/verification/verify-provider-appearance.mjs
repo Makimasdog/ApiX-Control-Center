@@ -58,7 +58,7 @@ try{
   assert.equal(new Set(themes).size,13);
   const drawer=page.locator('[data-provider-drawer]'),control=id=>drawer.locator(`[data-provider-${id}]`),field=name=>drawer.locator(`[name="${name}"]`);
   const select=id=>drawer.locator(`[data-provider-model="${id}"]`);
-  const edit=()=>page.locator('[data-provider-edit]').click();
+  const edit=async()=>{await page.locator('[data-provider-edit]').click();await control('discover').click();};
   const snapshot=name=>drawer.screenshot({path:join(output,name+'.png'),animations:'disabled'});
   await edit();await select(models[0].id).waitFor();
   assert.equal(previews.length,1);assert.equal(previews[0].apiKey,'');
