@@ -229,8 +229,8 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const response = await launchFetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+async function postJson<T>(url: string, body: unknown, stillCurrent?:()=>boolean): Promise<T> {
+  const response = await launchFetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)},stillCurrent);
   const payload = await readJson(response);
   if (!response.ok || !payload) throw new Error(errorFromPayload(payload, response.status));
   return payload as T;
@@ -1624,22 +1624,18 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
       const approvalId = target.dataset.approvalId ?? '';
       if (!approvalId) return;
       const approved = action === 'approve-approval';
+      let stillCurrent:(()=>boolean)|undefined;
       if (approved) {
         const task = projectTasks().find(item => item.id === state.selectedTaskId);
         const path = projectInfo()?.path;
         const gen = state.generation;
         if (!task || !path || !canReviewTask(task)) return;
-        const confirmed = await confirmAction({
-          title: '审批启动外部 Agent',
-          message: `外部 Agent：${task.employee_name ?? task.runtime}\n项目目录：${path}\n任务：${task.prompt.slice(0, 180)}\n\nAgent 将按项目和运行时的授权读取或修改文件。`,
-          confirmLabel: '批准启动',
-        });
-        if (!confirmed || gen !== state.generation || task.id !== state.selectedTaskId ||
-            path !== projectInfo()?.path || !canReviewTask(task) ||
-            !approvalsForTask(task.id, state.details).some(item => item.id === approvalId && item.status === 'pending')) return;
+        stillCurrent=()=>gen===state.generation && task.id===state.selectedTaskId &&
+          path===projectInfo()?.path && canReviewTask(task) &&
+          approvalsForTask(task.id,state.details).some(item=>item.id===approvalId && item.status==='pending');
       }
       void runTaskAction(approved ? 'approve' : 'reject', async () => {
-        await postJson(`/api/approvals/${encodeURIComponent(approvalId)}`, {approved});
+        await postJson(`/api/approvals/${encodeURIComponent(approvalId)}`, {approved},stillCurrent);
       }, approved ? '已批准，任务将按现有流程继续' : '已拒绝该审批');
       return;
     }

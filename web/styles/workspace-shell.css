@@ -45,6 +45,18 @@ body[data-workspace-view] {
 }
 
 /* ---------- 外壳骨架 ---------- */
+#global-stop-status {
+  flex: none;
+  padding: 7px 14px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--danger, #c53546) 10%, var(--ws-bg));
+  border-bottom: 1px solid var(--danger, #c53546);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#confirm-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+#confirm-dialog .dialog-actions button { min-height: 44px; }
 .app-shell {
   height: 100dvh;
   display: flex;
