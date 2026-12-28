@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {isAbsolute, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -66,6 +67,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await fixture.authorize(page);
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   await page.locator('[data-page-target="assistant"]').first().click();
   await page.waitForSelector('#assistant-input');
 
@@ -227,6 +229,7 @@ try {
   await page.emulateMedia({reducedMotion: 'reduce'});
   await page.setViewportSize({width: 390, height: 844});
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   await page.waitForSelector('#page-assistant.active-page');
   await page.waitForSelector('#assistant-input');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), '助手页在 390px 不应横向溢出');

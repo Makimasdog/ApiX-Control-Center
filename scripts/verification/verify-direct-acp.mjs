@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {isAbsolute, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -17,6 +18,7 @@ try {
   page.on('pageerror', e => {errors.push(e.message); console.error(e.message);});
   await fixture.authorize(page);
   await page.goto(fixture.origin);
+  await useProfessionalMode(page);
   const agent = page.locator('#assistant-agent-select');
   await page.evaluate(id => {
     const prefix = `apix.continuity.draft.v1:external:${encodeURIComponent(id)}:`;

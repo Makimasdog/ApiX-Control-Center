@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
@@ -36,6 +37,7 @@ try {
   page.on('request',r=>{if (r.method()==='POST') writes.push(new URL(r.url()).pathname);});
   await fixture.authorize(page);
   await page.goto(origin);
+  await useProfessionalMode(page);
   const loc = s=>page.locator(s);
   const action = name=>loc(`[data-wv-action="${name}"]`);
   const view = async name=>{

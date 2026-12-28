@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {isAbsolute,join} from 'node:path';
@@ -52,6 +53,7 @@ try {
   });
   await page.addInitScript(()=>localStorage.setItem('apix.quickStart.seen','1'));
   await page.goto(origin);
+  await useProfessionalMode(page);
   const open=page.locator('#external-agents-open'),dialog=page.locator('#external-agents');
   const click=name=>dialog.getByRole('button',{name,exact:true}).click();
   await dialog.waitFor({state:'attached'});
@@ -167,6 +169,7 @@ try {
     const reads=[];
     live.on('request',req=>{if(req.url().endsWith('/api/external-agents/usage'))reads.push(req.postDataJSON());});
     await live.goto(app.origin);
+    await useProfessionalMode(live);
     await live.locator('#external-agents-open').click();
     assert.deepEqual(reads,[]);
     await live.locator('#external-agents [data-read]').click();

@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -20,6 +21,7 @@ try {
   await page.route('**/*', route => new URL(route.request().url()).origin === app.origin ? route.continue() : route.abort());
   await app.authorize(page);
   await page.goto(app.origin);
+  await useProfessionalMode(page);
   await page.locator('[data-tree-dir="src"]').waitFor();
   const widths = [390, 320, 1440];
   async function resize(width) {

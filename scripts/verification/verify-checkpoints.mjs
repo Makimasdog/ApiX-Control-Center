@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, resolve} from 'node:path';
@@ -46,6 +47,7 @@ try {
 
   await fixture.authorize(page);
   await page.goto(origin);
+  await useProfessionalMode(page);
   const loc = s => page.locator(s);
   if (await loc('#main-navigation').evaluate(el => el.inert)) await loc('#navigation-toggle').click();
   await loc(`#sidebar-projects [data-select-project="${projectId}"]`).click();

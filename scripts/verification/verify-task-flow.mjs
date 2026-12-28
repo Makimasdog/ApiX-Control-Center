@@ -1,3 +1,4 @@
+import {useProfessionalMode} from './professional-mode.mjs';
 import assert from 'node:assert/strict';
 import {writeFile,mkdir} from 'node:fs/promises';
 import {join,isAbsolute,resolve} from 'node:path';
@@ -22,7 +23,8 @@ let browser;
 try {
  browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1440,height:960}});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await fixture.authorize(page);await page.goto(fixture.origin);await page.waitForSelector('#assistant-input');
+ await fixture.authorize(page);await page.goto(fixture.origin);
+ await useProfessionalMode(page);await page.waitForSelector('#assistant-input');
  await page.waitForFunction(()=>document.querySelector('.sidebar-project'));
  // 夹具把项目设成逐次确认，切到自动执行会弹提升确认：只接受文案正确的那个弹窗。
  const {watchEscalationConfirm}=await import('./escalation-dialog.mjs');
