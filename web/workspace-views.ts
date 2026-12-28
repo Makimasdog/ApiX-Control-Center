@@ -12,7 +12,7 @@ import {escapeHtml as esc} from './html.js';
 import {draftStore} from './workspace-continuity.js';
 import {confirmAction, emptyState, errorState, toast} from './ui.js';
 import type {GitFileEntry, GitStatusPayload} from './project-git.js';
-import {isReaderPreviewPath, mountFileReader, type FileReaderController} from './file-reader.js';
+import {isReaderPreviewPath, mountFileReader, readerKindFromPath, type FileReaderController} from './file-reader.js';
 import {buildHunkRevertConfirm, renderHunkDiffRows, renderHunkNotice, type GitDiffWithHunks, type ReviewHunkAction} from './workspace-review-hunks.js';
 import {editRelay, type RelayPreview} from './task-relay.js';
 import {taskStatusLabel, BOARD_COLUMNS, classifyBoardColumn, isTaskNeedsMine, boardReasonText, buildSupersededSet, type BoardColumnId} from './task-recovery-model.js';
@@ -1308,9 +1308,7 @@ function reviewShellHtml(entry: ReviewEntry | null, entries: ReviewEntry[]): str
         : status.unborn
           ? '尚无提交'
           : '—'
-    : status?.reason === 'parent_repo'
-      ? '位于上级仓库内'
-      : '非 Git 仓库';
+    : state.gitLoading ? '正在读取分支…' : '—';
   const stagedCount = (status?.staged ?? []).length;
   const unstagedCount = (status?.changes ?? []).length + (status?.untracked ?? []).length;
   const conflictsCount = (status?.conflicts ?? []).length;
@@ -1411,7 +1409,7 @@ function syncReviewReader(entry: ReviewEntry | null): void {
   reviewReader.setTarget({
     source: {type: 'git', projectId, path: entry.path, scope: entry.scope},
     showDiff: true,
-    defaultMode: 'preview',
+    defaultMode: readerKindFromPath(entry.path) === 'markdown' ? 'diff' : 'preview',
     cacheKey: `${state.gitStatus?.stateToken ?? ''}|${diffCacheKey}`,
     renderDiff(container) {
       if (container.dataset.diffCacheKey === diffCacheKey && container.childElementCount > 0) return;
