@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 import { listAcpSessions } from '../../dist/src/agents/acp-session-list.js';
 
-export function createAcpSessions({ db, now, rows, row }, { permissions, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys }) {
+export function createAcpSessions({ db, now, rows, row }, { permissions, executorPolicy, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys }) {
   /**
    * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
    *
@@ -20,6 +20,11 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, runtime
     const provider=acpProviders.get(employee.id);
     if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
     if(permissions.decision(projectId,employee.id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能续跑','inspect_result',{},409);
+    // 历史查询本身会启动 ACP。读取 controls 持久化的急停状态，兼容尚未创建该表的版本。
+    if(row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_brake'") && row('SELECT paused FROM execution_brake WHERE id=1')?.paused) {
+      throw new Error('全局紧急停止中，请由所有者恢复调度后重新确认');
+    }
+    executorPolicy.assertAllowed(projectId, employee.id, employee.runtime, 'acp');
     if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
     return {project,employee,provider};
   }

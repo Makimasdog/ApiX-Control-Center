@@ -1270,7 +1270,7 @@ function assertAgentSessionExecution(task) {
 }
 
 const { acpEmployeeOptions, acpSessionCandidates, createAcpSessionTask, assertAcpDirectExecution } =
-  createAcpSessions(store, { permissions, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys });
+  createAcpSessions(store, { permissions, executorPolicy, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys });
 export { acpEmployeeOptions, acpSessionCandidates, createAcpSessionTask };
 
 export const { createDirectorPlan, plans, saveWorkflowPack, workflowPack, createCollaborativePlan } =

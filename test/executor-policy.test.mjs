@@ -19,11 +19,12 @@ test('升级只迁移有证据的授权，自动发现、临时身份、旧任�
   const db = new DatabaseSync(':memory:');
   t.after(()=>db.close());
   db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY);
-    INSERT INTO projects VALUES ('default'),('implicit'),('explicit'),('workflow');
+    INSERT INTO projects VALUES ('default'),('implicit'),('explicit'),('workflow'),('closed');
     CREATE TABLE employees(id TEXT PRIMARY KEY,name TEXT,runtime TEXT,enabled INTEGER,deleted_at TEXT);
     INSERT INTO employees VALUES ('runtime:pi','Pi','pi',1,NULL),('manual','Pi','pi',1,NULL);
     CREATE TABLE apix_adapters(id TEXT PRIMARY KEY);
     CREATE TABLE apix_workflows(project_id TEXT,body TEXT);
+    INSERT INTO apix_workflows VALUES ('closed','{"version":2,"enabled":false,"employeeIds":["runtime:pi"]}');
     INSERT INTO apix_workflows VALUES ('workflow','{"version":1,"enabled":true,"employeeIds":["runtime:pi"]}');`);
   const store = { db, now:()=>new Date().toISOString(), row:(sql,...args)=>db.prepare(sql).get(...args), rows:(sql,...args)=>db.prepare(sql).all(...args) };
   const memory = createMemory(store);
@@ -40,6 +41,8 @@ test('升级只迁移有证据的授权，自动发现、临时身份、旧任�
   assert.equal(state('implicit').authorized,false);
   assert.equal(state('explicit').authorized,true);
   assert.equal(state('workflow').authorized,true);
+  assert.equal(state('closed').authorized,false);
+  assert.equal(state('closed').version,0);
   policy.assertEmployee('default','manual');
   permissions.save('default',id,'full_access',0);
   for(const actor of [id,null,'subagent:pi']) assert.throws(()=>policy.assertAllowed('default',actor,'pi','cli'),/执行器授权/);
@@ -57,6 +60,51 @@ test('升级只迁移有证据的授权，自动发现、临时身份、旧任�
   command={...command,prefix:[entry]};
   policy.save('default',{...state('default'),authorized:false});
   assert.throws(()=>createExecutorPolicy(deps).assertEmployee('default',id),/执行器授权/);
+});
+
+test('ACP 历史 GET 与导入 POST 在撤权或全局急停时均不调用 spawn',async t=>{
+  const fixture=resolve('test/fake-acp-agent.mjs');
+  // 在服务端直接数 spawn 调用，包含进程未能成功启动的尝试。
+  const observer=`import cp from 'node:child_process';
+    import {syncBuiltinESMExports} from 'node:module';
+    import {appendFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    const spawn=cp.spawn;
+    cp.spawn=function(file,args,opts){
+      if(args?.includes(${JSON.stringify(fixture)})) appendFileSync(join(process.env.APIX_DATA_DIR,'acp-spawn.log'),'1');
+      return spawn(file,args,opts);
+    };
+    syncBuiltinESMExports();`;
+  const h=await startDeliveryFixture({nodeArgs:['--import','data:text/javascript,'+encodeURIComponent(observer)],startupMs:45000,requestMs:30000});
+  t.after(()=>h.close());
+  const {request,projectId}=h;
+  const base=`/api/projects/${projectId}`;
+  const employeeId=(await request('/api/employees',{name:'历史夹具',runtime:'codex',role:'验证'})).id;
+  const employee=`/api/employees/${employeeId}`;
+  await request(employee+'/acp-provider',{name:'固定 ACP',command:process.execPath,args:[fixture],env:{}});
+  await request(employee+'/runtime-settings',{expectedVersion:0,backend:'acp',acknowledgeExperimental:true});
+  const history=base+'/acp-sessions?employeeId='+employeeId;
+  const log=join(h.dir,'data','acp-spawn.log');
+  async function deny(reason){
+    assert.match((await request(history,undefined,400)).error,reason);
+    assert.equal(existsSync(log),false);
+    assert.match((await request(base+'/acp-session-tasks',{employeeId,sessionId:'sess-fixture',prompt:'继续'},400)).error,reason);
+    assert.equal(existsSync(log),false);
+  }
+  const current=(await request(base+'/workflow')).executors.find(e=>e.id===employeeId);
+  const input={id:employeeId,identity:current.identity,version:current.version};
+  const revoked=await request(base+'/executors',{...input,authorized:false});
+  await deny(/执行器授权/);
+  await request(base+'/executors',{...input,version:revoked.version,authorized:true});
+  const db=new DatabaseSync(join(h.dir,'data','apix.sqlite'));
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS execution_brake(id INTEGER PRIMARY KEY,paused INTEGER NOT NULL,revision INTEGER NOT NULL);
+      INSERT OR REPLACE INTO execution_brake VALUES(1,1,1)`);
+    await deny(/全局紧急停止/);
+    db.exec('UPDATE execution_brake SET paused=0,revision=2 WHERE id=1');
+  } finally { db.close(); }
+  assert.equal((await request(history)).sessions.length,1);
+  assert.equal(readFileSync(log,'utf8'),'1');
 });
 
 test('仅 PATH 发现的 Pi 在完全访问与工作流开启后也不会自动执行',{skip:process.platform!=='win32'},async t=>{
