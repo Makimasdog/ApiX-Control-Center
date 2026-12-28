@@ -20,6 +20,9 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, executo
     const provider=acpProviders.get(employee.id);
     if(!provider)throw new ToolError('RUNTIME_INCOMPATIBLE','该员工尚未配置 ACP 代理','inspect_result',{},409);
     if(permissions.decision(projectId,employee.id)==='deny')throw new ToolError('RUNTIME_INCOMPATIBLE','ACP 代理没有工作区文件沙箱，只读模式下不能续跑','inspect_result',{},409);
+    // ACP 历史查询同样会启动适配器。
+    globalStop.assertOpen();
+    executorPolicy.assertAllowed(projectId, employee.id, employee.runtime, 'acp');
     if(!project.path||!existsSync(project.path)||!statSync(project.path).isDirectory())throw new Error('项目目录已不存在');
     return {project,employee,provider};
   }
@@ -51,9 +54,6 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, executo
   /** 内部版本：查询结果连同查询时生效的绑定一起返回，供创建任务时二次核对。 */
   async function listAcpSessionsFor(projectId,employeeId){
     const {project,employee,provider}=acpResumeScope(projectId,employeeId);
-    // 查询历史也会启动 ACP 进程，GET 与续跑共用此入口。
-    globalStop.assertOpen();
-    executorPolicy.assertAllowed(projectId,employee.id,employee.runtime,'acp');
     const prepared=agentProviders.prepare(employee.id,employee.runtime,process.env,managerApiKeys());
     const bound={employeeId:employee.id,cwd:project.path,providerCommand:provider.command,providerArgs:provider.args,providerVersion:provider.version};
     const listed=await listAcpSessions({command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});

@@ -90,7 +90,9 @@ export function createExecutorPolicy({ db, row, rows, now, memory, commandFor, r
           AND json_extract(l.payload,'$.mode')=p.mode AND json_extract(l.payload,'$.version')=p.version)`);
       if (row("SELECT 1 FROM sqlite_master WHERE type='table' AND name='apix_workflows'")) {
         for (const entry of rows('SELECT project_id,body FROM apix_workflows')) {
-          for (const id of JSON.parse(entry.body).employeeIds ?? []) if (id.startsWith('runtime:')) legacy.push({project_id:entry.project_id,subject:id});
+          const workflow = JSON.parse(entry.body);
+          if (workflow.enabled !== true) continue;
+          for (const id of workflow.employeeIds ?? []) if (id.startsWith('runtime:')) legacy.push({project_id:entry.project_id,subject:id});
         }
       }
       for (const {project_id:projectId,subject:id} of legacy) {
