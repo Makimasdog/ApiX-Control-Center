@@ -7,6 +7,7 @@
 
 | 功能 | 状态 | 契约文档 | 验收方式（脚本/测试） | 最新验收记录 | 已知限制 |
 | --- | --- | --- | --- | --- | --- |
+| Beta.12 跨功能联验 | 临时集成 | [试用指南](releases/ApiX-0.6.0-beta.12-试用说明.txt) | `node --test test/acp-session-import-http.test.mjs`、`node scripts/verification/verify-onboarding.mjs` | [七线集成自审](../协作/审查/2026-12/2026-12-28-B12七线集成自审.md) | 固定离线替身，补修、全量与冻结待定 |
 | Beta.12 任务状态与处理 | beta | [待办计数与入口](专题/任务状态与处理.md) | `node --test test/task-center.test.mjs`、`node scripts/verification/verify-task-center-offline.mjs` | [任务自审](../协作/审查/2026-12/2026-12-28-beta12任务自审.md) | 跨项目计数依赖已加载数据，离线快照未覆盖真实启动 |
 | 简洁与专业工作台、中文快速导航 | beta | [工作台导航](专题/工作台导航.md) | `node --test test/command-palette.test.mjs test/workspace-navigation.test.mjs`、`node scripts/verification/verify-workspace-navigation.mjs` | [导航自审](../协作/审查/2026-12/2026-12-28-工作台导航自审.md) | 站点本地偏好，中文按常用表达匹配，验收需手动确认 |
 | 项目执行器授权 | beta | [授权与迁移](专题/项目执行器授权.md) | `node --test --test-concurrency=1 test/executor-policy.test.mjs test/arena.test.mjs test/direct-chat.test.mjs` | [项目执行器授权自审](../协作/审查/2026-12/2026-12-28-beta12项目执行器授权自审.md) | 撤销限制后续启动，已运行进程需单独停止。旧授权仅能绑定升级时可用的身份。 |
