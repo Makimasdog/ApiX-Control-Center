@@ -1,3 +1,4 @@
+import {rejectUnsupportedLimits} from '../../dist/src/execution/task-limits.js';
 import { errorInfo, ToolError } from '../../dist/src/assistant/tool-governance.js';
 import { readBody } from './http-body.mjs';
 import { handleAgentRequest } from './agent-http.mjs';
@@ -90,9 +91,11 @@ async function dispatchRoute({ request, pathname, query, send }, response, apiRo
     if (route.legacy && process.env.APIX_LEGACY_API !== '1') {
       return send(409, { error: '请在 ApiX“主对话”澄清并确认需求后安排任务' });
     }
+    const body = route.limit ? JSON.parse(raw || '{}') : undefined;
+    if (!/^\/api\/assistant\/sessions\/[^/]+\/(?:channel-messages|messages|tasks)$/.test(pathname)) rejectUnsupportedLimits(body);
     const value = await route.handler({
       req: request, res: response, m: match, query, send,
-      body: route.limit ? JSON.parse(raw || '{}') : undefined,
+      body,
     });
     if (!route.raw) send(200, value);
     return;

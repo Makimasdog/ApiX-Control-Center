@@ -1,3 +1,4 @@
+import {rejectUnsupportedLimits} from '../../dist/src/execution/task-limits.js';
 import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 import { readBody } from './http-body.mjs';
 
@@ -32,6 +33,7 @@ export async function handleProjectTools({ request, pathname, query, send }, ser
   const upload = domain === 'knowledge' && operation === 'documents/upload';
   const raw = await readBody(request, upload ? 1_500_000 : 30_000, true);
   const input = JSON.parse(raw || '{}');
+  rejectUnsupportedLimits(input);
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ToolError('INVALID_ARGUMENTS', '需要 JSON 对象');
   }

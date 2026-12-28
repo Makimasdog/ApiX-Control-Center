@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { changeBus } from '../infrastructure/change-bus.mjs';
+import {rejectUnsupportedLimits} from '../../dist/src/execution/task-limits.js';
 import { isSubagent } from '../../dist/src/coordination/permissions.js';
 
 export function createTaskService({ db, row, rows, now }, {
@@ -23,6 +24,7 @@ export function createTaskService({ db, row, rows, now }, {
    */
   const sessionTurnApproval = 'start-agent-session-turn';
   function createTask(input, withinTransaction, {approvalAction = 'start-agent-in-project', acpContinuation = false} = {}) {
+    rejectUnsupportedLimits(input);
     const project = row("SELECT id,path FROM projects WHERE id=?", input.projectId);
     const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
     // ACP 员工不依赖本机旧 CLI；其它运行时仍要求本机命令可用。
@@ -195,6 +197,7 @@ export function createTaskService({ db, row, rows, now }, {
   }
 
   function resumeTask(id, input) {
+    rejectUnsupportedLimits(input);
     const previous = row("SELECT * FROM tasks WHERE id=? AND plan_id IS NULL AND conversation_id IS NOT NULL", id);
     if (!previous || !["failed", "cancelled", "unknown", "needs_revision"].includes(previous.status)) throw new Error("只有中断或失败的普通对话任务可继续");
     if (previous.status === "unknown") {

@@ -16,6 +16,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import type {DatabaseSync} from 'node:sqlite';
 import {object,type Policy} from '../coordination/contracts.js';
 import {PreflightError,retryDelay} from '../recovery/fault-policy.js';
+import {assertTaskTool} from '../execution/task-limits.js';
 import {CommandSafetyError} from './assistant-commands.js';
 import {hostResultSummary} from './assistant-result.js';
 import {checkPassed,type VerificationContract} from './assistant-verification.js';
@@ -76,6 +77,7 @@ interface ToolDispatchContext {
  */
 export async function dispatchToolCall(ctx:ToolDispatchContext):Promise<unknown>{
   const {id,session:s,tool,args,controller,definition,deps}=ctx;
+  assertTaskTool(s.taskLimits,tool);
   if(tool==='read_todos')return {todos:sessionTodos(ctx.db,s)};
   if(tool==='write_todos'){
     const todos=(args.todos as {content:string;status:string;priority?:string}[]).map(({content,status,priority='medium'})=>({content:content.trim(),status,priority}));
