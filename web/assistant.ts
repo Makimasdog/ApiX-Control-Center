@@ -136,6 +136,11 @@ const tabs=mountWorkspaceTabs(root,(tab,restore)=>{
   },
 });
 tabs.chat('','');
+document.addEventListener('apix:focus-composer',()=>{
+  const input=$<HTMLTextAreaElement>('#assistant-input');
+  if(!input.checkVisibility()) tabs.returnToChat();
+  input.focus();
+});
 export const filesController=mountProjectFiles($('#assistant-files-pane'),{
   previewHost:$('.assistant-header'),
   onFile:path=>{

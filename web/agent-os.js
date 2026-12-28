@@ -145,7 +145,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape" && navigation.querySelector(".sidebar-bottom details[open]")) return;
   if (event.key === "Escape") { event.preventDefault(); setNavigation(false, true); }
   if (event.key === "Tab") {
-    const controls = [...navigation.querySelectorAll("button, a, summary, input, select, textarea")].filter(element => !element.disabled && element.checkVisibility({visibilityProperty:true}) && (!element.closest("details:not([open])") || element.tagName === "SUMMARY"));
+    const controls = [...navigation.querySelectorAll("button, a, summary, input, select, textarea")].filter(element => element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[hidden], [inert]") && element.checkVisibility({visibilityProperty:true, opacityProperty:true}));
     const first = controls[0], last = controls.at(-1);
     const index = controls.indexOf(document.activeElement);
     if (event.shiftKey && index <= 0) { event.preventDefault(); last?.focus(); }
@@ -1016,10 +1016,14 @@ mountAgentNavigator(() => data, labels, async entry => {
   selectProject: id => selectProject(id),
   goPage: page => go(page),
   setView: view => {
-    const target = document.querySelector(`.workspace-view-switch [data-workspace-view-target="${view}"]`);
+    dismissNavigation();
+    const target = view === 'B'
+      ? document.querySelector('.workspace-toolbar [data-task-path="progress"]')
+      : document.querySelector(`.workspace-view-switch [data-workspace-view-target="${view}"]`);
     target?.click();
   },
   openPanel: panel => {
+    dismissNavigation();
     if (panel === "terminal") {
       $("#ws-terminal-dock-toggle")?.click();
       return;
@@ -1160,6 +1164,8 @@ function positionSidebarHistory() {
   const anchor = selected && (mode === "inline" || mode === "all") ? selected : $("#sidebar-projects-section");
   if (anchor.nextElementSibling !== sidebarHistory) anchor.after(sidebarHistory);
 }
+// 旧版每次启动都会写入布局，必须在首次写入前读取迁移标记。
+const legacyNavigation = localStorage.getItem('apix.sidebarMode') !== null || !!selectedProjectId;
 function applySidebarMode(mode) {
   const normalized = ["compact", "projects", "inline", "all"].includes(mode) ? mode : "projects";
   sidebarNav.dataset.sidebarMode = normalized;
@@ -1219,7 +1225,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 // 工作台外壳：三视图切换、导航轨、右侧面板入口与外观入口接线。
-window.apixWorkspaceShell = mountWorkspaceShell(go);
+window.apixWorkspaceShell = mountWorkspaceShell(go, legacyNavigation, dismissNavigation);
 mountTaskFeedback({
   getCurrentProjectId: () => selectedProjectId ?? '',
   selectProject: (projectId) => selectProject(projectId),
