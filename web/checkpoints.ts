@@ -284,7 +284,8 @@ export function mountCheckpointsPanel(container: HTMLElement, options: MountOpti
     const canConfirm = !loading && (p.scope === 'task' ? p.canRestore : !p.permissionWarning && (p.restorableCount > 0 || (forceConflicts && p.conflictCount > 0)));
     const permWarn = p.permissionWarning ? html`<p class="cp-alert" data-tone="err">${p.permissionWarning}</p>` : '';
     const conflictCheck = p.scope !== 'task' && p.conflictCount > 0
-      ? `<label class="cp-check"><input type="checkbox" data-cp-force-conflicts${forceConflicts ? ' checked' : ''}>我确认覆盖受保护的冲突文件/人工新增文件（恢复前会自动创建备份）</label>`
+      ? `<p id="cp-force-warning" class="cp-alert" data-tone="warn">强制覆盖可能改写已验收任务的工作区文件，导致当前内容与已冻结交付不一致。请先核对上方冲突文件。</p>
+        <label class="cp-check"><input type="checkbox" aria-describedby="cp-force-warning" data-cp-force-conflicts${forceConflicts ? ' checked' : ''}>我确认覆盖受保护的冲突文件/人工新增文件（恢复前会自动创建备份）</label>`
       : '';
     return html`<section class="cp-card cp-preview-card" aria-label="恢复预览与确认"><div class="cp-card-head"><strong>${p.scope === 'single_file' ? '单文件恢复预览' : '恢复预览'}</strong><button type="button" class="text-action" data-cp-action="cancel-preview">取消</button></div><p class="cp-meta">目标：${p.scope === 'task' ? '任务基线' : PHASE_LABELS[p.phase] ?? p.phase} · ${p.label}${p.file ? ` · ${p.file}` : ''}</p><p class="cp-meta">可还原 ${p.restorableCount} · 受保护冲突 ${p.conflictCount} · 跳过 ${p.skippedCount}</p>`
       + permWarn
