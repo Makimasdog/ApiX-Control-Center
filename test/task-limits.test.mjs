@@ -138,7 +138,7 @@ test('离线页只依赖固定 DOM，变更和记录在退出后清空',()=>{
   Object.assign(nodes.get('#history'),{append:e=>log.push(e.textContent),replaceChildren:()=>log.length=0});
   let exit;
   const script=readFileSync(staticFilePath(resolve('.'),'dist/web/sandbox.js'),'utf8');
-  runInNewContext(script.replace(/^export \{\};/m,''),{document:{querySelector:k=>nodes.get(k),createElement:()=>({})},window:{addEventListener:(k,f)=>{if(k==='pagehide')exit=f;}}});
+  runInNewContext(script.replace(/^export \{\};/m,''),{document:{querySelector:k=>nodes.get(k),createElement:()=>({})},window:{location:{hash:''},addEventListener:(k,f)=>{if(k==='pagehide')exit=f;}}});
   nodes.get('#check').click();assert.match(log.at(-1),/失败/);
   nodes.get('#next').click();nodes.get('#next').click();nodes.get('#check').click();
   assert.match(log.at(-1),/通过/);

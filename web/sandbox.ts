@@ -1,6 +1,11 @@
 const source=document.querySelector('#source')!;
 const historyList=document.querySelector('#history')!;
 const next=document.querySelector<HTMLButtonElement>('#next')!;
+if(window.location.hash==='#quick-start'){
+  const exit=document.querySelector<HTMLAnchorElement>('header a')!;
+  exit.href='/#quick-start';
+  exit.textContent='退出试用，返回快速开始';
+}
 let stage=0;
 function record(message:string){
   const line=document.createElement('li');
