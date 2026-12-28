@@ -27,15 +27,16 @@ const exec=promisify(execFile);
  * @param inspect - 自定义项目检查函数，默认检查目录和 Git 状态
  * @returns 就绪检查结果对象，包含 checks 数组、canPlan、canExecute 等
  */
-export async function projectReadiness({project,runtimes,settings,managerAvailable,policy,budget,verification=null,inspect=async path=>{
+export async function projectReadiness({project,runtimes,settings,managerAvailable,policy,budget,verification=null,passive=false,inspect=async path=>{
   // 默认检查函数：验证项目是目录，并尝试检测 Git 状态
   if(!(await stat(path)).isDirectory())throw new Error('项目不是目录');
+  if(passive)return 'directory';
   try{await exec('git',['rev-parse','--verify','HEAD'],{cwd:path,timeout:5000,windowsHide:true});return 'git';}catch(error){if(['ENOENT','EACCES','EPERM'].includes(error.code) || error.killed)throw error;return 'snapshot';}
 }}) {
   const checks=[];const add=(id,state,message,action)=>checks.push({id,state,message,action});
   // 检查 1：项目目录
   if(!project)add('project','missing','先添加或选择一个本机项目','projects');
-  else{try{const kind=await inspect(project.path);add('project','ready',kind==='snapshot'?'项目目录可用；执行时建立托管 Git 快照，原目录保持不变':'项目 Git 提交可用','projects');}catch{add('project','missing','项目目录或 Git 入口不可用，请检查路径及 Git 安装','projects');}}
+  else{try{const kind=await inspect(project.path);add('project','ready',kind==='directory'?'项目目录可用，Git 状态未核实':kind==='snapshot'?'项目目录可用；执行时建立托管 Git 快照，原目录保持不变':'项目 Git 提交可用','projects');}catch{add('project','missing','项目目录或 Git 入口不可用，请检查路径及 Git 安装','projects');}}
   // 检查 2：模型 API 管理器
   add('manager',managerAvailable?'ready':'missing',managerAvailable?'ApiX 模型 API 配置可用，认证与模型仍需连接测试':'请配置 ApiX 的模型 API 地址、模型 ID 与密钥；Pi、Codex、Claude 仅为可选执行 Agent，无需安装 Pi 即可对话','model');
   // 检查 3：模型密钥与自动验证
@@ -43,10 +44,11 @@ export async function projectReadiness({project,runtimes,settings,managerAvailab
   const keyMissing=settings.apiKeyEnv&&!process.env[settings.apiKeyEnv];
   const modelState=keyMissing?'missing':settings.model?(verification?.state==='verified'?'ready':'check'):'check';
   const modelMessage=keyMissing?'模型密钥环境变量未设置，请设置后重启服务'
-    :!settings.model?'尚未配置模型 API，保存后会自动验证'
+    :!settings.model?'尚未配置模型 API，请先填写供应商资料'
     :verification?.state==='verified'?`已自动验证模型 ${settings.model}${verification.duration_ms?`（用时 ${Math.round(verification.duration_ms/1000)} 秒）`:''}`
     :verification?.state==='failed'?`模型 ${settings.model} 自动验证失败：${verification.reason??'原因未知'}；更新配置后会重试`
-    :`已保存模型 ${settings.model}，正在自动验证…`;
+    :verification?.state==='running'?`已保存模型 ${settings.model}，正在自动验证…`
+    :`已保存模型 ${settings.model}，尚无验证结果，可手动测试连接`;
   add('model',modelState,modelMessage,'model');
   const usable=runtimes.filter(runtime=>runtime.available&&runtime.managed);
   add('subagents',usable.length?'ready':'check',usable.length?`已发现 ${usable.length} 个可委派的本机子代理入口`:'安装并登录可托管 CLI 后即可委派，也可以直接与 ApiX 对话','missions');

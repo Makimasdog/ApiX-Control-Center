@@ -923,6 +923,7 @@ export function snapshot(ifNoneMatch) {
     runtimes: runtimes(),
     employees: rows("SELECT * FROM employees WHERE deleted_at IS NULL AND id NOT LIKE 'runtime:%' ORDER BY created_at DESC"),
     agentConnections: rows("SELECT id,name,runtime,enabled FROM employees WHERE deleted_at IS NULL ORDER BY (id NOT LIKE 'runtime:%'),name").map(agent=>({
+      modelConfigured:!!scheduling.profile(agent.id).model,
       ...agent, requiresFullAccess:agent.runtime==='amp' && runtimeSettings(agent.id).backend!=='acp' && commandFor(agent.runtime)?.protocol==='amp',
       backend:runtimeSettings(agent.id).backend, available:!!agent.enabled && runBackendAvailable(agent.runtime,agent.id)
     })),
@@ -2212,7 +2213,7 @@ function autoVerifyModel(settings){
   if(!project)return;
   void modelVerification.verify(settings,project.id).catch(()=>{});
 }
-export function readiness(projectId){
+export function readiness(projectId, passive=false){
   const settings=managerSettings(),managerAvailable=managerModelAvailable();
   let verification=null;
   if(managerAvailable&&settings.model){
@@ -2220,10 +2221,10 @@ export function readiness(projectId){
     if(project){
       verification=modelVerification.statusFor(settings);
       // 没测过或配置变了：现在就自动测，界面下一轮刷新会看到「正在自动验证/已验证」
-      if(verification.state==='pending')void modelVerification.verify(settings,project.id).catch(()=>{});
+      if(!passive&&verification.state==='pending')void modelVerification.verify(settings,project.id).catch(()=>{});
     }
   }
-  return projectReadiness({project:row('SELECT * FROM projects WHERE id=?',projectId),runtimes:runtimes(),settings,managerAvailable,policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null,verification});
+  return projectReadiness({passive,project:row('SELECT * FROM projects WHERE id=?',projectId),runtimes:runtimes(),settings,managerAvailable,policy:projectId?permissions.get(projectId):null,budget:projectId&&row('SELECT id FROM projects WHERE id=?',projectId)?scheduling.view(projectId):null,verification});
 }
 export const testManagerConnection = coordinator.testModelConnection;
 export const searchCoordinationMemory = memory.search;

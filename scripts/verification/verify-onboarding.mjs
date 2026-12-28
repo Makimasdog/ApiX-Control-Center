@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {startDeliveryFixture} from '../../test/delivery-fixture.mjs';
+
+const app=await startDeliveryFixture({fresh:'empty',startupMs:30000});
+let browser;
+try{
+  browser=await chromium.launch({channel:process.env.APIX_BROWSER_CHANNEL??'msedge',args:['--no-proxy-server']});
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(15000);
+  page.setDefaultNavigationTimeout(45000);
+  const unexpected=[];
+  page.on('pageerror',e=>unexpected.push(e.name));
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    if(url.origin!==app.origin||/\/preview$|\/manager\/test$|\/runtime-info$|\/send$/.test(url.pathname)){
+      unexpected.push(url.pathname);return route.abort();
+    }
+    return route.continue();
+  });
+  await app.authorize(page);
+  await page.goto(app.origin);
+  const guide=page.locator('#external-guide'),dialog=page.locator('#external-agents');
+  const open=async()=>{
+    await page.evaluate(()=>document.querySelector('#external-agents-open').click());
+    await dialog.getByText('快速开始',{exact:true}).click();
+  };
+  const fits=async()=>assert(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+  await guide.waitFor().catch(async error=>{
+    console.log(await page.evaluate(()=>({dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),guide:!!document.querySelector('#external-guide'),seen:localStorage.getItem('apix.quickStart.seen'),selected:!!localStorage.getItem('apix.selectedProject')})),unexpected);
+    throw error;
+  });await fits();
+  await guide.locator('[data-skip]').click();await page.reload();
+  await page.waitForFunction(()=>document.querySelector('.provider-center')?.dataset.defaultModel!==undefined);
+  assert.equal(await dialog.isVisible(),false);
+  await open();await guide.locator('[data-question]').click();
+  assert.match(await guide.innerText(),/请先打开项目/);
+  await guide.locator('[data-agents]').click();await fits();
+  await dialog.locator('[data-scan]').click();
+  await dialog.getByText('已重新扫描本机 CLI').waitFor();
+  assert.match(await dialog.innerText(),/登录未核实/);
+  await dialog.getByText('快速开始',{exact:true}).click();await guide.locator('[data-model]').click();
+  await page.locator('[data-provider-template="custom"]').click();
+  const model=page.locator('[data-provider-form] [name=model]');
+  assert(await model.evaluate(el=>{const r=el.getBoundingClientRect();return document.elementFromPoint(r.x+10,r.y+10)===el;}));
+  assert.equal(await page.locator('[name=applyTarget] option[value=apix]').innerText(),'ApiX');
+  await page.keyboard.press('Escape');await open();await guide.locator('[data-project]').click();
+  await page.locator('#editor-dialog [name=path]').fill(app.project);
+  await page.locator('#editor-dialog [name=name]').fill('固定离线项目');
+  await page.locator('#editor-dialog [type=submit]').click();
+  await page.locator('#editor-dialog').waitFor({state:'hidden'});
+  await page.setViewportSize({width:1360,height:900});await open();await guide.locator('[data-question]').click();
+  const input=page.locator('#assistant-input');
+  assert.match(await input.inputValue(),/三句话/);
+  await input.fill('已有草稿');await open();await guide.locator('[data-question]').click();
+  assert.equal(await input.inputValue(),'已有草稿');
+  await open();await guide.locator('[data-agents]').click();
+  await dialog.getByText(/项目授权未知/).first().waitFor();
+  let authorized=false;
+  await page.route('**/api/projects/*/workflow',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),executors:[{id:'runtime:codex',authorized,source:'owner'}]}});
+  });
+  const codex=dialog.locator('article').filter({has:page.locator('[data-configure="runtime:codex"]')});
+  await dialog.locator('[data-scan]').click();await codex.getByText(/项目未授权/).waitFor();
+  assert.match(await codex.innerText(),/已发现/);
+  assert.equal(await codex.locator('[data-start]').count(),0);
+  authorized=true;
+  await dialog.locator('[data-scan]').click();await codex.getByText(/项目已授权/).waitFor();
+  await dialog.locator('[data-policy]').click();
+  await page.locator('#desktop-workflow').getByText('项目执行方式',{exact:true}).waitFor();
+  assert.deepEqual(unexpected,[]);assert.deepEqual(app.calls,[]);
+  console.log('首次、跳过、重访、重扫、手填框命中、项目、首问与草稿通过，390×844 / 1360×900，无探测和发送');
+}finally{await browser?.close();await app.close();}

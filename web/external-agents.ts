@@ -2,7 +2,7 @@ import type {Provider} from '../src/agents/external-usage.js';
 import {html} from './html.js';
 
 type Report={asOf:string;days:number;providers:Provider[]};
-type Connection={id:string;name:string;runtime:string;available:boolean;backend:string};
+type Connection={id:string;name:string;runtime:string;available:boolean;modelConfigured:boolean;backend:string};
 type Runtime={id:string;name:string;managed:boolean;available:boolean;stateSource?:string};
 type Actions={
   state:()=>{selectedProjectId:string|null;runtimes:Runtime[];agentConnections:Connection[]};
@@ -34,16 +34,25 @@ export function mountExternalAgents(actions:Actions){
   dialog.id='external-agents';
   dialog.setAttribute('aria-labelledby','external-title');
   dialog.innerHTML=html`<header><strong id="external-title">接入</strong><button data-close>关闭</button></header>
-    <nav aria-label="接入视图"><button aria-pressed="true" aria-controls="external-usage">用量与额度</button><button aria-pressed="false" aria-controls="external-connections">接入管理</button></nav>
+    <nav aria-label="接入视图"><button aria-pressed="false" aria-controls="external-guide">快速开始</button><button aria-pressed="true" aria-controls="external-usage">用量与额度</button><button aria-pressed="false" aria-controls="external-connections">接入管理</button></nav>
+    <section id="external-guide" hidden>
+      <h2>从哪里开始？</h2>
+      <p>随时从「接入 → 快速开始」回来。</p>
+      <article class="external-row"><div><strong>先体验一下</strong><small>使用示例，无需账号或密钥。</small></div><button data-trial>离线试用</button></article>
+      <article class="external-row"><div><strong>选择工作目录</strong><small>打开后请核对项目权限。</small></div><button data-project>打开项目</button></article>
+      <article class="external-row"><div><strong>选择对话方式</strong><small>已有 CLI 和模型 API 任选一种。</small></div><button data-agents>已有 Agent</button><button data-model>配置模型</button></article>
+      <article class="external-row"><div><strong>问第一个问题</strong><small>保留已有草稿。发送前请核对接收方和费用。</small></div><button data-question>准备首问</button></article>
+      <p role="status"></p><button data-skip>跳过引导</button>
+    </section>
     <section id="external-usage">
       <p>点击读取后才会查看本机用量日志。各来源的记录可能与项目统计重叠，缓存已包含在总量内。缺失值显示为未知。</p>
       <div class="external-row"><label>统计范围 <select><option value="1">今日</option><option value="7">近 7 日</option><option value="30">近 30 日</option></select></label><button data-read>读取本机用量</button></div>
       <p role="status"></p><div data-report></div>
     </section>
     <section id="external-connections" hidden>
-      <p>选择外部 Agent 只会预填会话。发送和执行仍需遵守原有权限与审批规则。</p>
+      <p>重扫只检查本机 CLI 文件，不执行命令、不联网。已发现不代表已登录。选择外部 Agent 只会预填会话。发送和执行仍需遵守原有权限与审批规则。</p>
       <details><summary>安装指引</summary><p>从客户端官网安装 CLI，在终端完成登录，确认命令可用后重新扫描。如果刚更新了 PATH，请重启 ApiX。其他客户端可通过「接入自定义 CLI」配置。</p></details>
-      <div class="external-row"><button data-scan>重新扫描</button><button data-adapter>接入自定义 CLI</button></div>
+      <div class="external-row"><button data-scan>重新扫描</button><button data-policy>项目执行方式与授权</button><button data-adapter>接入自定义 CLI</button></div>
       <p role="status"></p><div data-list></div>
     </section>`;
   document.body.append(dialog);
@@ -112,21 +121,51 @@ export function mountExternalAgents(actions:Actions){
   range.onchange=()=>{if(report)void load(false);};
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)renderUsage();});
 
-  let previousList='';
+  let previousList='',policyProject:string|null=null,requestVersion=0;
+  type Executor={id:string;authorized:boolean;source:string};
+  let executors:Executor[]=[];
+  async function loadPolicy(){
+    const version=++requestVersion;
+    policyProject=actions.state().selectedProjectId;
+    executors=[];
+    button('policy').disabled=!policyProject;
+    connections();
+    if(!policyProject)return;
+    try{
+      const response=await fetch('/api/projects/'+encodeURIComponent(policyProject)+'/workflow',{cache:'no-store'});
+      if(!response.ok)return;
+      const data=await response.json();
+      if(version!==requestVersion||!Array.isArray(data.executors))return;
+      executors=data.executors;
+      connections();
+    }catch{/* 授权读取失败时保持未知。 */}
+  }
+  button('policy').onclick=()=>{
+    leave();
+    document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')!.click();
+    document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:'execution'}));
+    const section=document.querySelector<HTMLElement>('#desktop-workflow')!;
+    document.querySelector<HTMLButtonElement>('#settings-tab-execution')?.focus();
+    section.scrollIntoView({block:'start'});
+  };
   function connections(){
     const {runtimes,agentConnections:all,selectedProjectId}=actions.state();
     const agentConnections=all.filter(a=>a.id==='runtime:'+a.runtime);
     const rows=[...agentConnections].sort((a,b)=>Number(b.available)-Number(a.available)).map(agent=>{
       const runtime=runtimes.find(r=>r.id===agent.runtime);
+      const executor=executors.find(e=>e.id===agent.id);
+      const permission=!selectedProjectId?'未选项目':!executor?'项目授权未知':executor.authorized?'项目已授权':executor.source==='changed'?'身份已变，需重新授权':'项目未授权';
       const source=agent.backend==='cli'?runtime?.stateSource:undefined;
       const protocol=source?.endsWith(' ACP')?'ACP':agent.backend;
       const limit=source?.startsWith('Amp CLI')?'仅适用于已授权全自动的任务':protocol==='ACP'?'不支持只读任务':'';
-      return html`<article class="external-row"><div><strong>${agent.name}</strong><small>${agent.runtime==='antigravity'?'agy':agent.runtime} · ${protocol} · ${agent.available?'已发现':'未就绪'}</small>`+
+      return html`<article class="external-row"><div><strong>${agent.name}</strong><small>${agent.runtime==='antigravity'?'agy':agent.runtime} · ${protocol} · ${runtime?.available?'已发现':runtime?'未发现 CLI':'安装未知'}</small>`+
+        html`<small>登录未核实 · ${agent.modelConfigured?'模型已配置':'模型沿用客户端，具体值未知'} · ${agent.available?'连接已配置，推理未验证':'连接未就绪'} · ${permission}</small>
+        <small>${agent.available&&executor&&!executor.authorized?'请到项目执行方式核对并授权。':agent.available?'请在客户端确认登录及模型权限。':runtime?.available||agent.backend!=='cli'?'请检查连接是否启用及适配器配置。':'请安装 CLI 并检查 PATH 后重扫。'}</small>`+
         (limit?html`<small>${limit}</small>`:'')+'</div>'+
-        (selectedProjectId && actions.canStartSession(agent)?html`<button data-start="${agent.id}">进入会话</button>`:'')+
+        (selectedProjectId && executor?.authorized!==false && actions.canStartSession(agent)?html`<button data-start="${agent.id}">进入会话</button>`:'')+
         html`<button data-configure="${agent.id}">配置连接</button></article>`;
     }).join('')+runtimes.filter(r=>!agentConnections.some(a=>a.runtime===r.id)).map(r=>
-      html`<article>${r.name} · ${r.available?'已发现，暂无连接':'未安装或未发现'}</article>`).join('');
+      html`<article>${r.name} · ${r.available?'已发现，暂无连接':r.managed?'未发现，请检查安装':'桌面应用未扫描，登录和模型未知，暂不可直聊'}</article>`).join('');
     const markup=(selectedProjectId?'':'<p>选择项目后可进入会话。</p>')+(rows||'<p>暂无连接，请重新扫描。</p>');
     if(markup!==previousList){
       list.innerHTML=markup;
@@ -136,8 +175,8 @@ export function mountExternalAgents(actions:Actions){
   scan.onclick=async()=>{
     scan.disabled=true;
     scanStatus.textContent='正在扫描…';
-    try{await actions.scanAgents();connections();scanStatus.textContent='已重新扫描本机 CLI';}
-    catch(error){scanStatus.textContent=`扫描失败，${error instanceof Error?error.message:error}`;}
+    try{await actions.scanAgents();await loadPolicy();scanStatus.textContent='已重新扫描本机 CLI';}
+    catch{scanStatus.textContent='扫描失败，保留上次结果。请检查本地服务后重试。';}
     finally{scan.disabled=false;}
   };
   function leave(){dialog.close();activity.closest('dialog')!.close();}
@@ -154,10 +193,45 @@ export function mountExternalAgents(actions:Actions){
   function show(id:string){
     for(const tab of tabs)tab.setAttribute('aria-pressed',String(tab.getAttribute('aria-controls')===id));
     for(const section of dialog.querySelectorAll('section'))section.hidden=section.id!==id;
-    if(id==='external-connections')connections();
+    if(id==='external-connections')void loadPolicy();
   }
   for(const tab of tabs)tab.addEventListener('click',()=>show(tab.getAttribute('aria-controls')!));
-  document.addEventListener('apix:snapshot',()=>{if(dialog.open && !list.closest('section')!.hidden)connections();});
+  document.addEventListener('apix:snapshot',()=>{if(dialog.open && !list.closest('section')!.hidden){
+    if(policyProject!==actions.state().selectedProjectId)void loadPolicy();else connections();
+  }});
+  const guideStatus=dialog.querySelector('#external-guide [role=status]')!;
+  const seen='apix.quickStart.seen';
+  function guide(){
+    guideStatus.textContent='';
+    show('external-guide');
+    if(!dialog.open)dialog.showModal();
+    dialog.scrollTop=0;
+    localStorage.setItem(seen,'1');
+  }
+  document.addEventListener('apix:quick-start',guide);
+  document.addEventListener('apix:snapshot',()=>{
+    if(!localStorage.getItem(seen)&&!actions.state().selectedProjectId&&!document.querySelector('dialog[open]'))guide();
+  },{once:true});
+  button('skip').onclick=()=>dialog.close();
+  button('project').onclick=()=>{leave();document.querySelector<HTMLButtonElement>('#sidebar-add-project')!.click();};
+  button('model').onclick=()=>{leave();document.querySelector<HTMLButtonElement>('#top-model-button')!.click();};
+  button('agents').onclick=()=>show('external-connections');
+  button('trial').onclick=()=>{
+    const trial=document.querySelector<HTMLAnchorElement>('a[href="/sandbox.html"]');
+    if(trial)trial.click();
+    else guideStatus.textContent='当前版本未接入离线试用，可先打开项目。';
+  };
+  button('question').onclick=()=>{
+    if(!actions.state().selectedProjectId){guideStatus.textContent='请先打开项目，再回来准备首问。';return;}
+    leave();
+    document.querySelector<HTMLButtonElement>('#brand-home')!.click();
+    const input=document.querySelector<HTMLTextAreaElement>('#assistant-input')!;
+    if(!input.value&&!input.disabled&&!input.readOnly){
+      input.value='请用三句话介绍这个项目，并推荐一个阅读起点。只读，不修改文件。';
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    input.focus();
+  };
   button('close').onclick=()=>dialog.close();
   trigger.onclick=activity.onclick=()=>{show('external-usage');renderUsage();dialog.showModal();dialog.scrollTop=0;};
 }
