@@ -127,3 +127,50 @@ test('Arena 授权、盲评、右侧 Diff 与统一测试确认', options, async
   assert.match(results, /通过\s*退出码 0/);
   assert.match(results, /未通过\s*退出码 1/);
 });
+
+test('模板分别提示缺项，保存可保留草稿，预览和取消运行不提交计划', options, async t => {
+  const page = await offlinePage(t, {
+    'GET /api/snapshot': { projects: [{ id: 'p', name: '离线项目' }], employees: [] },
+    'GET /api/flow-builder/capabilities': { retryMaxLimit: 1 },
+    'GET /api/projects/p/workflow': { employees: [] },
+    'GET /api/projects/p/flow-runs': { runs: [] },
+    'GET /api/projects/p/flow-templates': { templates: [], successfulPlans: [{ id: 'plan', steps: 1, completedAt: '2026-12-27' }] },
+    'POST /api/projects/p/flow-templates': {
+      id: 'saved', version: 1, source: 'project', name: '新模板',
+      description: '',
+      definition: { nodes: [{
+        id: 'step', type: 'gate', label: '人工审批', prompt: '{goal}', x: 50, y: 50,
+        employeeId: '', model: '', permissionMode: 'inherit', inputs: [], outputs: [], allowedTools: [],
+        costLimitMinor: null, currency: '', acceptance: '', humanGate: true, retryMaxAttempts: 0,
+      }], edges: [] },
+    },
+  });
+  await page.evaluate(async () => {
+    document.querySelector('main').id = 'page-flow-builder';
+    await import('/flow-builder.js');
+    document.dispatchEvent(new CustomEvent('apix:page', { detail: 'flow-builder' }));
+  });
+  await page.waitForSelector('[data-fb-source] option[value="plan"]', { state: 'attached' });
+  const convert = () => page.click('[data-fb-convert]');
+  await page.fill('[data-fb-new-name]', '新模板');
+  await convert();
+  assert.equal(await page.innerText('[data-fb-notice]'), '请选择成功计划');
+  await page.selectOption('[data-fb-source]', 'plan');
+  await page.fill('[data-fb-new-name]', '  ');
+  await convert();
+  assert.equal(await page.innerText('[data-fb-notice]'), '请填写新模板名称');
+  await page.fill('[data-fb-new-name]', '新模板');
+  await page.fill('[data-fb-goal]', '草稿');
+  await convert();
+  await page.click('#confirm-cancel');
+  assert.equal(await page.inputValue('[data-fb-goal]'), '草稿');
+  await page.selectOption('[data-fb-template-select]', 'saved');
+  await page.click('[data-fb-load-template]');
+  await page.fill('[data-fb-goal]', '新目标');
+  await page.click('[data-fb-preview]');
+  assert.match(await page.innerText('#confirm-message'), /新目标[\s\S]*人工审批/);
+  await page.click('#confirm-accept');
+  await page.click('[data-fb-generate-run]');
+  assert.match(await page.innerText('#confirm-message'), /新目标[\s\S]*人工审批/);
+  await page.click('#confirm-cancel');
+});

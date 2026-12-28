@@ -191,12 +191,10 @@ try {
   const prompts = [];
   for (const accept of [false, true]) {
     await page.locator('[data-fb-new-name]').fill(accept ? '复用审批' : '仅保存审批');
-    page.once('dialog', async dialog => {
-      prompts.push(dialog.message());
-      if (accept) await dialog.accept();
-      else await dialog.dismiss();
-    });
     await click('[data-fb-convert]');
+    await page.locator('#confirm-dialog[open]').waitFor();
+    prompts.push(await page.locator('#confirm-message').innerText());
+    await page.locator(accept ? '#confirm-accept' : '#confirm-cancel').click();
     await idle();
     if (!accept) {
       assert.deepEqual(await draft(), original);
@@ -213,11 +211,17 @@ try {
   await page.locator('[data-fb-run-name]').fill('本次审批');
   await page.locator('[data-fb-goal]').fill('本次目标');
   const dialogs = [];
-  page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });
+  const readAndAccept = async () => {
+    await page.locator('#confirm-dialog[open]').waitFor();
+    dialogs.push(await page.locator('#confirm-message').innerText());
+    await page.locator('#confirm-accept').click();
+  };
   const before = (await fixture.request(runs)).runs.length;
   await click('[data-fb-preview]');
+  await readAndAccept();
   assert.equal((await fixture.request(runs)).runs.length, before);
   await click('[data-fb-generate-run]');
+  await readAndAccept();
   await idle();
   assert.equal(dialogs.length, 2);
   assert.ok(dialogs.every(text => text.includes('本次审批') && text.includes('本次目标') && !text.includes('旧目标')));
