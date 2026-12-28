@@ -1,4 +1,5 @@
 import { dispatchPanel, type DispatchOption } from './dispatch-recommendations.js';
+import {taskStatusLabel, isTaskNeedsMine, buildSupersededSet} from './task-recovery-model.js';
 import {html} from './html.js';
 import {confirmAction} from './ui.js';
 import {systemMessage} from './display-terms.js';
@@ -40,7 +41,7 @@ interface Session {
 }
 interface Delivery {nativeRecovery?:boolean;taskId:string;status:string;workspacePath?:string;inputCommit?:string;deliveryCommit?:string;error?:string;inspection?:{fingerprint:string|null;files:string[];conflicts:string[];preview:string;previewTruncated?:boolean};handoff?:{status:string;report:{error?:string}};latestRun?:{id:string;status:string;pid:number|null};processMayExist:boolean|null;managedActive:boolean;recoveryFingerprint:string|null;sourceHead?:string|null}
 interface ExecutionPolicy {projectLimit:number;employeeLimit:number;paused:boolean;version:number;runtimePauses:{runtime:string;reason:string}[]}
-interface Snapshot { projects:{id:string;name:string}[]; employees:{id:string;name:string;runtime:string}[]; artifacts:{id:string;run_id:string;content:string}[]; runs:{id:string;task_id:string}[] }
+interface Snapshot { projects:{id:string;name:string}[]; employees:{id:string;name:string;runtime:string}[]; artifacts:{id:string;run_id:string;content:string}[]; runs:{id:string;task_id:string;status:string;runtime_phase?:string;pending_interactions?:number}[] }
 const root = document.querySelector<HTMLElement>('#page-coordinator')!;
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => (root.querySelector<T>(selector) ?? document.querySelector<T>(selector))!;
 let snapshot: Snapshot = {projects:[],employees:[],artifacts:[],runs:[]};
@@ -332,7 +333,13 @@ function render(s: Session) {
   const finished=automaticQuality?undefined:s.tasks.find(t=>t.status==='completed');
   const queued=s.tasks.filter(t=>t.status==='queued');const queueReasons=[...new Set(queued.map(t=>t.queue_reason||'等待调度复核'))];
   const attentionReason=s.autonomy?.state==='attention'?s.autonomy.reason:s.tasks.find(t=>['failed','blocked','unknown','needs_revision','rejected'].includes(t.status))?.result;
-  activity.innerHTML=html`<div><strong>${statuses[s.derivedStatus]??s.derivedStatus}</strong><span>${s.tasks.filter(t=>t.status==='running').length} 个执行中 · ${queued.length} 个排队 · ${s.tasks.filter(t=>t.status==='completed').length} 个${automaticQuality?'等待自动检查':'待验收'}</span>` + (attentionReason?html`<p>${String(attentionReason).slice(0,500)}</p>`:'') + (queueReasons.map(r=>html`<p>${r}</p>`).join('')) + (queued.length?'<button class="outline-button" data-queue-settings>查看执行暂停与账户阻塞</button>':'') + html`</div>` + (s.status==='plan_review'?'<button class="outline-button" data-review-plan>检查计划与阻塞原因</button>':finished?html`<button class="outline-button" data-delivery="${finished.id}">查看变更并验收</button>`:'');
+  const superseded=buildSupersededSet(s.tasks);
+  const pendingTasks=s.tasks.filter(t=>!(automaticQuality&&t.status==='completed')&&isTaskNeedsMine(t,snapshot.runs.find(run=>run.task_id===t.id),superseded));
+  activity.onclick=event=>{
+    const taskId=(event.target as Element).closest<HTMLElement>('[data-process-task]')?.dataset.processTask;
+    if(taskId)document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail:{taskId,projectId:s.project_id}}));
+  };
+  activity.innerHTML=html`<div><strong>${statuses[s.derivedStatus]??s.derivedStatus}</strong><span>${s.tasks.filter(t=>t.status==='running').length} 个执行中 · ${queued.length} 个排队 · ${s.tasks.filter(t=>t.status==='completed').length} 个${automaticQuality?'等待自动检查':'待验收'} · ${pendingTasks.length} 个需我处理（含 ${pendingTasks.filter(t=>t.status==='awaiting_approval').length} 个待审批）</span>` + pendingTasks.map(t=>html`<button type="button" class="outline-button" data-process-task="${t.id}">处理步骤 ${s.tasks.indexOf(t)+1} · ${taskStatusLabel(t.status)}</button>`).join('') + (attentionReason?html`<p>${String(attentionReason).slice(0,500)}</p>`:'') + (queueReasons.map(r=>html`<p>${r}</p>`).join('')) + (queued.length?'<button class="outline-button" data-queue-settings>查看执行暂停与账户阻塞</button>':'') + html`</div>` + (s.status==='plan_review'?'<button class="outline-button" data-review-plan>检查计划与阻塞原因</button>':finished?html`<button class="outline-button" data-delivery="${finished.id}">查看变更并验收</button>`:'');
   $('#desktop-stop').hidden=!s.tasks.some(t=>['running','queued','awaiting_approval','stopping'].includes(t.status));
   if(s.scheduling)schedulingUI.render(projectId,s.scheduling,snapshot.employees);
   if(!meetingSection.contains(document.activeElement)){
@@ -528,7 +535,7 @@ function renderDelivery(d:Delivery) {
   root.querySelector('#coord-delivery-panel')?.remove();
   const panel=document.createElement('section');panel.id='coord-delivery-panel';panel.className='surface-card coord-section';
   if(d.inspection?.fingerprint)deliveryFingerprints.set(d.taskId,d.inspection.fingerprint);else deliveryFingerprints.delete(d.taskId);
-  panel.innerHTML=html`<h3>代码差异与交接检查</h3><p>任务 ${current!.tasks.findIndex(t=>t.id===d.taskId)+1} · ${d.status==='completed'?'待验收':statuses[d.status] ?? d.status}</p><p>${d.error ?? d.handoff?.report.error ?? ''}</p><p>输入版本：${d.inputCommit ?? '未知'}<br>冻结交付：${d.deliveryCommit ?? '尚未冻结'}</p>` + (d.inspection ? html`<p>变更文件：${d.inspection.files.join('、') || '无代码变更'}</p><pre>${d.inspection.preview}</pre>` + (d.inspection.previewTruncated?'<p>预览已截断，请同时检查本地完整差异。</p>':'') : '') + (d.status==='completed'?html`<p>核对代码、运行结果与验收证据后，通过验收会冻结当前 Git 内容并允许后续步骤取得该版本。</p><button class="outline-button" data-coord-accept="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>通过验收</button>`:'') + (d.status==='accepted' && !d.deliveryCommit?html`<button class="outline-button" data-freeze-delivery="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>冻结已审查的历史交付</button>`:'');
+  panel.innerHTML=html`<h3>代码差异与交接检查</h3><p>任务 ${current!.tasks.findIndex(t=>t.id===d.taskId)+1} · ${taskStatusLabel(d.status)}</p><p>${d.error ?? d.handoff?.report.error ?? ''}</p><p>输入版本：${d.inputCommit ?? '未知'}<br>冻结交付：${d.deliveryCommit ?? '尚未冻结'}</p>` + (d.inspection ? html`<p>变更文件：${d.inspection.files.join('、') || '无代码变更'}</p><pre>${d.inspection.preview}</pre>` + (d.inspection.previewTruncated?'<p>预览已截断，请同时检查本地完整差异。</p>':'') : '') + (d.status==='completed'?html`<p>核对代码、运行结果与验收证据后，通过验收会冻结当前 Git 内容并允许后续步骤取得该版本。</p><button class="outline-button" data-coord-accept="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>通过验收</button>`:'') + (d.status==='accepted' && !d.deliveryCommit?html`<button class="outline-button" data-freeze-delivery="${d.taskId}" ${d.inspection?.fingerprint?'':'disabled'}>冻结已审查的历史交付</button>`:'');
   inspectionHost.append(panel);
   panel.querySelector('h3')!.insertAdjacentHTML('afterend',html`<p>工作区：${d.workspacePath ?? '尚未创建'}</p>`);
   if(d.sourceHead) panel.querySelector('p')!.insertAdjacentHTML('afterend',html`<p>源基线：${d.sourceHead}</p>`);

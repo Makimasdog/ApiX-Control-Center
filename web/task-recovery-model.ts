@@ -71,9 +71,9 @@ export function isTaskNeedsMine(task: BoardTaskLike, run?: BoardRunLike | null, 
 }
 
 const RAW_STATUS_CN: Record<string, string> = {
-  planned: '已生成计划', queued: '排队等待中', blocked: '已阻塞', awaiting_approval: '等待批准启动',
+  starting: '启动中', planned: '已生成计划', queued: '排队中', blocked: '已阻塞', awaiting_approval: '待审批',
   running: '执行中', stopping: '正在停止', completed: '待验收', accepted: '已验收', cancelled: '已取消',
-  failed: '执行失败', unknown: '状态未知', rejected: '已拒绝', needs_revision: '验收未通过',
+  failed: '执行失败', unknown: '状态未知', rejected: '已拒绝', needs_revision: '需要修改',
 };
 
 export function taskStatusLabel(status: string): string { return RAW_STATUS_CN[status] ?? status; }

@@ -376,6 +376,9 @@ export function mountTaskFeedback(options: TaskFeedbackOptions) {
     const result = applyFeedbackSnapshot(state, snapshot, initialized);
     initialized = true;
     persist(result.next);
+    for (const el of toastRegion.querySelectorAll<HTMLElement>('[data-dedupe-key]')) {
+      if (state.items.some(item => item.dedupeKey === el.dataset.dedupeKey && item.resolved)) dismissToast(el);
+    }
     updateBadge();
     if (dialog.open) renderInbox();
     for (const item of result.added) {

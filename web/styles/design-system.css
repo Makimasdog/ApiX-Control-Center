@@ -937,7 +937,11 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .sidebar-top-tools .brand { margin-bottom: 0; flex: 1; min-width: 0; }
 .sidebar-quick-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 
-#agent-center { width: min(720px, 94vw); max-height: 86dvh; color: var(--text-primary); }
+#agent-center-open span { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  #agent-center header button, #agent-center article footer button, #agent-center nav button { flex: 1 1 auto; height: auto; white-space: normal; }
+}
+#agent-center { box-sizing: border-box; overflow: auto; width: min(720px, 94vw); max-height: 86dvh; color: var(--text-primary); }
 #agent-center header, #agent-center nav, #agent-center footer {
   display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap;
 }

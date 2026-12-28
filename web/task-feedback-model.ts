@@ -186,7 +186,7 @@ function buildCandidates(snapshot: FeedbackSnapshot, nowIso: string): FeedbackIt
   for (const approval of snapshot.approvals ?? []) {
     if (approval.status !== 'pending') continue;
     const task = tasks.get(approval.task_id);
-    if (!task) continue;
+    if (!task || task.status !== 'awaiting_approval') continue;
     const projectName = projects.get(task.project_id) ?? task.project_name ?? '未知项目';
     const run = latestRunByTask.get(task.id);
     const dedupeKey = `approval:${approval.id}`;
@@ -201,7 +201,7 @@ function buildCandidates(snapshot: FeedbackSnapshot, nowIso: string): FeedbackIt
       conversationId: task.conversation_id ?? null,
       planId: task.plan_id ?? null,
       title: truncateSummary(task.prompt, 60) || '等待审批的任务',
-      summary: truncateSummary(approval.action || '需要你批准后才能继续执行', 90),
+      summary: '启动请求待审批，批准后按项目权限和依赖调度',
       createdAt: approval.created_at ?? task.updated_at ?? nowIso,
       read: false,
     });
@@ -234,7 +234,7 @@ function buildCandidates(snapshot: FeedbackSnapshot, nowIso: string): FeedbackIt
   }
 
   for (const task of snapshot.tasks ?? []) {
-    if (task.automatic_wait) continue;
+    if (task.automatic_wait || (task.status === 'awaiting_approval' && candidates.some(item => item.kind === 'approval' && item.taskId === task.id))) continue;
     const kind = classifyTaskStatus(task.status);
     if (!kind) continue;
     const projectName = projects.get(task.project_id) ?? task.project_name ?? '未知项目';
@@ -283,8 +283,7 @@ function isReminderResolved(item: FeedbackItem, snapshot: FeedbackSnapshot, cand
   if (task.automatic_wait || tasks.some(entry => entry.resumes_task_id === item.taskId)) return true;
   if (item.kind === 'approval') {
     if (task.status !== 'awaiting_approval') return true;
-    if (item.dedupeKey.startsWith('approval:')) return !candidateKeys.has(item.dedupeKey);
-    return false;
+    return !candidateKeys.has(item.dedupeKey);
   }
   if (item.kind === 'interaction') {
     const runs = snapshot.runs ?? [];

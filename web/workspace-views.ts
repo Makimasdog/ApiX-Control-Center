@@ -14,7 +14,7 @@ import type {GitFileEntry, GitStatusPayload} from './project-git.js';
 import {isReaderPreviewPath, mountFileReader, type FileReaderController} from './file-reader.js';
 import {buildHunkRevertConfirm, renderHunkDiffRows, renderHunkNotice, type GitDiffWithHunks, type ReviewHunkAction} from './workspace-review-hunks.js';
 import {editRelay, type RelayPreview} from './task-relay.js';
-import {BOARD_COLUMNS, classifyBoardColumn, isTaskNeedsMine, boardReasonText, buildSupersededSet, type BoardColumnId} from './task-recovery-model.js';
+import {taskStatusLabel, BOARD_COLUMNS, classifyBoardColumn, isTaskNeedsMine, boardReasonText, buildSupersededSet, type BoardColumnId} from './task-recovery-model.js';
 
 export type WorkspaceView = 'A' | 'B' | 'C';
 
@@ -134,21 +134,6 @@ type ReviewEntry = {
 
 type DiffRow = {kind: 'add' | 'del' | 'ctx' | 'meta' | 'hunk'; oldNo: string; newNo: string; sign: string; text: string};
 
-const TASK_STATUS_LABELS: Record<string, string> = {
-  planned: '已生成计划',
-  queued: '等待依赖',
-  blocked: '已阻塞',
-  awaiting_approval: '待审批',
-  running: '执行中',
-  stopping: '正在停止',
-  completed: '待验收',
-  accepted: '已验收',
-  cancelled: '已取消',
-  failed: '执行失败',
-  unknown: '状态未知',
-  rejected: '已拒绝',
-  needs_revision: '需要修改',
-};
 const RUN_STATUS_LABELS: Record<string, string> = {
   running: '运行中',
   stopping: '停止中',
@@ -261,7 +246,7 @@ function formatTime(value?: string | null): string {
 }
 
 function statusLabel(status: string): string {
-  return TASK_STATUS_LABELS[status] ?? status;
+  return taskStatusLabel(status);
 }
 
 function latestRunFor(taskId: string): Run | null {
@@ -631,14 +616,14 @@ function retryPanelHtml(task: Task, busy: string, label = '重试任务'): strin
   if (task.status === 'unknown' || task.status === 'stopping') return '<p class="wv-note">先核实并结束原进程，再从已结束归档中选择换 Agent 接力。</p>';
   const draft = retryDraftFor(task);
   const employees = availableRetryEmployees(task.employee_id || '');
-  const options = employees.map(employee => `<option value="${esc(employee.id)}" ${employee.id === draft.employeeId ? 'selected' : ''}>${esc(employee.name)}${employee.runtime ? ' · ' + esc(employee.runtime) : ''}</option>`).join('');
+  const options = employees.map(employee => `<option value="${esc(employee.id)}" ${employee.id === draft.employeeId ? 'selected' : ''}>${employee.id === task.employee_id ? '原执行者 · ' : ''}${esc(employee.name)}${employee.runtime ? ' · ' + esc(employee.runtime) : ''} · ${employee.id.startsWith('runtime:') ? '运行时' : '员工 ' + esc(shortId(employee.id))}</option>`).join('');
   const selected = employees.find(employee => employee.id === draft.employeeId);
   const actionLabel = selected && selected.id !== task.employee_id ? '预览接力给 ' + selected.name : label;
   return `<div class="wv-retry-box">
     <label class="wv-q-label"><span>执行 Agent（保留原 Agent 重试，换人先预览接力）</span><select data-wv-retry-employee data-wv-focus="retry-emp-${esc(task.id)}" ${busy ? 'disabled' : ''}>${selected ? '' : '<option value="" selected disabled>请选择可用 Agent</option>'}${options}</select></label>
     <input type="text" class="wv-retry-input" data-wv-retry-instruction="${esc(task.id)}" maxlength="4000" placeholder="可选：补充重试要求、失败线索或修改意见…" value="${esc(draft.instruction)}" ${busy ? 'disabled' : ''}>
     <div class="wv-btn-row">
-      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !selected || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : esc(actionLabel)}</button>
+      <button type="button" class="primary-button wv-btn-sm" data-wv-action="recovery-retry" data-task-id="${esc(task.id)}" ${busy || !selected || !canReviewTask(task) ? 'disabled' : ''}>${busy === 'recovery-retry' ? '正在发起重试…' : busy === 'relay' ? '正在提交接力…' : esc(actionLabel)}</button>
     </div>
   </div>`;
 }
@@ -665,12 +650,12 @@ function boardDockHtml(selected: Task | null): string {
 
   const actionBlocks: string[] = [];
   const archived = columnForTask(selected) === 'history';
-  if (pendingApproval && selected.status === 'awaiting_approval') {
+  if (!archived && pendingApproval && selected.status === 'awaiting_approval') {
     actionBlocks.push(`<div class="wv-action-card">
-      <div class="wv-action-title">等待批准启动${pendingApproval.action ? ` · ${esc(pendingApproval.action)}` : ''}</div>
-      <p class="wv-note">批准后任务会按既有权限与执行流程继续；拒绝后任务标记为已拒绝并退入历史归档。</p>
+      <div class="wv-action-title">待审批 · 启动任务</div>
+      <p class="wv-note">点击审查后还需确认，批准后按权限和依赖调度。拒绝会直接结束任务并归档。</p>
       <div class="wv-btn-row">
-        <button type="button" class="primary-button wv-btn-sm" data-wv-action="approve-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="approve-${esc(pendingApproval.id)}" ${disabledBusy || !canWrite ? 'disabled' : ''}>${busy === 'approve' ? '正在批准…' : '批准并启动'}</button>
+        <button type="button" class="primary-button wv-btn-sm" data-wv-action="approve-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="approve-${esc(pendingApproval.id)}" ${disabledBusy || !canWrite ? 'disabled' : ''}>${busy === 'approve' ? '正在批准…' : '审查启动请求'}</button>
         <button type="button" class="outline-button wv-btn-sm" data-wv-action="reject-approval" data-approval-id="${esc(pendingApproval.id)}" data-wv-focus="reject-${esc(pendingApproval.id)}" ${disabledBusy ? 'disabled' : ''}>${busy === 'reject' ? '正在拒绝…' : '拒绝（退入历史）'}</button>
       </div>
     </div>`);
@@ -983,8 +968,15 @@ async function runRecoveryOp(key: string, taskId: string, action: string, payloa
     toast(typeof result.message === 'string' && result.message ? result.message.slice(0, 90) : '操作已完成');
     state.busyAction = '';
     notifyRecoveryChanged();
+    const followResult = state.selectedTaskId === taskId;
+    const notice = state.recoveryNotice;
     await fetchSnapshot(gen, true);
-    if (gen === state.generation && state.projectId && state.selectedTaskId === taskId) await loadDetails(taskId);
+    if (gen !== state.generation || !followResult) return result;
+    if ((action === 'relay' || action === 'retry') && typeof result.taskId === 'string' && result.taskId !== taskId) {
+      document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: result.taskId}}));
+      state.recoveryNotice = notice;
+      renderBoard();
+    } else if (state.selectedTaskId === taskId) await loadDetails(taskId);
     else renderBoard();
     return result;
   } catch (error) {
@@ -1719,7 +1711,6 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
           const result = await runRecoveryOp('relay', task.id, 'relay', {...payload, fingerprint: preview.fingerprint, draft: edited, authorized: true});
           if (result && gen === state.generation) {
             state.retryDrafts.delete(task.id);
-            if (result.taskId) document.dispatchEvent(new CustomEvent('apix:board-select-task', {detail: {taskId: result.taskId}}));
           }
         } catch (error) {
           if (gen === state.generation) { state.actionError = errorText(error); renderBoard(); }

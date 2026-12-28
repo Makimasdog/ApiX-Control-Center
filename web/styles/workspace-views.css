@@ -995,8 +995,9 @@
   border: 1px solid var(--border); border-radius: var(--r-control);
   background: var(--surface); color: var(--text-primary); font-size: var(--fs-caption);
 }
-.task-relay-dialog { width: min(620px, 92vw); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; color: var(--text-primary); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
-.task-relay-dialog form { display: grid; gap: 12px; }
+.task-relay-dialog { box-sizing: border-box; width: min(620px, 92vw); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; color: var(--text-primary); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.task-relay-dialog form > * { min-width: 0; max-width: 100%; }
+.task-relay-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .task-relay-dialog :is(h2,p) { margin: 0; }
 .task-relay-dialog textarea { width: 100%; min-width: 0; max-height: 40dvh; box-sizing: border-box; padding: 10px; color: inherit; background: inherit; border: 1px solid var(--border); resize: vertical; }
 .task-relay-dialog::backdrop { background: rgb(0 0 0 / 40%); }
@@ -1010,7 +1011,9 @@
 .wv-archive-group { display: grid; gap: 8px; }
 .wv-archive-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
 @media (max-width: 720px) {
-  .wv-needs-pill { min-height: 34px; }
+  .wv-needs-pill { min-height: 40px; }
+  .wv-dock .wv-btn-sm, .task-relay-dialog button { min-height: 42px; height: auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .wv-retry-box, .wv-q-label { grid-template-columns: minmax(0, 1fr); }
   .wv-q-label select, .wv-retry-input { min-height: 40px; font-size: 16px; }
   .wv-archive-grid { grid-template-columns: minmax(0, 1fr); }
   .wv-dock { max-height: none; }
