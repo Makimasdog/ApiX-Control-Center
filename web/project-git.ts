@@ -1,5 +1,5 @@
 import {html} from './html.js';
-import {isReaderPreviewPath, mountFileReader} from './file-reader.js';
+import {isReaderPreviewPath, mountFileReader, readerKindFromPath} from './file-reader.js';
 import {draftStore} from './workspace-continuity.js';
 import {renderCommitGraphHtml, type GitCommitEntry} from './project-git-graph.js';
 import {
@@ -475,7 +475,7 @@ export function mountProjectGit(
       gitReader.setTarget({
         source: { type: 'git', projectId, path: d.path, scope: d.scope },
         showDiff: true,
-        defaultMode: 'preview',
+        defaultMode: readerKindFromPath(d.path) === 'markdown' ? 'diff' : 'preview',
         cacheKey: String(diffGen),
         renderDiff(container) {
           container.innerHTML = diffMarkupFor(d);
