@@ -3,7 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 import { listAcpSessions } from '../../dist/src/agents/acp-session-list.js';
 
-export function createAcpSessions({ db, now, rows, row }, { permissions, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys }) {
+export function createAcpSessions({ db, now, rows, row }, { permissions, executorPolicy, globalStop, runtimeController, acpProviders, agentProviders, createTask, managerApiKeys }) {
   /**
    * acpResumeScope - ACP 续跑的入口守卫与项目运行目录
    *
@@ -51,6 +51,9 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, runtime
   /** 内部版本：查询结果连同查询时生效的绑定一起返回，供创建任务时二次核对。 */
   async function listAcpSessionsFor(projectId,employeeId){
     const {project,employee,provider}=acpResumeScope(projectId,employeeId);
+    // 查询历史也会启动 ACP 进程，GET 与续跑共用此入口。
+    globalStop.assertOpen();
+    executorPolicy.assertAllowed(projectId,employee.id,employee.runtime,'acp');
     const prepared=agentProviders.prepare(employee.id,employee.runtime,process.env,managerApiKeys());
     const bound={employeeId:employee.id,cwd:project.path,providerCommand:provider.command,providerArgs:provider.args,providerVersion:provider.version};
     const listed=await listAcpSessions({command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});

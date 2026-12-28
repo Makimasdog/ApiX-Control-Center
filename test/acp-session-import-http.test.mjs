@@ -29,6 +29,16 @@ test('ACP session resume runs through the non-legacy project entry and loads his
   try {
     const project = realpathSync.native(h.project);
     const employee = await prepareAcpEmployee(h, 'ACP 续跑员工');
+    const projectApi = `/api/projects/${h.projectId}`;
+    const history = `${projectApi}/acp-sessions?employeeId=${employee}`;
+    const stopped = await h.request('/api/execution-control/stop', {});
+    assert.match((await h.request(history, undefined, 400)).error, /全局紧急停止/);
+    await h.request('/api/execution-control/resume', {revision: stopped.revision});
+    const access = (await h.request(projectApi + '/workflow')).executors.find(e => e.id === employee);
+    const binding = {id: employee, identity: access.identity, version: access.version};
+    await h.request(projectApi + '/executors', {...binding, authorized: false});
+    assert.match((await h.request(history, undefined, 400)).error, /未获本项目执行授权/);
+    await h.request(projectApi + '/executors', {...binding, authorized: true, version: access.version + 1});
     const options = await h.request(`/api/projects/${h.projectId}/acp-employees`);
     assert.deepEqual(options.employees.map(e => e.id), [employee]);
     assert.equal(options.cwd, project);

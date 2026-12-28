@@ -55,20 +55,23 @@ try{
   await input.fill('已有草稿');await open();await guide.locator('[data-question]').click();
   assert.equal(await input.inputValue(),'已有草稿');
   await open();await guide.locator('[data-agents]').click();
-  await dialog.getByText(/项目授权未知/).first().waitFor();
-  let authorized=false;
-  await page.route('**/api/projects/*/workflow',async route=>{
-    const response=await route.fetch();
-    await route.fulfill({response,json:{...await response.json(),executors:[{id:'runtime:codex',authorized,source:'owner'}]}});
-  });
   const codex=dialog.locator('article').filter({has:page.locator('[data-configure="runtime:codex"]')});
+  await codex.getByText(/项目已授权/).waitFor();
+  const project=(await app.request('/api/snapshot')).projects.find(p=>p.name==='固定离线项目');
+  const base='/api/projects/'+project.id;
+  const access=(await app.request(base+'/workflow')).executors.find(e=>e.id==='runtime:codex');
+  const binding={id:access.id,identity:access.identity,version:access.version};
+  await app.request(base+'/executors',{...binding,authorized:false});
   await dialog.locator('[data-scan]').click();await codex.getByText(/项目未授权/).waitFor();
   assert.match(await codex.innerText(),/已发现/);
   assert.equal(await codex.locator('[data-start]').count(),0);
-  authorized=true;
+  await app.request(base+'/executors',{...binding,authorized:true,version:access.version+1});
   await dialog.locator('[data-scan]').click();await codex.getByText(/项目已授权/).waitFor();
   await dialog.locator('[data-policy]').click();
   await page.locator('#desktop-workflow').getByText('项目执行方式',{exact:true}).waitFor();
+  await open();await guide.locator('[data-trial]').click();
+  await page.waitForURL(app.origin+'/sandbox.html');
+  await page.getByText('修复购物车的小计',{exact:true}).waitFor();
   assert.deepEqual(unexpected,[]);assert.deepEqual(app.calls,[]);
   console.log('首次、跳过、重访、重扫、手填框命中、项目、首问与草稿通过，390×844 / 1360×900，无探测和发送');
 }finally{await browser?.close();await app.close();}
