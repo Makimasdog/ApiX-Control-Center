@@ -67,8 +67,9 @@ async function resolveProject(): Promise<string> {
   return data.projects?.[0]?.id ?? '';
 }
 
+import {launchFetch} from './launch-controls.js';
 async function request(path: string, body?: unknown) {
-  const response = await fetch(path, body === undefined ? undefined : {
+  const response = await launchFetch(path, body === undefined ? undefined : {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));

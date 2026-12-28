@@ -1,3 +1,5 @@
+import {launchFetch, mountLaunchControls} from './dist/web/launch-controls.js';
+mountLaunchControls();
 import {mountProjectDecisions} from './dist/web/project-decisions.js';
 import {filesController} from './dist/web/assistant.js';
 import {askToLeave, createProjectSelection} from './dist/web/project-selection.js';
@@ -49,7 +51,7 @@ settings.mcps ??= [];
 const saveSettings = () => localStorage.setItem(localKey, JSON.stringify(settings));
 
 async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const response = await launchFetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const value = await response.json();
   if (!response.ok) throw new Error(systemMessage(value.error ?? `HTTP ${response.status}`));
   return value;

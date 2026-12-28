@@ -7,7 +7,7 @@ const guidance = '请项目所有者在「项目执行方式 → 执行器授权
 
 export function createExecutorPolicy({ db, row, rows, now, memory, commandFor, runtimeSettings, acpProviders }) {
   migrate();
-  return { list, save, assertAllowed, assertEmployee, sessionAccess };
+  return { list, save, assertAllowed, assertEmployee, sessionAccess, describe };
 
   function assertEmployee(projectId, id) {
     const temporary = id.startsWith('subagent:');

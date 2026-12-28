@@ -38,7 +38,7 @@ body[data-workspace-view="B"]:not(:has(.wv-seg [data-filter="review"].is-active)
   outline: 2px solid var(--ws-accent);
   outline-offset: 1px;
 }
-body[data-workspace-mode="simple"] :is(.workspace-view-switch, .workspace-toolbar .topbar-actions,
+body[data-workspace-mode="simple"] :is(.workspace-view-switch, .workspace-toolbar .topbar-actions > :not(#global-emergency-stop),
   #main-navigation .sidebar-nav-label, #main-navigation .sidebar-mode-switch,
   #main-navigation .activity-shortcuts, #main-navigation .module-nav, #main-navigation .ws-side-branch) {
   display: none !important;

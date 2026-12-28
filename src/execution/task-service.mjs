@@ -4,7 +4,7 @@ import {rejectUnsupportedLimits} from '../../dist/src/execution/task-limits.js';
 import { isSubagent } from '../../dist/src/coordination/permissions.js';
 
 export function createTaskService({ db, row, rows, now }, {
-  running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs,
+  running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs, globalStop,
   decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask, grantFlowApproval,
 }) {
   // ===== 任务创建与审批 =====
@@ -24,6 +24,7 @@ export function createTaskService({ db, row, rows, now }, {
    */
   const sessionTurnApproval = 'start-agent-session-turn';
   function createTask(input, withinTransaction, {approvalAction = 'start-agent-in-project', acpContinuation = false} = {}) {
+    globalStop?.assertOpen();
     rejectUnsupportedLimits(input);
     const project = row("SELECT id,path FROM projects WHERE id=?", input.projectId);
     const employee = row("SELECT * FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL", input.employeeId);
@@ -91,6 +92,7 @@ export function createTaskService({ db, row, rows, now }, {
    * 4. 调用 launch() 启动 Agent
    */
   async function resolveApproval(id, approved, scoped = false, source = 'user') {
+    if(approved) globalStop?.assertOpen();
     const approval = row("SELECT * FROM approvals WHERE id=?", id);
     if (!approval || approval.status !== "pending") throw new Error("审批已处理或不存在");
     const task = row("SELECT * FROM tasks WHERE id=?", approval.task_id);

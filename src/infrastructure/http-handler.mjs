@@ -92,6 +92,7 @@ async function dispatchRoute({ request, pathname, query, send }, response, apiRo
       return send(409, { error: '请在 ApiX“主对话”澄清并确认需求后安排任务' });
     }
     const body = route.limit ? JSON.parse(raw || '{}') : undefined;
+    route.beforePost?.({req:request,body});
     if (!/^\/api\/assistant\/sessions\/[^/]+\/(?:channel-messages|messages|tasks)$/.test(pathname)) rejectUnsupportedLimits(body);
     const value = await route.handler({
       req: request, res: response, m: match, query, send,

@@ -14,7 +14,7 @@
  *   - 依赖 task_dependencies 表维护 DAG 边关系
  */
 // 推进已审批的 DAG 任务：当前置依赖完成或失败时自动更新状态
-export function createTaskScheduler({ db, row, rows, now, launch, recordTask = () => {}, admission=()=>null, onWaiting=()=>{}, recoverable=()=>false }) {
+export function createTaskScheduler({ db, row, rows, now, launch, paused=()=>false, recordTask = () => {}, admission=()=>null, onWaiting=()=>{}, recoverable=()=>false }) {
   // pumping 互斥标志：防止 pump 被并发触发
   let pumping=false;
 
@@ -43,6 +43,7 @@ export function createTaskScheduler({ db, row, rows, now, launch, recordTask = (
    *   5. 前置全部完成 + 审批通过 + 准入放行 → running，调用 launch 派发
    */
   function advance(id) {
+    if(paused())return;
     const candidate=row('SELECT * FROM tasks WHERE id=?',id);
     // 只处理排队中或待审批状态的任务
     if(!candidate || !['queued','awaiting_approval'].includes(candidate.status))return;

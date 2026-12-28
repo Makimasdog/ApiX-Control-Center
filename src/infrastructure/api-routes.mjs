@@ -19,7 +19,27 @@ import { legacyRoutes } from './routes-legacy.mjs';
 export { requiredProject, messageLimit, configLimit, defaultLimit } from './route-definition.mjs';
 
 // 首个方法和路径都匹配的声明生效。组内具体路径排在动态参数之前。
+import {globalStop,launchPreview} from '../../control-plane.mjs';
+import {needsLaunchPreview} from '../../dist/web/launch-path.js';
+import {get,post,configLimit} from './route-definition.mjs';
+
+const blockedDuringStop = [
+  /^\/api\/projects\/[^/]+\/ssh\/sessions\/[^/]+\/(?:tasks\/start|agent\/run)$/,
+  /^\/api\/projects\/[^/]+\/(?:flow-runs(?:\/[^/]+\/nodes\/[^/]+\/(?:gate|retry))?|arenas\/[^/]+\/test|direct-chat\/turns\/[^/]+\/permission)$/,
+  /^\/api\/runs\/[^/]+\/(?:messages|interactions\/[^/]+\/answer)$/,
+  /^\/api\/bots\/[^/]+\/workers$/,
+  /^\/api\/coordination\/sessions\/[^/]+\/(?:confirm|resume|messages(?:\/stream)?|instructions)$/,
+  /^\/api\/assistant\/sessions\/[^/]+\/(?:messages|channel-messages|resume|reply|tasks|npm-approval)$/,
+];
+const owner = {strictOwner:true};
 export const apiRoutes = [
+  get(/^\/api\/execution-control\/status$/,()=>globalStop.status(),owner),
+  post(/^\/api\/execution-control\/stop$/,()=>globalStop.stop(),configLimit,owner),
+  post(/^\/api\/execution-control\/resume$/,({body})=>globalStop.resume(body.revision),configLimit,owner),
+  post(/^\/api\/execution-control\/preview$/,({body:{path,body}})=>{
+    if(typeof path!=='string'||!needsLaunchPreview(path,body))throw new Error('不支持的启动目标');
+    return launchPreview(path,body);
+  },[300000,true],owner),
   ...personalRoutes,
   ...botsRoutes,
   ...memoryRoutes,
@@ -39,4 +59,18 @@ export const apiRoutes = [
   ...handoffRoutes,
   ...directChatRoutes,
   ...legacyRoutes,
-];
+].map(route=>route.method!=='POST'?route:{...route,beforePost:ctx=>{
+  const {req,body}=ctx;
+  const path=new URL(req.url,'http://localhost').pathname;
+  if (blockedDuringStop.some(pattern=>pattern.test(path))) globalStop.assertOpen();
+  if(needsLaunchPreview(path,body)) {
+    globalStop.assertOpen();
+    const signature=req.headers['x-apix-launch'];
+    // 浏览器必须确认。保留现有非浏览器 API 客户端的审批协议。
+    if((signature !== undefined || req.headers['sec-fetch-site']) && signature!==launchPreview(path,body).fingerprint) {
+      const error=new Error('启动目标或权限已变化，请重新预览并确认');
+      error.statusCode=409;
+      throw error;
+    }
+  }
+}});

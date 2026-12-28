@@ -1,3 +1,4 @@
+import {launchFetch} from './launch-controls.js';
 /**
  * workspace-views.ts - 工作台 B 任务看板 / C 代码审查视图
  *
@@ -228,7 +229,7 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const response = await launchFetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const payload = await readJson(response);
   if (!response.ok || !payload) throw new Error(errorFromPayload(payload, response.status));
   return payload as T;

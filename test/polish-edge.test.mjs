@@ -20,7 +20,7 @@ async function offlinePage(t, routes) {
     const url = new URL(request.url());
     if (url.origin === 'https://fixture.invalid') {
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<meta charset="utf-8">${dialog}<main id="main-content"></main>` });
-      if (/^\/(checkpoints|arena|flow-builder|ui|html|display-terms|permission-labels)\.js$/.test(url.pathname)) {
+      if (/^\/(checkpoints|arena|flow-builder|launch-controls|launch-path|ui|html|display-terms|permission-labels)\.js$/.test(url.pathname)) {
         return route.fulfill({ path: `dist/web${url.pathname}`, contentType: 'text/javascript' });
       }
       const key = `${request.method()} ${url.pathname}`;

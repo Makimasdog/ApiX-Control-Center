@@ -159,7 +159,12 @@ const createRuntimeCatalog = await discoverRuntimeCatalog();
 // 注意：初始化顺序很重要，后面的服务可能依赖前面的服务
 
 // store 对象封装数据库访问，传给各服务模块
+import {createGlobalStop} from './src/execution/global-stop.mjs';
+import {createLaunchPreview} from './src/execution/launch-preview.mjs';
 const store = { db, row, rows, now };
+export const globalStop=createGlobalStop(store,{
+  stopRun:id=>stopRun(id),assistant:()=>assistant,chat:()=>directChat,recordTask:(...args)=>coordinator.recordTask(...args),pump:()=>pumpTasks(),
+});
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
 const botRegistry=createBotRegistry(store,{dataDir});
 botRegistry.ensureDefault();
@@ -495,6 +500,7 @@ function parallelScope(task) {
   return null;
 }
 function admission(task) {
+  if(globalStop.paused())return '全局紧急停止中';
   const waiting=executionControl.admission(task);if(waiting)return waiting;
   if(!task.employee_id && !task.plan_id && process.env.APIX_LEGACY_API==='1') {
     const policy=scheduling.policy(task.project_id);
@@ -502,7 +508,7 @@ function admission(task) {
   }
   return scheduling.admission(task) || parallelScope(task);
 }
-const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task)||(typeof flowBuilder!=='undefined'&&flowBuilder.hasPendingAutoRetry(task)),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
+const { scheduleDependents,pump:pumpTasks,resumeBlocked } = createTaskScheduler({ db, row, rows, now, launch, paused:globalStop.paused, admission,recoverable:task=>answeringTerminalQuestions.has(task.id)||workflowRecovery.pending(task)||(typeof flowBuilder!=='undefined'&&flowBuilder.hasPendingAutoRetry(task)),onWaiting:(task,reason)=>db.prepare('UPDATE tasks SET queue_reason=? WHERE id=?').run(reason,task.id), recordTask: (...args) => coordinator.recordTask(...args) });
 
 function textFromMessage(message) {
   const content = message?.content;
@@ -609,6 +615,7 @@ function eventForTask(taskId, source, kind, payload = {}) {
  * - 健康监控：agentHealth 监控输出，超时触发停止
  */
 async function launch(task) {
+  globalStop.assertOpen();
   const backend=task.employee_id?runtimeSettings(task.employee_id).backend:'cli';
   const identity = executorPolicy.assertAllowed(task.project_id, task.employee_id, task.runtime, backend);
   coordinator.assertExecution(task);
@@ -679,6 +686,7 @@ async function launch(task) {
   let cwd;
   const preparing={cancelled:false};preparingRuns.set(runId,preparing);
   const assertStarting=()=>{
+    globalStop.assertOpen();
     const current=row('SELECT * FROM tasks WHERE id=?',task.id);
     if(preparing.cancelled||row('SELECT status FROM runs WHERE id=?',runId)?.status!=='starting')throw new Error('任务准备已停止，不会启动 Agent');
     if(!current||current.status!=='running'||['prompt','employee_id','runtime','repository_id','plan_id'].some(key=>current[key]!==task[key]))throw new Error('任务准备期间执行内容已变化');
@@ -720,7 +728,7 @@ async function launch(task) {
       }catch(error){db.exec('ROLLBACK TO preparation_deferred');db.exec('RELEASE preparation_deferred');throw error;}
       return null;
     }
-  } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed','workspace');throw error;}
+  } catch(error){setRun(runId,preparing.cancelled?'cancelled':error.code==='HANDOFF_CONFLICT'?'blocked':'failed',preparing.cancelled?'preparation-cancelled':'workspace');throw error;}
   finally{preparingRuns.delete(runId);}
   const policySubject = taskPolicySubject(task);
   const basePolicy = isSubagent(policySubject) ? 'deny' : permissions.decision(task.project_id, policySubject);
@@ -840,6 +848,10 @@ function finishRuntime(runId,task,code,signal,evidence,outcome){
     if (status === "failed" && !active.output.trim() && active.stderr.trim()) db.prepare("UPDATE tasks SET result=?,updated_at=? WHERE id=?").run(active.stderr.trim(), now(), task.id);
     event(runId, "process", "run_exited", { code, signal, status, ...(outcome?{nativeOutcome:outcome}:{}), stopRequested: active.stopped, stopConfirmed: confirmedStop });
     running.delete(runId);
+    if(globalStop.paused()){
+      answeringTerminalQuestions.delete(task.id);
+      return;
+    }
     if(takingOver){
       // 终端问句先交给 ApiX；不能让自主返工抢先派发，导致答复未进入下一次运行。
       void takeoverTerminalQuestion(runId,task,questionScope,pendingQuestion).finally(()=>{
@@ -1073,7 +1085,7 @@ export { createConversation, renameConversation, createProject, updateProject, s
 // 协调器在后面装配，审批与状态记录只在任务调用时访问它。
 const { createTaskFromRequest, resolveApproval: baseResolveApproval, stopRun, acceptTask, resumeTask, createTask, sessionTurnApproval } =
   createTaskService(store, {
-    running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs,
+    running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs, globalStop,
     decisionGates, event, admission, scheduleDependents, pumpTasks, launch, grantFlowApproval,
     assertExecution: task => coordinator.assertExecution(task),
     recordTask: (...args) => coordinator.recordTask(...args),
@@ -1573,10 +1585,11 @@ setInterval(() => {
     try { run(); } catch { process.stderr.write(`Agent ${name}失败，其余监督继续；请核对任务状态。\n`); }
   }
 }, supervisionTickMs).unref();
-setInterval(() => {void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
-setInterval(() => {void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
+setInterval(() => {if(globalStop.paused())return;void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
+setInterval(() => {if(globalStop.paused())return;void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
 // 决策门：先投递到期提醒，再做过期回收与失联检测；任一步失败不影响其他监督器
 setInterval(() => {
+  if(globalStop.paused())return;
   try { decisionGates.claimDue(); decisionGates.tick(); }
   catch { process.stderr.write('决策门监督发生错误，请检查待办记录。\n'); }
 }, supervisionTickMs).unref();
@@ -1616,7 +1629,7 @@ export function terminalDirectory(id) {
 export const projectWorktrees = createProjectWorktrees({project:id=>assistantProject(id),permissions,dataDir,projectAtDirectory,createProject});
 export const projectGit = createProjectGit({project:id=>assistantProject(id),permissions,dataDir});
 export const projectGitSync = createProjectGitSync({project:id=>assistantProject(id),permissions,dataDir});
-export const arenaService = createArenaService(store,{project:id=>assistantProject(id),permissions,executorPolicy,scheduling,executionControl,runBackendAvailable,dataDir,launch,stopRun,pumpTasks,recordTask:(...args)=>coordinator.recordTask(...args),recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
+export const arenaService = createArenaService(store,{globalStop,project:id=>assistantProject(id),permissions,executorPolicy,scheduling,executionControl,runBackendAvailable,dataDir,launch,stopRun,pumpTasks,recordTask:(...args)=>coordinator.recordTask(...args),recordEvent:(projectId,kind,payload)=>memory.append(projectId,projectId,kind,payload)});
 export const projectGitHub = createProjectGitHub({project:id=>assistantProject(id),permissions,dataDir});
 export const sshWorkspace = createSshWorkspaceService({project:id=>assistantProject(id),permissions});
 export const sessionHandoffs = createSessionHandoffService(store, {
@@ -1626,7 +1639,12 @@ export const sessionHandoffs = createSessionHandoffService(store, {
   createAgentSessionTurn,
 });
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
+export const launchPreview=createLaunchPreview(store,{
+  brake:globalStop,dataDir,permissions,executorPolicy,settings:runtimeSettings,commandFor,acpProviders,flowContext:task=>flowBuilder.executionContext(task),
+  profile:id=>scheduling.profile(id),provider:(id,runtime)=>agentProviders.prepare(id,runtime,process.env,managerApiKeys()).provider,
+});
 export const directChat = createDirectChatService({
+  globalStop,
   db, row, rows, now, dataDir, permissions, executorPolicy, scheduling, executionControl, agentProviders,
   commandFor, piShellEnvironment, runtimeAdapters, runBackendAvailable, runtimeSettings,
   gitRoot, managerApiKeys, acpProviders, openRuntime: openCliRuntime, projectFor: assistantProject,
@@ -1782,7 +1800,7 @@ function delegationUnavailable(projectId){
   if(access.role!=='coordinator'||access.deny.includes('delegate')||access.allow.length&&!access.allow.includes('delegate'))reasons.push('工具策略禁止团队委派');
   return reasons.length?reasons.join('、')+'。请在协作设置检查项目权限、授权可用员工和验收命令后重试，或切换到混合模式自行处理。':null;
 }
-const assistant=createAssistantLoop({...store,checkpoints:assistantCheckpoints,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
+const assistant=createAssistantLoop({...store,globalStop,checkpoints:assistantCheckpoints,delegationUnavailable,temporaryUnavailable,knowledge:knowledgeBase,governance:toolGovernance,progress:toolProgress,memory:projectMemory,npmCheck:(s,c,id,signal)=>npmValidation.run(s,c,id,signal),onCreated:id=>conversationModels.initialize('assistant',id),
   defaultBot:()=>botRegistry.defaultBotId(),
   assertBot:id=>{const saved=botRegistry.get(id);if(saved.status!=='active')throw new Error('Bot 已归档，不能创建或切换对话');return saved.id;},
   botInfo:id=>{const saved=id?botRegistry.get(id):botRegistry.ensureDefault();return {id:saved.id,name:saved.name,purpose:saved.purpose,template:saved.template,status:saved.status};},
@@ -2003,7 +2021,7 @@ export const assistantChannels=createChannelRelay(store,assistant,fetch,{
   async files(id){return (await inspectTaskDelivery(id)).inspection?.files;},
 });
 notifyAssistant=id=>assistant.notify(id);
-setInterval(()=>{void assistant.tick().catch(()=>process.stderr.write('Assistant loop 监督失败\n'));},1000).unref();
+setInterval(()=>{if(globalStop.paused())return;void assistant.tick().catch(()=>process.stderr.write('Assistant loop 监督失败\n'));},1000).unref();
 // ===== 导出函数与 Agent 工具通道 =====
 // 以下导出函数供 server.mjs 调用，实现 HTTP API
 export const createAssistantSession=assistant.create;

@@ -1,0 +1,63 @@
+import {needsLaunchPreview} from './launch-path.js';
+
+type Target = {authorized:boolean;taskLimits?:{files:'none'|'read'|'project';network:boolean;commands:boolean};name:string;agent:string;runtime:string;backend:string;model:string;cwd:string;root:string;decision:'allow'|'ask'|'deny';cost:string};
+type State = {sessionsStopped:number;revision:number;paused:number;cancelled:number;requested:number;exited:number;unknown:number};
+async function control<T>(endpoint:string, body?:unknown):Promise<T> {
+  const response = await fetch('/api/execution-control/'+endpoint,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '无法读取执行状态');
+  return result;
+}
+
+export async function launchFetch(path:string, init?:RequestInit) {
+  if (typeof init?.body!=='string' || init.method!=='POST') return fetch(path,init);
+  const body = JSON.parse(init.body);
+  if (!needsLaunchPreview(path,body)) return fetch(path,init);
+  const preview = await control<{targets:Target[];fingerprint:string}>('preview',{path,body});
+  const modes = {allow:'完全访问，可读写文件和运行命令',ask:'逐次审批，授权后可能写文件或运行命令',deny:'只读，执行受限'};
+  function restrictions(t:Target) {
+    const limits=t.taskLimits;
+    if (!limits) return '未指定额外任务限制';
+    return '所选限制 · 文件 '+({none:'禁止',read:'只读',project:'项目内读写'}[limits.files] ?? '未知')+' · 网络 '+(limits.network===true?'允许':'禁止')+' · 命令 '+(limits.commands===true?'允许':'禁止');
+  }
+  const details = preview.targets.map(t=>`${t.name} (${t.agent}) · ${t.runtime} / ${t.backend} · ${t.model}\n目录 ${t.cwd}${t.cwd!==t.root?'\n来源 '+t.root:''}\n${t.authorized?'执行器已授权':'执行器未授权或不可用'} · ${modes[t.decision]} · ${t.cost}\n${restrictions(t)}`).join('\n\n');
+  if (!window.confirm(`启动前确认\n\n${details}\n\n内容可能发送给模型提供方，实际费用可能高于估算。继续提交并按现有权限审批？`)) throw new Error('已取消启动');
+  const headers = new Headers(init.headers);
+  headers.set('X-ApiX-Launch',preview.fingerprint);
+  return fetch(path,{...init,headers});
+}
+
+export function mountLaunchControls() {
+  const bar = document.querySelector('.topbar-actions');
+  if (!bar) return;
+  const button = document.createElement('button');
+  button.type='button';
+  button.id='global-emergency-stop';
+  button.className='outline-button';
+  button.style.cssText='flex:none;color:var(--danger,#d63346);border:1px solid currentColor;font-weight:700;white-space:nowrap;-webkit-app-region:no-drag';
+  button.textContent='■ 紧急停止';
+  bar.prepend(button);
+  let revision=-1, paused=false;
+  function render(state:State) {
+    if (state.revision<revision) return '';
+    revision=state.revision;
+    paused=!!state.paused;
+    const summary=`已取消排队 ${state.cancelled} · 已请求停止 ${state.requested} · 确认退出 ${state.exited} · 主助手循环已停 ${state.sessionsStopped} · 未知 ${state.unknown}`;
+    button.textContent=paused?'已急停 · 恢复':'■ 紧急停止';
+    button.title=paused?summary:'暂停所有项目的 Agent 调度，取消排队并请求停止运行中的任务和直聊';
+    return summary;
+  }
+  const refresh=()=>control<State>('status').then(render).catch(()=>{button.title='无法确认全局状态，点击可重试急停';});
+  button.onclick=async()=>{
+    if (paused && !window.confirm(`${button.title}\n恢复所有项目的调度？已取消项不会重跑，未知进程需另行核实。`)) return;
+    button.disabled=true;
+    try {
+      const result=await control<State>(paused?'resume':'stop',{revision});
+      const summary=render(result);
+      if (result.paused) window.alert(`所有项目已暂停调度\n${summary}\n悬停查看最新状态。未知进程请单独核实。`);
+    } catch (error) { window.alert(String(error)); await refresh(); }
+    finally { button.disabled=false; }
+  };
+  void refresh();
+  window.setInterval(()=>{if(!document.hidden && !button.disabled) void refresh();},4000);
+}
