@@ -54,7 +54,40 @@ try{
   assert.match(await input.inputValue(),/三句话/);
   await input.fill('已有草稿');await open();await guide.locator('[data-question]').click();
   assert.equal(await input.inputValue(),'已有草稿');
+  await input.fill('');
+  const projectId=await page.evaluate(()=>localStorage.getItem('apix.selectedProject'));
+  const old=await app.request('/api/assistant/sessions',{projectId});
+  await page.route('**/api/assistant/sessions/'+old.id,async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),pending:{id:'fixture',kind:'intent',question:'需要澄清'}}});
+  });
+  const restore=async()=>{
+    await page.evaluate(id=>document.dispatchEvent(new CustomEvent('apix:open-assistant',{detail:id})),old.id);
+    await page.locator('#assistant-open-request').waitFor();
+  };
+  await restore();await input.fill('澄清草稿');
+  await open();await guide.locator('[data-question]').click();
+  assert.match(await input.inputValue(),/三句话/);
+  assert.equal(await page.locator('#assistant-open-request').count(),0);
+  assert.equal(await page.evaluate(id=>localStorage.getItem('apix.assistant.'+id),projectId),null);
+  await input.fill('');await restore();assert.equal(await input.inputValue(),'澄清草稿');
+  const recipient=page.locator('#assistant-agent-select');
+  await recipient.selectOption('runtime:codex');await input.fill('外部草稿');
+  await open();await guide.locator('[data-question]').click();
+  assert.equal(await recipient.inputValue(),'builtin');assert.match(await input.inputValue(),/三句话/);
+  await recipient.selectOption('runtime:codex');assert.equal(await input.inputValue(),'外部草稿');
+  await recipient.selectOption('builtin');
+  let deny=false,release;
+  const delayed=new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/projects/*/workflow',async route=>{
+    if(deny){await delayed;return route.fulfill({status:403,json:{error:'fixture-denied'}});}
+    return route.continue();
+  });
+  await page.route('**/api/projects/*/workflow',route=>route.fulfill({json:{}}),{times:1});
   await open();await guide.locator('[data-agents]').click();
+  await dialog.getByText(/项目授权未核实/).first().waitFor();
+  assert.equal(await dialog.locator('[data-start]').count(),0);
+  await dialog.locator('[data-scan]').click();
   const codex=dialog.locator('article').filter({has:page.locator('[data-configure="runtime:codex"]')});
   await codex.getByText(/项目已授权/).waitFor();
   const project=(await app.request('/api/snapshot')).projects.find(p=>p.name==='固定离线项目');
@@ -67,11 +100,19 @@ try{
   assert.equal(await codex.locator('[data-start]').count(),0);
   await app.request(base+'/executors',{...binding,authorized:true,version:access.version+1});
   await dialog.locator('[data-scan]').click();await codex.getByText(/项目已授权/).waitFor();
+  await codex.locator('[data-start]').waitFor();
+  deny=true;
+  await dialog.locator('[data-scan]').click();await codex.getByText(/正在核实项目授权/).waitFor();
+  assert.equal(await codex.locator('[data-start]').count(),0);
+  release();await codex.getByText(/无权限查看项目授权/).waitFor();
+  assert.equal(await codex.locator('[data-start]').count(),0);
+  assert.doesNotMatch(await codex.innerText(),/可开始会话|fixture-denied/);
+  deny=false;
   await dialog.locator('[data-policy]').click();
   await page.locator('#desktop-workflow').getByText('项目执行方式',{exact:true}).waitFor();
   await open();await guide.locator('[data-trial]').click();
   await page.waitForURL(app.origin+'/sandbox.html');
   await page.getByText('修复购物车的小计',{exact:true}).waitFor();
   assert.deepEqual(unexpected,[]);assert.deepEqual(app.calls,[]);
-  console.log('首次、跳过、重访、重扫、手填框命中、项目、首问与草稿通过，390×844 / 1360×900，无探测和发送');
+  console.log('首次、跳过、重访、重扫、手填框命中、项目、待澄清与外部草稿隔离、慢请求和 403 通过，390×844 / 1360×900，无探测和发送');
 }finally{await browser?.close();await app.close();}
