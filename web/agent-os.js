@@ -86,6 +86,7 @@ function confirmAction(title, message) {
   return new Promise((resolve) => {
     const dialog = $("#confirm-dialog");
     $("#confirm-title").textContent = title;
+    $("#confirm-accept").textContent = '确认';
     $("#confirm-message").textContent = message;
     const finish = (accepted) => {
       dialog.close();
@@ -609,21 +610,9 @@ document.addEventListener("click", async (event) => {
     const plan = data.plans.find((item) => item.id === d.cancelPlan);
     if (plan && await confirmAction("取消未启动步骤", `计划：${plan.goal.slice(0, 180)}\n\n待审批、排队和已阻塞的步骤会取消；运行中的 外部 Agent 不受此操作影响，需要单独请求停止。`)) await mutate(`/api/director/plans/${plan.id}/cancel-pending`, {});
   }
-  else if (d.planApprove) {
-    const approval = data.approvals.find((item) => item.id === d.planApprove);
-    const selected = approval && data.tasks.find((item) => item.id === approval.task_id);
-    const destination = selected && data.projects.find((item) => item.id === selected.project_id);
-    if (approval && selected && destination) {
-      const confirmed = await confirmAction("审批计划步骤", `角色：${selected.employee_name ?? names[selected.runtime]}（${names[selected.runtime]}）\n工作目录：计划任务将创建独立 Git worktree\n项目：${destination.path}\n\n前置任务完成后才会启动此步骤。`);
-      if (confirmed) await mutate(`/api/approvals/${approval.id}`, { approved: true });
-    }
-  } else if (d.approve) {
-    const approval = data.approvals.find((item) => item.id === d.approve);
-    const selected = data.tasks.find((item) => item.id === approval?.task_id);
-    const destination = data.projects.find((item) => item.id === selected?.project_id);
-    if (!selected || !destination) return;
-    if (!(await confirmAction("审批启动外部 Agent", `外部 Agent：${selected.employee_name ?? names[selected.runtime] ?? selected.runtime}\n项目目录：${destination.path}\n任务：${selected.prompt.slice(0, 180)}\n\nAgent 将按项目和运行时的授权读取或修改文件。`))) return;
-    await mutate(`/api/approvals/${d.approve}`, { approved: true });
+  else if (d.planApprove || d.approve) {
+    const approval = data.approvals.find(item => item.id === (d.planApprove || d.approve));
+    if (approval?.status === 'pending') await mutate(`/api/approvals/${approval.id}`, {approved:true});
   } else if (d.reject) await mutate(`/api/approvals/${d.reject}`, { approved: false });
   else if (d.stop) await mutate(`/api/runs/${d.stop}/stop`, {});
   else if (d.accept || d.revise) await mutate(`/api/tasks/${d.accept ?? d.revise}/review`, { accepted: !!d.accept });

@@ -63,7 +63,10 @@ try {
           }).map(b=>b.id||b.textContent);
         });
         assert.deepEqual(issues, [], `${mode} ${width}px ${issues.join(',')}`);
-        if (paused) await stop.press('Enter'); else await stop.click();
+        if (paused) {
+          await stop.press('Enter');
+          await page.getByRole('button',{name:'确认恢复调度'}).click();
+        } else await stop.click();
         await page.locator('#global-emergency-stop:enabled').filter({hasText:paused?/紧急停止/:/恢复/}).waitFor();
       }
       await page.locator('.workspace-toolbar').locator(mode === 'simple' ? '[data-task-path="start"]' : '[data-workspace-view-target="A"]').click();

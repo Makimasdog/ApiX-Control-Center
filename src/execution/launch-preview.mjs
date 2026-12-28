@@ -27,7 +27,7 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     if (group==='projects' && section==='arenas') return rows('SELECT s.*,a.project_id,a.base_sha,a.budget_currency FROM arena_slots s JOIN arenas a ON s.arena_id=a.id WHERE a.project_id=? AND s.arena_id=? ORDER BY ordinal',id,key);
     if (group==='decision-gates') return rows('SELECT t.* FROM tasks t JOIN decision_gates g ON g.task_id=t.id WHERE g.id=?',id);
     if (group==='projects' && section==='flow-runs') return rows('SELECT t.* FROM tasks t JOIN flow_runs f ON f.plan_id=t.plan_id WHERE f.project_id=? AND f.id=? AND t.kind<>\'gate\' ORDER BY t.rowid',id,key);
-    if (group==='approvals') return rows('SELECT t.*,a.prompt_hash,a.target_path FROM tasks t JOIN approvals a ON a.task_id=t.id WHERE a.id=?',id);
+    if (group==='approvals') return rows('SELECT t.*,a.prompt_hash,a.target_path,substr(t.prompt,1,180) AS approval_summary FROM tasks t JOIN approvals a ON a.task_id=t.id WHERE a.id=?',id);
     if (group==='handoffs') return rows('SELECT *,target_agent_id AS employee_id FROM session_handoffs WHERE id=? AND project_id=?',id,body.projectId);
     if (group==='coordination' || group==='director') {
       const plan = group==='director' ? section : row('SELECT plan_id FROM coordination_sessions WHERE id=?',section)?.plan_id;
@@ -77,8 +77,9 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
       ? row("SELECT json_extract(body,'$.taskLimits') AS limits FROM assistant_events WHERE session_id=? AND kind='task_started' ORDER BY id DESC LIMIT 1",task.source_session_id)?.limits
       : task.task_limits_json ?? task.task_limits;
     const taskLimits = limits ?? (typeof stored==='string' ? JSON.parse(stored) : stored);
-    const view = {authorized,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
+    const view = {authorized,taskSummary:task.approval_summary,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
       cost:task.estimate_minor != null ? `${task.estimate_minor} ${task.budget_currency}（最小货币单位，估算）` : '费用未知，可能按用量收费'};
+    if (flow?.costLimitMinor!=null) view.cost+=` · 节点费用上限（${flow.currency} 最小货币单位）${flow.costLimitMinor}`;
     return {view,signature:digest([task,employee,access,view,config,command,route,person,permissions.get(project),permissions.get(project,agent)])};
   }
   return function preview(path,body) {
