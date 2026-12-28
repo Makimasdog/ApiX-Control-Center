@@ -76,7 +76,8 @@ type Snapshot = {
   runs?: Run[];
   approvals?: Approval[];
   sessionPolicies?: {project_id:string;subject:string;mode:string}[];
-  employees?: {id: string; name: string; runtime?: string; enabled?: boolean}[];
+  employees?: {id: string; name: string; runtime?: string; enabled?: boolean | number}[];
+  agentConnections?: Snapshot['employees'];
   runtimes?: {id: string; available?: boolean}[];
 };
 
@@ -284,13 +285,14 @@ function retryDraftFor(task: Task): {employeeId: string; instruction: string} {
 
 function availableRetryEmployees(currentId: string): {id: string; name: string; runtime?: string}[] {
   const snapshot = state.snapshot;
-  const list = (snapshot?.employees ?? []).filter(employee => {
-    if (employee.enabled === false) return false;
+  const candidates = snapshot?.agentConnections ?? snapshot?.employees ?? [];
+  const list = candidates.filter(employee => {
+    if (employee.enabled === false || employee.enabled === 0) return false;
     if (!snapshot?.runtimes || !employee.runtime) return true;
     return snapshot.runtimes.some(runtime => runtime.id === employee.runtime && runtime.available !== false);
   });
   if (currentId && !list.some(item => item.id === currentId)) {
-    const current = snapshot?.employees?.find(employee => employee.id === currentId);
+    const current = candidates.find(employee => employee.id === currentId);
     list.unshift({id: currentId, name: current?.name ?? currentId, runtime: current?.runtime});
   }
   return list;

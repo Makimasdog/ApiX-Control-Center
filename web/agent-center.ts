@@ -13,7 +13,7 @@ type Action = {id:string;title:string;action:string;interactionId?:string};
 type Goal = {plan_id?:string|null;id:string;title:string;derivedStatus:string;discussionIssue?:string};
 type Gateway = {unread:number;runs:{id:string;rule_name:string;message:string;read_at:number|null;created_at:number}[]};
 type Target = {taskId:string;runId?:string}|{assistant:{id:string;approval:boolean;delivery:boolean}}|{goal:string}|{page:'overview'};
-type Row = {aggregatePlan?:string;board?:boolean;project:string;title:string;summary:string;target:Target;approval?:string;plan?:boolean;read?:string;};
+type Row = {needsApproval?:boolean;aggregatePlan?:string;board?:boolean;project:string;title:string;summary:string;target:Target;approval?:string;plan?:boolean;read?:string;};
 const actions:Record<string,string>={approve:'操作待审批',answer:'等待回答',inspect:'需检查',review:'交付待审阅',model_config:'模型待配置'};
 const goals:Record<string,string>={clarifying:'等待澄清',ready:'需求待确认',plan_review:'计划待审查',awaiting_acceptance:'待验收',attention:'需检查',model_blocked:'模型不可用'};
 const gatewayPath=(id:string)=>`/api/projects/${encodeURIComponent(id)}/gateway`;
@@ -62,7 +62,6 @@ export function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<type
   let unread=0;
   const superseded=buildSupersededSet([...tasks.values()]);
   const pendingPlans=new Set<string>();
-  let approvalsDue=0;
   const active=(task:Task)=>Number(['running','stopping'].includes(task.status));
   for(const task of [...tasks.values()].sort((a,b)=>active(b)-active(a))){
     const run=runs.get(task.id);
@@ -72,10 +71,9 @@ export function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<type
     activity.push({...row,target:run&&!task.conversation_id?{taskId:task.id,runId:run.id}:row.target});
     if(!isTaskNeedsMine(task,run,superseded))continue;
     if(task.plan_id)pendingPlans.add(task.plan_id);
-    if(task.status==='awaiting_approval')approvalsDue++;
     const approval=task.status==='awaiting_approval'?approvals.get(task.id):undefined;
     const count=task.status==='running'?run?.pending_interactions:0;
-    decisions.push({...row,board:true,approval,plan:!!task.plan_id,
+    decisions.push({...row,board:true,needsApproval:task.status==='awaiting_approval',approval,plan:!!task.plan_id,
       summary:count?summary+' · '+count+' 项待交互':summary});
   }
   for(const m of data.messages){
@@ -94,6 +92,7 @@ export function collect(data:Snapshot,inboxes:Map<string,Awaited<ReturnType<type
   }
   messages.sort((a,b)=>Number(!!b.read)-Number(!!a.read));
   const pending=decisions.length;
+  const approvalsDue=decisions.filter(row=>row.needsApproval||('assistant' in row.target&&row.target.assistant.approval)).length;
   const running=[...tasks.values()].filter(r=>r.status==='running').length;
   return {projects,lists:[activity,decisions,messages],pending,unread,running,approvalsDue};
 }
@@ -157,7 +156,7 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     readAllButton.hidden=!(tab===2&&(readAllBusy||hasUnreadVisible));
     readAllButton.disabled=readAllBusy||!hasUnreadVisible;
     readAllButton.textContent=readAllBusy?'标记中...':'全部已读';
-    status.textContent=readNotice||(incomplete?'部分待办或提醒尚不可用，计数仅含已加载项':`全部 ${projects.size} 个项目 · 待办按任务或独立事项计数，待审批仅含启动请求`);
+    status.textContent=readNotice||(incomplete?'部分待办或提醒尚不可用，计数仅含已加载项':`全部 ${projects.size} 个项目 · 待办按任务或独立事项计数，待审批含任务启动与主助手操作请求`);
     const next=JSON.stringify([tab,projectFilter,query,rows,[...projects]]);
     if(signature===next)return;
     signature=next;
