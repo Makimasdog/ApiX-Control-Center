@@ -1322,6 +1322,7 @@ $('#assistant-task-form').addEventListener('submit',event=>{event.preventDefault
   if(!description){field.value='';field.reportValidity();return;}
   const choice=$<HTMLSelectElement>('#task-limit').value;
   const limits:TaskLimits|undefined=choice==='default'?undefined:{files:choice==='read'||choice==='none'?choice:'project',commands:false,network:choice!=='offline'};
+  $('#assistant-error').textContent='';
   setPosting(true);void sendMessage(current,'下一任务：'+description,'plain',[],undefined,limits).then(()=>refresh()).catch(error).finally(()=>setPosting(false));});
 async function sendMessage(s:Session,content:string,format='plain',attachments:Awaited<ReturnType<typeof readAttachments>>=[],requestId?:string,taskLimits?:TaskLimits){
   const version=generation;if(s.project_id!==projectId)throw new Error('项目已切换，请重新发送');
@@ -1578,6 +1579,7 @@ $('#assistant-form').addEventListener('submit',event=>{event.preventDefault();
   if(posting||root.matches('.reading-file,.reading-git-diff')||current?.message_channel)return;
   const externalAgent=agentSelect.value==='builtin'?'':agentSelect.value;
   if(externalAgent){
+    if(current?.taskLimits){error(new Error('当前任务受限，无法切换到外部 Agent。请切回主助手继续，或另开独立对话。'));return;}
     const externalInput=$<HTMLTextAreaElement>('#assistant-input'),rawDraft=externalInput.value,externalContent=rawDraft.trim();
     if(!externalContent){
       if(!agentSelect.selectedOptions[0]?.disabled){error(new Error(blankMessageHint));externalInput.focus();}

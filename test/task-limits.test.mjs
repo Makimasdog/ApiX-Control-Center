@@ -8,6 +8,8 @@ import {createHttpHandler} from '../src/infrastructure/http-handler.mjs';
 import {staticFilePath} from '../src/infrastructure/static-files.mjs';
 import {createTaskService} from '../src/execution/task-service.mjs';
 import {dispatchToolCall} from '../dist/src/assistant/tool-dispatch.js';
+import {createSessionHandoffService} from '../dist/src/agents/session-handoff.js';
+import {FaultError} from '../dist/src/recovery/fault-policy.js';
 import {action,codingFixture,finish} from './coding-harness.mjs';
 
 const read={files:'read',network:true,commands:false};
@@ -49,6 +51,50 @@ for(const tool of ['read_file','write_file'])test(`项目范围阻止 ${tool} �
   assert.match(JSON.stringify(state.events),/项目边界/);
   assert.equal(readFileSync(sentinel,'utf8'),'private fixture');
   assert(!h.prompts.some(p=>p.includes('private fixture')));
+}));
+
+for(const retry of ['retryModel','retryStream'])test(`${retry} 与工作模式切换保留原任务限制`,()=>codingFixture(async h=>{
+  const stream=retry==='retryStream';
+  h.queue(()=>{throw new FaultError(stream?'模型流中断，未收到完整结束标记':'模型服务返回 HTTP 401',{
+    schema:1,category:stream?'protocol':'authentication',strategy:stream?'repair':'stop',retryable:false,
+  });});
+  await h.service.message(h.id,{content:'概括项目入口文档',taskLimits:read});
+  const before=await h.idle();
+  assert.equal(before.status,'attention');
+  h.queue(action('write_file',{path:'src/retry.txt',content:'blocked'}),finish);
+  await h.service.resume(h.id,{version:before.version,[retry]:true});
+  const after=await h.idle();
+  assert.equal(after.task_id,before.task_id);
+  assert.deepEqual(after.taskLimits,read);
+  assert.match(JSON.stringify(after.events),/任务限制/);
+  assert(!existsSync(join(h.root,'src/retry.txt')));
+  const switched=await h.service.setWorkMode(h.id,{version:after.version,workMode:after.workMode==='solo'?'hybrid':'solo'});
+  assert.deepEqual(switched.taskLimits,read);
+  h.replace(action('delegate',{goal:'blocked'}),finish);
+  await h.service.message(h.id,{content:'继续'});
+  const state=await h.idle();
+  assert.equal(state.task_id,before.task_id);
+  assert(state.events.some(e=>e.kind==='tool_result'&&e.body.tool==='delegate'&&/任务限制/.test(e.body.error)));
+  assert(!state.child_session_id);
+}));
+
+test('切换至受限任务后禁止新交接及旧预览派发',()=>codingFixture(async h=>{
+  const db=h.db;
+  db.exec('CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY);CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY)');
+  let probes=0,runs=0;
+  const service=createSessionHandoffService({db,row:(sql,...args)=>db.prepare(sql).get(...args),rows:(sql,...args)=>db.prepare(sql).all(...args),now:()=>new Date().toISOString()},{
+    availableAgents:()=>[{id:'fixture',name:'Fixture',runtime:'fixture'}],permissions:{decision:()=>'allow'},
+    gitStatus:async()=>{probes++;return null;},createAgentSessionTurn:()=>{runs++;},
+  });
+  const request={projectId:'p',sourceSessionId:h.id,targetAgentId:'fixture'};
+  const preview=await service.createPreview(request);
+  h.queue(finish);
+  await h.service.message(h.id,{content:'下一任务：检查',taskLimits:read});
+  await h.idle();
+  await assert.rejects(service.createPreview(request),/拒绝交接/);
+  assert.throws(()=>service.confirmAndDispatch(preview.id,{projectId:'p',confirmed:true}),/拒绝交接/);
+  assert.equal(probes,1);assert.equal(runs,0);
+  assert.equal(db.prepare('SELECT status FROM session_handoffs').get().status,'preview');
 }));
 
 test('下一任务的项目内写入可用且保持命令禁用',()=>codingFixture(async h=>{
