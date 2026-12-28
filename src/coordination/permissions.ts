@@ -29,7 +29,7 @@ export interface AssistantGrant { sessionId: string; toolEventId: number; policy
  * @param memory - 事件溯源账本（[→ 见 memory.ts]）
  * @returns 包含 get/save/decision/grant/assertGranted 方法的权限对象
  */
-export function createPermissions(store: Store, memory: Memory) {
+export function createPermissions(store: Store, memory: Memory, assertExecutor?: (projectId:string, employeeId:string)=>void) {
   const { db, row, now } = store;
   // 初始化权限策略表和授权令牌表
   ensureModuleSchema(db, "coordination-permissions");
@@ -91,6 +91,7 @@ export function createPermissions(store: Store, memory: Memory) {
    */
   function grant(taskId: string, projectId: string, employeeId: string, authorization: 'user' | 'policy' | AssistantGrant) {
     const manager = get(projectId);
+    assertExecutor?.(projectId, employeeId);
     const employee = get(projectId, employeeId);
     const scoped = typeof authorization === 'object';
     const source = scoped ? 'assistant' : authorization;

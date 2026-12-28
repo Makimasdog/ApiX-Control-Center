@@ -200,7 +200,7 @@ export function createArenaService(
     permissions,
     scheduling,
     executionControl,
-    runBackendAvailable,
+    runBackendAvailable, executorPolicy,
     dataDir,
     launch,
     stopRun,
@@ -600,6 +600,7 @@ export function createArenaService(
     if (perm.mode === 'read_only') throw new Error('当前项目为只读权限，无法启动 Arena 执行');
 
     const rawSlots = rows('SELECT * FROM arena_slots WHERE arena_id=? ORDER BY ordinal ASC', arenaId);
+    for (const slot of rawSlots) executorPolicy.assertEmployee(projectId, slot.employee_id);
     const currentHash = buildSnapshotHash(arena, rawSlots);
     if (input.snapshotHash !== currentHash) {
       throw new Error('Arena 预检快照已变化，请刷新确认后再启动');

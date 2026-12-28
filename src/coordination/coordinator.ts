@@ -54,7 +54,7 @@ interface Dependencies extends Store {
   scheduling: Scheduling;   // 调度引擎（[→ 见 scheduling.ts]）
   autonomy: Autonomy;       // 自主交付引擎（[→ 见 autonomy.ts]）
   taskRecovery?(task:Task):{state:string;automatic:boolean;attempts:number;maxAttempts:number;reason:string|null}|null;
-  consult(employeeId:string,prompt:string):Promise<string>; // 咨询员工
+  consult(employeeId:string,prompt:string,projectId:string):Promise<string>; // 咨询员工
   reportManagerFailure(projectId:string,sourceId:string,error:string):void; // 报告失败报告
   nativeDelivery?(messageId:string,runId:string):string|undefined;
   workerInteractions?:ReturnType<typeof createRuntimeInteractions>['forCoordination'];

@@ -1,10 +1,11 @@
-import { saveAgentProvider, previewAgentProvider, discoverAgentProvider, bindAgentProvider, removeAgentProvider, adoptAgentProvider, importEnvProviders, inspectEmployeeRuntime, saveAcpProvider, deleteAcpProvider, saveMcpServer, discoverMcpTools, scanRuntimes, saveProjectProfile, saveWorkflowPack, changePermission, saveManagerSettings, testManagerConnection, registerRuntimeAdapter, saveExecutionSettings, changeRuntimePause, schedulingAccount, resumeSchedulingAccount, saveEmployeeCapability, saveSchedulingPolicy, settleSchedulingCost, saveWorkflow, saveAutonomySettings } from '../../control-plane.mjs';
+import { saveExecutorPolicy, saveAgentProvider, previewAgentProvider, discoverAgentProvider, bindAgentProvider, removeAgentProvider, adoptAgentProvider, importEnvProviders, inspectEmployeeRuntime, saveAcpProvider, deleteAcpProvider, saveMcpServer, discoverMcpTools, scanRuntimes, saveProjectProfile, saveWorkflowPack, changePermission, saveManagerSettings, testManagerConnection, registerRuntimeAdapter, saveExecutionSettings, changeRuntimePause, schedulingAccount, resumeSchedulingAccount, saveEmployeeCapability, saveSchedulingPolicy, settleSchedulingCost, saveWorkflow, saveAutonomySettings } from '../../control-plane.mjs';
 import { readLocalModels } from '../../dist/src/models/local-models.js';
 import { post, configLimit } from './route-definition.mjs';
 import { readExternalUsage } from '../../dist/src/agents/external-usage.js';
 import { ToolError } from '../../dist/src/assistant/tool-governance.js';
 
 export const runtimeRoutes = [
+  post(/^\/api\/projects\/([^/]+)\/executors$/,({m,body})=>saveExecutorPolicy(m[1],body),configLimit,{strictOwner:true}),
   // ===== 运行时、供应商与配置（配置类限额 64KB）=====
   // 仅允许所有者主动查询本机汇总。日志位置由服务端固定，客户端不可指定。
   post(/^\/api\/external-agents\/usage$/, ({ body }) => {
