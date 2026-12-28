@@ -1745,6 +1745,18 @@ document.addEventListener('apix:open-assistant',((event:CustomEvent<string|Assis
   destination=target;
   document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:threadId,kind:'assistant'}}));void refresh();
 }) as EventListener);
+document.addEventListener('apix:prepare-first-question',((event:CustomEvent<string>)=>{
+  if(posting||pendingFiles.length||!projectId||projectId!==event.detail)return;
+  selectSession('');
+  blankTab=true;
+  const input=$<HTMLTextAreaElement>('#assistant-input');
+  if(!input.value){
+    input.value='请用三句话介绍这个项目，并推荐一个阅读起点。只读，不修改文件。';
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  document.dispatchEvent(new CustomEvent('apix:thread-selected',{detail:{id:'',kind:'assistant'}}));
+  event.preventDefault();
+}) as EventListener);
 function selectSession(id:string,nextProject=projectId,savedChats?:Set<string>){
   saveActiveDraft();
   agentSelect.value='builtin';

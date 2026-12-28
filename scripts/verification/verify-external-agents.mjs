@@ -29,6 +29,7 @@ try {
     const req=route.request(),url=new URL(req.url()),path=url.pathname;
     if(url.origin!==origin)return route.abort();
     if(path==='/api/team-roles')return route.fulfill({json:[]});
+    if(path==='/api/projects/demo/workflow')return route.fulfill({json:{executors:[{id:'runtime:omp',available:true,authorized:true}]}});
     if(path==='/api/snapshot')return route.fulfill({json:snapshot});
     if(path==='/api/external-agents/usage'){
       calls.push([req.method(),req.postDataJSON()]);
@@ -166,6 +167,10 @@ try {
     await app.authorize(live);
     const reads=[];
     live.on('request',req=>{if(req.url().endsWith('/api/external-agents/usage'))reads.push(req.postDataJSON());});
+    await live.route('**/api/projects/*/workflow',async route=>{
+      const response=await route.fetch();
+      await route.fulfill({response,json:{...await response.json(),executors:[{id:'runtime:codex',authorized:true,available:true}]}});
+    });
     await live.goto(app.origin);
     await live.locator('#external-agents-open').click();
     assert.deepEqual(reads,[]);
