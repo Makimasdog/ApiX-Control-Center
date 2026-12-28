@@ -59,6 +59,13 @@ for await (const line of createInterface({input: process.stdin})) {
     activeSessionMd = message.params.mcpServers ?? [];
     send({jsonrpc: '2.0', id: message.id, result: {sessionId}});
   } else if (message.method === 'session/list') {
+    if (process.argv.includes('--hold-list-once')) {
+      const {existsSync,writeFileSync} = await import('node:fs');
+      if (!existsSync('list-started')) {
+        writeFileSync('list-started',String(process.pid));
+        continue;
+      }
+    }
     // 只返回请求 cwd 下的会话，模拟真实代理按工作目录过滤。
     send({jsonrpc: '2.0', id: message.id, result: {sessions: [{sessionId, cwd: message.params?.cwd ?? process.cwd(), title: '夹具会话', updatedAt: '2026-12-01T00:00:00.000Z'}]}});
   } else if (message.method === 'session/load') {

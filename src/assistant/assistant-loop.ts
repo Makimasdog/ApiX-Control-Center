@@ -62,7 +62,7 @@ export interface AssistantSession {taskLimits?:TaskLimits;work_mode:WorkMode;id:
 interface Event {id:number;role:string;kind:string;body:string}
 /** 依赖注入接口 — 定义主循环所需的外部能力，便于测试替换和模块解耦 */
 interface Dependencies extends Store,ToolDispatchHost {
-  globalStop?:{assertOpen():void;paused():boolean};
+  globalStop?:{assertOpen():void;paused():boolean;signal():AbortSignal;trackReview(id:string):()=>void};
   governance?:ReturnType<typeof createToolGovernance>;
   progress?:ReturnType<typeof createToolProgress>;
   knowledge?:ReturnType<typeof createKnowledgeBase>;
@@ -522,6 +522,7 @@ export function createAssistantLoop(deps:Dependencies){
       if(reviews.has(id))throw new Error('请先停止独立审查');
       await deliveries.decide(s,input);return details(id);
     }
+    const stopSignal=deps.globalStop?.signal();
     const receipt=deliveries.independentRequest(s,input);
     if(receipt.replay)return details(id);
     const starting=startingReviews.get(id);
@@ -550,14 +551,23 @@ export function createAssistantLoop(deps:Dependencies){
       status:()=>busy.has(id)?'running':get(id).status,
       record:data=>event(id,'system','independent_review',data),
     },input);
+    const abortReview=()=>review.controller.abort();
+    const finishReview=deps.globalStop?.trackReview(id);
+    const releaseReview=()=>{
+      finishReview?.();
+      stopSignal?.removeEventListener('abort',abortReview);
+      reviews.delete(id);
+    };
+    stopSignal?.addEventListener('abort',abortReview,{once:true});
     reviews.set(id,review);
     // 准入检查期间共享同一次校验，首个推理请求发出前先持久化回执。
     const ready=review.initial().then(initial=>{
+      stopSignal?.throwIfAborted();
       receipt.save();
-      void review.run(initial).finally(()=>{reviews.delete(id);changedStream(id);}).catch(error=>recordSafety(id,error,'independent_review'));
+      void review.run(initial).finally(()=>{releaseReview();changedStream(id);}).catch(error=>recordSafety(id,error,'independent_review'));
     });
     startingReviews.set(id,{...receipt,ready});
-    try{await ready;}catch(error){reviews.delete(id);throw error;}
+    try{await ready;}catch(error){releaseReview();throw error;}
     finally{startingReviews.delete(id);}
     return details(id);
   }

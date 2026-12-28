@@ -4,9 +4,18 @@ import {realpathSync} from 'node:fs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,executorPolicy,settings,commandFor,acpProviders,profile,provider,flowContext}) {
+export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,executorPolicy,settings,commandFor,acpProviders,profile,provider,flowContext,assistantModel}) {
   function targets(path,body) {
     const [, ,group,id,section,key,action] = path.split('/').map(decodeURIComponent);
+    if (group==='assistant') {
+      const session=row('SELECT id,project_id,version,status,work_mode FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',section);
+      return session?[{...session,assistant:true,review:key==='delivery-review'}]:[];
+    }
+    if (key==='planning-meetings') {
+      const session=row('SELECT project_id,plan_id,revision,status FROM coordination_sessions WHERE id=?',section);
+      if (!session || !Array.isArray(body.participants) || !body.meetingId) throw new Error('请重新选择本次规划会议参与者');
+      return body.participants.map((p,index)=>({...session,employee_id:p.employeeId,consultation:`${body.meetingId}-${index}`,estimate_minor:p.estimateMinor}));
+    }
     if (group==='projects' && section==='direct-chat') {
       if (key==='messages') {
         const agent = body.threadId ? row('SELECT agent_id FROM external_chat_threads WHERE project_id=? AND id=?',id,body.threadId)?.agent_id : body.agentId;
@@ -31,32 +40,50 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     const previous = body.conversationId && row('SELECT employee_id FROM tasks WHERE conversation_id=? AND project_id=? ORDER BY rowid DESC LIMIT 1',body.conversationId,body.projectId);
     return [{project_id:group==='projects'?id:body.projectId,employee_id:previous?.employee_id || body.agentId || body.employeeId}];
   }
-  function describe(task,limits) {
+  function describe(task,body) {
+    const limits=body.taskLimits;
     const {project_id:project,employee_id:agent} = task;
+    if (task.assistant) {
+      const config=assistantModel(task.id);
+      const root=realpathSync.native(row('SELECT path FROM projects WHERE id=?',project).path);
+      const policy=permissions.get(project);
+      const view={name:task.review?'独立审查':'主助手',agent:'apix',runtime:config.settings.apiType,backend:'会话模型',
+        model:task.review?body.reviewer:config.settings.model,root,cwd:root,taskLimits:limits,
+        decision:task.review?'review':permissions.decision(project,'apix'),
+        cost:task.review?`费用未知，最多 ${body.callBudget} 次调用，至多 ${body.maxRepairs} 次由 ${config.settings.model} 返工，可能写入项目`:'费用未知，可能按用量收费'};
+      return {view,signature:digest([task,view,policy,config.version,config.settings])};
+    }
     const employee = agent && row('SELECT name,runtime,enabled,deleted_at FROM employees WHERE id=?',agent);
     const source = task.repository_id ? row('SELECT path FROM project_repositories WHERE id=? AND project_id=?',task.repository_id,project) : project && row('SELECT path FROM projects WHERE id=?',project);
     if (!employee?.enabled || employee.deleted_at || !source) throw new Error('执行目标已失效，请重新选择项目和执行器');
     const runtime = task.runtime || employee.runtime;
-    const config = settings(agent);
+    const config = task.consultation ? {backend:'cli'} : settings(agent);
     const command = config.backend==='acp' ? acpProviders.get(agent) : commandFor(runtime);
     const route = provider(agent,runtime);
     const person = profile(agent);
     const root = realpathSync.native(source.path);
+    const access = executorPolicy.describe(project,{id:agent,name:employee.name,runtime:employee.runtime});
+    const authorized = access.authorized && access.available && runtime===employee.runtime && access.backend===config.backend;
+    if (task.consultation) {
+      const view={authorized,name:employee.name,agent,runtime,backend:'无工具规划 CLI',root,cwd:join(dataDir,'consultations',task.consultation),
+        model:(runtime==='pi'?route?.model:null)||person.model||'运行时默认',decision:'meeting',
+        cost:task.estimate_minor==null?'费用未知，可能按用量收费':`估算 ${task.estimate_minor}（最小货币单位），实际费用未知`};
+      return {view,signature:digest([task,access,view,command,route,person,permissions.get(project),permissions.get(project,agent)])};
+    }
     const cwd = task.arena_id ? join(dataDir,'arena-worktrees',task.arena_id,task.id) : task.plan_id ? task.workspace_path || join(dataDir,'workspaces',task.id) : root;
     const flow = task.plan_id && flowContext({...task,runtime});
     const decision = flow?.effectivePermission ?? permissions.decision(project,agent);
-    const access = executorPolicy.describe(project,{id:agent,name:employee.name,runtime:employee.runtime});
     const stored = task.source_session_id
       ? row("SELECT json_extract(body,'$.taskLimits') AS limits FROM assistant_events WHERE session_id=? AND kind='task_started' ORDER BY id DESC LIMIT 1",task.source_session_id)?.limits
       : task.task_limits_json ?? task.task_limits;
     const taskLimits = limits ?? (typeof stored==='string' ? JSON.parse(stored) : stored);
-    const view = {authorized:access.authorized && access.available && runtime===employee.runtime,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
+    const view = {authorized,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
       cost:task.estimate_minor != null ? `${task.estimate_minor} ${task.budget_currency}（最小货币单位，估算）` : '费用未知，可能按用量收费'};
     return {view,signature:digest([task,employee,access,view,config,command,route,person,permissions.get(project),permissions.get(project,agent)])};
   }
   return function preview(path,body) {
     brake.assertOpen();
-    const list = targets(path,body).map(task=>describe(task,body.taskLimits));
+    const list = targets(path,body).map(task=>describe(task,body));
     if (!list.length) throw new Error('找不到可预览的执行目标，请刷新');
     return {targets:list.map(item=>item.view),fingerprint:digest([brake.state().revision,path,body,list.map(item=>item.signature)])};
   };

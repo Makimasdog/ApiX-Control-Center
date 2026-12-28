@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {realpathSync} from 'node:fs';
+import {realpathSync,existsSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {startDeliveryFixture} from './delivery-fixture.mjs';
 
@@ -16,13 +16,29 @@ async function until(check) {
 // 默认模式（APIX_LEGACY_API 不开启）：只用非 legacy 的 /api/projects/:id/acp-session-tasks 入口。
 // 入口复用 createTask/审批/预算/全授权，会话来自宿主真实 session/list，启动前再二次核对。
 // 全程不读 legacy CLI：APIX_CODEX_ENTRY 指向夹具，但 ACP 员工压根不走那条命令。
-async function prepareAcpEmployee(h, name, {acceptsMcp = false} = {}) {
+async function prepareAcpEmployee(h, name, {acceptsMcp = false, holdList = false} = {}) {
   const employee = (await h.request('/api/employees', {name, runtime: 'codex', role: '只读核查'})).id;
-  await h.request('/api/employees/' + employee + '/acp-provider', {name: '本地 ACP 夹具', command: process.execPath, args: [resolve('test/fake-acp-agent.mjs'), '--echo-load'], env: {FAKE_ACP_FLAG: '1'}, capabilities: {acceptsMcp}});
+  await h.request('/api/employees/' + employee + '/acp-provider', {name: '本地 ACP 夹具', command: process.execPath, args: [resolve('test/fake-acp-agent.mjs'), '--echo-load', ...(holdList ? ['--hold-list-once'] : [])], env: {FAKE_ACP_FLAG: '1'}, capabilities: {acceptsMcp}});
   await h.request('/api/employees/' + employee + '/runtime-settings', {expectedVersion: 0, backend: 'acp', acknowledgeExperimental: true});
   await h.request('/api/permissions', {projectId: h.projectId, subject: employee, mode: 'full_access', version: 0});
   return employee;
 }
+
+test('急停中断进行中的 ACP 历史查询，恢复后新查询可完成', async t => {
+  const h = await startDeliveryFixture({startupMs:45000, requestMs:30000});
+  t.after(()=>h.close());
+  const employee = await prepareAcpEmployee(h, '挂起查询夹具', {holdList:true});
+  const path = '/api/projects/'+h.projectId+'/acp-sessions?employeeId='+employee;
+  const marker = resolve(h.project,'list-started');
+  const pending = h.request(path,undefined,400);
+  await until(()=>existsSync(marker));
+  const pid = Number(readFileSync(marker,'utf8'));
+  const stop = await h.request('/api/execution-control/stop',{});
+  await h.request('/api/execution-control/resume',{revision:stop.revision});
+  assert.match((await pending).error,/全局紧急停止/);
+  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+  assert.equal((await h.request(path)).sessions.length,1);
+});
 
 test('ACP session resume runs through the non-legacy project entry and loads history', {timeout: 150000}, async () => {
   const h = await startDeliveryFixture({legacy: false, startupMs: 30000});

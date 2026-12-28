@@ -54,7 +54,8 @@ interface Dependencies extends Store {
   scheduling: Scheduling;   // 调度引擎（[→ 见 scheduling.ts]）
   autonomy: Autonomy;       // 自主交付引擎（[→ 见 autonomy.ts]）
   taskRecovery?(task:Task):{state:string;automatic:boolean;attempts:number;maxAttempts:number;reason:string|null}|null;
-  consult(employeeId:string,prompt:string,projectId:string):Promise<string>; // 咨询员工
+  meetingSignal?():AbortSignal;
+  consult(employeeId:string,prompt:string,projectId:string,workspace:string):Promise<string>; // 咨询员工
   reportManagerFailure(projectId:string,sourceId:string,error:string):void; // 报告失败报告
   nativeDelivery?(messageId:string,runId:string):string|undefined;
   workerInteractions?:ReturnType<typeof createRuntimeInteractions>['forCoordination'];
@@ -628,7 +629,11 @@ export function createCoordinator(deps: Dependencies) {
     const tasks=tasksOf(s);const steps=tasks.map(t=>({prompt:t.prompt,employeeId:t.employee_id,dependsOn:rows<{depends_on_id:string}>('SELECT depends_on_id FROM task_dependencies WHERE task_id=?',t.id).map(d=>tasks.findIndex(t=>t.id===d.depends_on_id)),scheduling:deps.scheduling.taskSpec(t.id)}));
     const stillCurrent=()=>{const current=session(id);if(current.plan_id!==s.plan_id || current.revision!==s.revision || current.status!=='plan_review')throw new Error('会议期间计划已失效');for(const p of input.participants as {employeeId:string}[])if(permissions.decision(s.project_id,p.employeeId)==='deny')throw new Error('会议权限已撤销');};
     busy.add(id);
-    try{await planningMeetings.run(id,s.plan_id,s.project_id,steps,input,stillCurrent);turn(s,'apix','planning_meeting','规划会议已记录。请检查提案、失败与分歧；任务尚未派发。');}
+    try{
+      const signal=deps.meetingSignal?.();
+      await planningMeetings.run(id,s.plan_id,s.project_id,steps,input,stillCurrent,signal);
+      turn(s,'apix','planning_meeting',signal?.aborted?'规划会议因全局急停中断，未派发任务。':'规划会议已记录。请检查提案、失败与分歧；任务尚未派发。');
+    }
     finally{busy.delete(id);}
     return details(id);
   }

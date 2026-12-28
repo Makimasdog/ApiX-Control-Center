@@ -56,7 +56,7 @@ export function createAcpSessions({ db, now, rows, row }, { permissions, executo
     const {project,employee,provider}=acpResumeScope(projectId,employeeId);
     const prepared=agentProviders.prepare(employee.id,employee.runtime,process.env,managerApiKeys());
     const bound={employeeId:employee.id,cwd:project.path,providerCommand:provider.command,providerArgs:provider.args,providerVersion:provider.version};
-    const listed=await listAcpSessions({command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});
+    const listed=await listAcpSessions({signal:globalStop.signal(),command:{executable:provider.command,prefix:provider.args},cwd:project.path,env:{...prepared.env,...provider.env}});
     return {listed:{cwd:project.path,loadSession:listed.loadSession,sessions:listed.sessions},bound};
   }
   /** 查询后核对：员工、项目目录、代理命令/参数/版本、授权都不能在等待期间变化。 */

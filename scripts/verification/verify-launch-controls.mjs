@@ -24,6 +24,19 @@ try {
   assert.match(result[0],/取消启动/);
   assert.equal(result[1],409);
   for(const label of ['runtime:pi','目录','费用未知','文件 只读','网络 禁止','命令 禁止'])assert.ok(dialogs[0].includes(label),label);
+  const session=await app.request('/api/assistant/sessions',{projectId:app.projectId});
+  const channel=`/api/assistant/sessions/${session.id}/channel-messages`;
+  const ordinary=[];
+  await page.route(app.origin+channel,route=>{ordinary.push(route.request().postDataJSON());return route.fulfill({json:{ok:true}});});
+  await page.evaluate(async path=>{
+    const {launchFetch}=await import('/dist/web/launch-controls.js');
+    const send=payload=>launchFetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    try{await send({content:'受限任务',taskLimits:{files:'none',network:false,commands:false}});}catch(error){if(!String(error).includes('取消启动'))throw error;}
+    await send({content:'普通聊天'});
+  },channel);
+  assert.deepEqual(ordinary,[{content:'普通聊天'}]);
+  assert.equal(dialogs.length,2);
+  for(const label of ['主助手','文件 禁止','网络 禁止','命令 禁止'])assert.ok(dialogs[1].includes(label),label);
   await button.click();
   await page.getByRole('button',{name:'已急停 · 恢复'}).waitFor();
   assert.equal((await app.request('/api/execution-control/status')).paused,1);

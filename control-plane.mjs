@@ -1370,6 +1370,7 @@ async function askPiEmployee(prompt,consultation) {
     const prepared=agentProviders.prepare(consultation.employeeId,'pi',process.env,managerApiKeys());
     const env=piShellEnvironment(prepared.env);
     const child=spawn(command.executable,[...command.prefix,'--mode','rpc','--no-session','--no-extensions','--no-tools','--no-skills','--no-prompt-templates','--no-context-files',...(prepared.provider?prepared.args:consultation.model?['--model',consultation.model]:[])],{cwd:consultation.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
+    globalStop.watchChild(child);
     let raw='',answer='',stderr='',settled=false,failed=false,finished=false;const decoder=new TextDecoder();
     child.stderr.setEncoding('utf8');
     const timer=setTimeout(()=>{failed=true;child.kill();},90000);
@@ -1541,7 +1542,22 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   catch(error){if(context?.purpose==='connection_test')throw new Error(quotaFailure(error.message)?'模型额度不足或触发速率限制，请核对后恢复账户':'连接测试失败，请检查模型 API 地址、模型 ID 与认证配置（90 秒后请求终止调用）');throw error;}
 } }), resolveApproval, stopRun, sendMessage, capabilities:runtimes,reviewTask:(id,accepted,fingerprint)=>acceptTask(id,accepted,fingerprint),
   reportManagerFailure:(projectId,sourceId,error)=>{if(quotaFailure(error))scheduling.pauseAccountId(scheduling.policy(projectId).managerAccountId,sourceId);},
-  consult:async(employeeId,prompt,projectId)=>{const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');executorPolicy.assertAllowed(projectId,employeeId,e.runtime,'cli');const command=commandFor(e.runtime);if(!command)throw new Error('规划员工运行时不可用');const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});const model=scheduling.profile(employeeId).model;try{return await (e.runtime==='claude'?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys())):askPiEmployee(prompt,{cwd,model,employeeId}));}catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}},
+  meetingSignal:globalStop.signal,
+  consult:async(employeeId,prompt,projectId,workspace)=>{
+    globalStop.assertOpen();
+    const e=row('SELECT runtime FROM employees WHERE id=? AND enabled=1 AND deleted_at IS NULL',employeeId);
+    if(!['pi','claude'].includes(e?.runtime))throw new Error('此员工没有支持的无工具规划适配器');
+    executorPolicy.assertAllowed(projectId,employeeId,e.runtime,'cli');
+    const command=commandFor(e.runtime);
+    if(!command)throw new Error('规划员工运行时不可用');
+    const cwd=join(dataDir,'consultations',workspace);
+    mkdirSync(cwd,{recursive:true});
+    const model=scheduling.profile(employeeId).model;
+    try{return await (e.runtime==='claude'
+      ?consultClaude(command,prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,e.runtime,process.env,managerApiKeys()),globalStop.watchChild)
+      :askPiEmployee(prompt,{cwd,model,employeeId}));}
+    catch(error){if(quotaFailure(error.message))scheduling.pauseAccount(employeeId,'consultation');throw error;}
+  },
   scopedEmployee,
   employees: availableAgentConnections,
   assertDirectExecution(task) {
@@ -1640,6 +1656,7 @@ export const sessionHandoffs = createSessionHandoffService(store, {
 });
 const assistantProject=id=>{const project=row('SELECT * FROM projects WHERE id=?',id);if(!project)throw new Error('项目不存在');const rel=relative(realpathSync.native(project.path),realpathSync.native(dataDir));if(!rel||rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel))throw new Error('工作区不能包含 ApiX 的内部状态目录');return project;};
 export const launchPreview=createLaunchPreview(store,{
+  assistantModel:id=>conversationModels.get('assistant',id),
   brake:globalStop,dataDir,permissions,executorPolicy,settings:runtimeSettings,commandFor,acpProviders,flowContext:task=>flowBuilder.executionContext(task),
   profile:id=>scheduling.profile(id),provider:(id,runtime)=>agentProviders.prepare(id,runtime,process.env,managerApiKeys()).provider,
 });
