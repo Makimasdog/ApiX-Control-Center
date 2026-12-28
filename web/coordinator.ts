@@ -1,5 +1,6 @@
 import { dispatchPanel, type DispatchOption } from './dispatch-recommendations.js';
 import {html} from './html.js';
+import {executorControls, type Executor} from './executor-policy.js';
 import {confirmAction} from './ui.js';
 import {systemMessage} from './display-terms.js';
 import {createWorkflowGraph} from './workflow-graph.js';
@@ -46,7 +47,7 @@ const $ = <T extends HTMLElement = HTMLElement>(selector: string) => (root.query
 let snapshot: Snapshot = {projects:[],employees:[],artifacts:[],runs:[]};
 let projectId = ''; let sessionId = ''; let current: Session | null = null; let loading = false; let reloading = false; let editingBrief = false; let planKey = ''; let draft: Step[] = []; let reloadVersion = 0;
 let streaming = false; let isComposing = false;
-type Workflow={enabled:boolean;version:number;employeeIds:string[];manager:Policy;employees:{id:string;name:string;runtime:string;version:number}[]};
+type Workflow={executors:Executor[];enabled:boolean;version:number;employeeIds:string[];manager:Policy;employees:{id:string;name:string;runtime:string;version:number}[]};
 let workflow:Workflow|null=null;
 let autonomyPolicy:AutonomyPolicy|null=null;
 const messageDrafts = new Map<string,string>();
@@ -291,9 +292,20 @@ function renderWorkflow(next:Workflow){
   section.dataset.renderedProject=projectId;
   $('#desktop-capabilities').textContent=`${workflow.manager.mode==='full_access'?'工具已开启':workflow.manager.mode==='read_only'?'只读工具':'工具待授权'} · ${workflow.enabled?'自动协作':'计划待审'}`;
   $('#desktop-workflow').innerHTML=html`<h3>项目执行方式</h3><p>普通任务和测试直接在“主对话”中运行，无需先配置角色或开启多角色协作。${permissionShortLabels.full_access}允许当前项目文件修改、命令和测试；现有预算继续生效。更改方式会使旧执行授权失效。</p><form id="project-execution" data-settings-managed><label>执行方式<select name="mode">` + (modeOptions(workflow.manager.mode)) + html`</select></label><button class="outline-button">保存执行方式</button></form><details><summary>多角色自动协作（高级，可选）</summary><h3>${workflow.enabled?'自动协作已开启':'按计划审查'}</h3><p>${workflow.enabled?'明确任务会自动规划和派发；自主交付开启时按授权实测、自审及返工，其他目标完成后等待你验收。':'明确工作请求会生成待审计划；开启自动协作后按授权派发。'}</p><form id="desktop-automation">` + (workflow.enabled?'':html`<p>确认后，ApiX 和勾选的角色将获得本项目完全访问权限，可读写文件、运行命令并产生模型费用。暂停自动协作不会撤销执行权限。</p>` + (workflow.employees.map(e=>html`<label><input type="checkbox" name="employee" value="${e.id}">${e.name} · ${e.runtime}</label>`).join('')||'<button type="button" data-team-roles class="text-action">在团队中配置角色</button><button type="button" data-connect-worker class="text-action">接入外部 Agent</button>')) + html`<button class="outline-button" ${!workflow.enabled&&!workflow.employees.length?'disabled':''}>${workflow.enabled?'暂停自动安排':'授权并开启自动协作'}</button></form></details>`;
+  section.insertAdjacentHTML('beforeend',executorControls(workflow.executors));
 }
 $('#desktop-workflow').addEventListener('click',event=>{
   const target=event.target as HTMLElement;
+  const button=target.closest<HTMLButtonElement>('[data-executor]');
+  if(button && $('#desktop-workflow').dataset.renderedProject===projectId){
+    const executor=workflow?.executors.find(e=>e.id===button.dataset.executor);
+    if(!executor)return;
+    const {id,name,identity,version,executable}=executor;
+    const authorized=button.dataset.allow==='yes';
+    if(authorized && !window.confirm(`允许 ${name} 在本项目执行任务和直聊？可能修改文件、运行命令并产生费用。\n${executable}`))return;
+    void action(async()=>{await api(`/api/projects/${projectId}/executors`,{id,identity,version,authorized});},authorized?'本项目已授权':'已撤销后续执行授权');
+    return;
+  }
   if(target.closest('[data-team-roles]'))$('#team-roles-open').click();
   if(target.closest('[data-connect-worker]')){
     $('#external-agents-open').click();

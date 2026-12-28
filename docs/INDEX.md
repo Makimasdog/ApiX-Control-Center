@@ -7,6 +7,7 @@
 
 | 功能 | 状态 | 契约文档 | 验收方式（脚本/测试） | 最新验收记录 | 已知限制 |
 | --- | --- | --- | --- | --- | --- |
+| 项目执行器授权 | beta | [授权与迁移](专题/项目执行器授权.md) | `node --test --test-concurrency=1 test/executor-policy.test.mjs test/arena.test.mjs test/direct-chat.test.mjs` | [项目执行器授权自审](../协作/审查/2026-12/2026-12-28-beta12项目执行器授权自审.md) | 撤销限制后续启动，已运行进程需单独停止。旧授权仅能绑定升级时可用的身份。 |
 | 中断后跨 Agent 接力 | beta | [接力与验收](专题/任务接力.md) | `node --test test/task-relay.test.mjs test/workflow-recovery-http.test.mjs`、`node scripts/verification/verify-task-relay.mjs` | [接力与执行器输入自审](../协作/审查/2026-12/2026-12-27-beta11接力自审.md)、[目标与未暂存清单回归](../协作/审查/2026-12/2026-12-27-beta11接力目标自审.md) | 计划强制约束变化需重新授权，直聊 Git 文件归属待核对，换人新建会话后仍需审批 |
 | 交付独立审查与有限返工 | beta | [角色、请求去重与停止条件](独立审查与返工.md) | `node --test test/independent-review.test.mjs` | [自审](../协作/审查/2026-12/2026-12-27-beta11独立审查自审.md) | 同服务不同模型 ID，无法识别别名，最终人工验收 |
 | 项目决策历史与核对 | beta | [项目决策历史](项目决策历史.md) | `node --test test/project-decisions.test.mjs`（含 LF、CRLF 多行核对）、Edge 项目记忆页 | [项目决策自审](../协作/审查/2026-12/2026-12-27-beta11项目决策自审.md) | 主对话仅核对显式同名异值声明，最多 12 条有效决策，来源由录入人注明。 |

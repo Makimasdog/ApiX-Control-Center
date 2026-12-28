@@ -3,7 +3,7 @@ import { changeBus } from '../infrastructure/change-bus.mjs';
 import { isSubagent } from '../../dist/src/coordination/permissions.js';
 
 export function createTaskService({ db, row, rows, now }, {
-  running, preparingRuns, permissions, runtimeController, runBackendAvailable, codeHandoffs,
+  running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs,
   decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask, grantFlowApproval,
 }) {
   // ===== 任务创建与审批 =====
@@ -29,6 +29,7 @@ export function createTaskService({ db, row, rows, now }, {
     const runtime = employee && runBackendAvailable(employee.runtime, employee.id) ? {id: employee.runtime} : null;
     const prompt = String(input.prompt ?? "").trim();
     if (!project || !runtime || !prompt || prompt.length > 20000) throw new Error("请选择可用员工和项目，并填写任务内容");
+    executorPolicy.assertEmployee(project.id, employee.id);
     const conversation = input.conversationId ? row("SELECT * FROM conversations WHERE id=? AND project_id=?", input.conversationId, project.id) : null;
     if (input.conversationId && !conversation) throw new Error("对话不属于当前项目");
     if (conversation && row("SELECT id FROM tasks WHERE conversation_id=? AND status IN ('awaiting_approval','queued','running','stopping') LIMIT 1", conversation.id)) throw new Error("当前对话还有待审批或运行中的任务，请先处理该任务");

@@ -173,6 +173,14 @@ console.log('arena verify passed');
   }, 400);
   await h.request('/api/permissions', { projectId: h.projectId, subject: 'apix', mode: 'full_access', version: 2 });
 
+  const executors = `/api/projects/${h.projectId}/executors`;
+  const pi = (await h.request(`/api/projects/${h.projectId}/workflow`)).executors.find(e=>e.id===piEmp.id);
+  const revoked = await h.request(executors, {id:pi.id, version:pi.version, identity:pi.identity, authorized:false});
+  const denied = await h.request(`${baseUrl}/${draft.arena.id}/authorize`, {confirmed:true, snapshotHash:draft.arena.snapshotHash}, 400);
+  assert.match(denied.error, /执行器授权/);
+  assert.equal((await h.request('/api/snapshot')).tasks.length, snapshot.tasks.length);
+  await h.request(executors, {id:pi.id, version:revoked.version, identity:pi.identity, authorized:true});
+
   // 3. 明确授权并行启动
   await h.request(`${baseUrl}/${draft.arena.id}/authorize`, {
     confirmed: true,
