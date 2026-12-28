@@ -24,6 +24,7 @@ export interface WorkspaceViewsOptions {
 
 export interface WorkspaceViewsController {
   show(view: WorkspaceView, projectId: string | null): void;
+  selectBoardFilter(filter: BoardFilter): void;
 }
 
 type Task = {
@@ -121,7 +122,7 @@ type TaskDetails = {
 
 type DeliveryInfo = {fingerprint: string | null; error: string | null};
 
-type BoardFilter = 'all' | 'mine' | 'done-archive';
+type BoardFilter = 'all' | 'review' | 'mine' | 'done-archive';
 type ReviewScope = 'staged' | 'unstaged' | 'untracked' | 'conflict';
 
 type ReviewEntry = {
@@ -423,6 +424,7 @@ function visibleTasks(): Task[] {
   const superseded = supersededSet();
   const tasks = projectTasks();
   if (state.filter === 'done-archive') return tasks.filter(task => task.status === 'accepted' || columnForTask(task, superseded) === 'history');
+  if (state.filter === 'review') return tasks.filter(task => columnForTask(task, superseded) === 'review');
   if (state.filter === 'mine') return tasks.filter(task => taskNeedsMine(task, superseded));
   return tasks.filter(task => columnForTask(task, superseded) !== 'history');
 }
@@ -805,6 +807,13 @@ function boardDockHtml(selected: Task | null): string {
   </section>`;
 }
 
+function selectBoardFilter(filter: BoardFilter): void {
+  state.filter = filter;
+  syncBoardSelection();
+  renderBoard();
+  boardEl?.querySelector<HTMLElement>('[data-wv-focus="filter-' + filter + '"]')?.focus();
+}
+
 function renderBoard(): void {
   if (!boardEl) return;
   const project = projectInfo();
@@ -830,7 +839,7 @@ function renderBoard(): void {
     </div></div>${boardDockHtml(selected)}`;
   } else {
     const superseded = supersededSet();
-    const columns = BOARD_COLUMNS.map(column => {
+    const columns = BOARD_COLUMNS.filter(column => state.filter !== 'review' || column.id === 'review').map(column => {
       const items = filtered.filter(task => classifyBoardColumn(task, latestRunFor(task.id), superseded) === column.id);
       const cards = items.length
         ? items.map(task => boardCardHtml(task, state.selectedTaskId)).join('')
@@ -852,7 +861,7 @@ function renderBoard(): void {
       <button type="button" class="wv-needs-pill${needsMineCount ? ' has-items' : ''}" data-wv-action="filter" data-filter="mine" data-wv-needs-count="${needsMineCount}" title="查看需要本人处理的任务">需我处理 <strong>${needsMineCount}</strong></button>
       <span class="wv-grow"></span>
       <div class="wv-seg" role="group" aria-label="看板筛选">
-        ${filterButton('mine', '本人需处理')}${filterButton('all', '全部看板')}${filterButton('done-archive', '已结束归档')}
+        ${filterButton('mine', '本人需处理')}${filterButton('review', '待验收')}${filterButton('all', '全部看板')}${filterButton('done-archive', '已结束归档')}
       </div>
       <button type="button" class="outline-button wv-btn-sm" data-wv-action="refresh-board" data-wv-focus="refresh-board" ${state.snapshotLoading ? 'disabled' : ''}>${state.snapshotLoading ? '刷新中…' : '刷新'}</button>
       <button type="button" class="primary-button wv-btn-sm" data-wv-action="back-workbench" data-wv-focus="back-a">${icon('chat')}回到对话</button>
@@ -1584,10 +1593,8 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
     }
     case 'filter': {
       const filter = target.dataset.filter as BoardFilter | undefined;
-      if (filter !== 'all' && filter !== 'mine' && filter !== 'done-archive') return;
-      state.filter = filter;
-      syncBoardSelection();
-      renderBoard();
+      if (filter !== 'all' && filter !== 'mine' && filter !== 'review' && filter !== 'done-archive') return;
+      selectBoardFilter(filter);
       return;
     }
     case 'refresh-board': {
@@ -2035,6 +2042,7 @@ export function mountWorkspaceViews(options: WorkspaceViewsOptions): WorkspaceVi
   }) as EventListener);
 
   return {
+    selectBoardFilter,
     show(view: WorkspaceView, projectId: string | null): void {
       const nextProject = projectId && projectId.trim() ? projectId : null;
       const changed = view !== state.view || nextProject !== state.projectId;

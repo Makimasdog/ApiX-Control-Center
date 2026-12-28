@@ -76,6 +76,8 @@ export const PALETTE_GROUP_ORDER: PaletteItem['type'][] = ['project', 'session',
 
 export function buildPaletteActions(): PaletteItem[] {
   const entries: Omit<Extract<PaletteItem, {type: 'action'}>, 'type'>[] = [
+    {id: 'action:start', title: '开任务', subtitle: '回到工作台描述任务，手动发送', keywords: '开始任务 新任务', badge: '导航', action: {kind: 'click', selector: '.workspace-toolbar [data-task-path="start"]'}},
+    {id: 'action:review', title: '待验收', subtitle: '查看交付结果，逐项确认', keywords: '验收任务 检查交付', badge: '导航', action: {kind: 'click', selector: '.workspace-toolbar [data-task-path="review"]'}},
     {id: 'view:A', title: '开发工作台', subtitle: '切换到工作台视图', keywords: 'view workspace workbench 工作台 对话 视图', badge: '视图', shortcut: 'Alt+1', action: {kind: 'view', view: 'A'}},
     {id: 'view:B', title: '任务看板', subtitle: '按列查看与审批项目任务', keywords: 'view board kanban task 看板 任务 视图', badge: '视图', shortcut: 'Alt+2', action: {kind: 'view', view: 'B'}},
     {id: 'view:C', title: '代码审查', subtitle: '查看差异、暂存与提交', keywords: 'view review diff git 审查 差异 视图', badge: '视图', shortcut: 'Alt+3', action: {kind: 'view', view: 'C'}},
@@ -146,12 +148,32 @@ function scoreItem(item: PaletteItem, words: string[], rawQuery: string): number
   return 20;
 }
 
+// 只补充导航候选，不把输入拼成选择器或命令。
+const navigationIntents: [RegExp, string][] = [
+  [/验收|检查交付|交付成果|交付结果/, 'action:review'],
+  [/(?:开|新建|创建|开始|发起|安排).{0,5}任务|布置工作/, 'action:start'],
+  [/协作进度|多人协作/, 'page:coordinator'],
+  [/进度|做到哪|做完了?吗|卡在哪|任务状态|跑到哪|进行中/, 'view:B'],
+  [/改了什么|改了哪些|代码变更|代码差异|审查代码|代码改动/, 'view:C'],
+  [/待审批|需要我|等我处理|待办|谁在等/, 'action:task-center'],
+  [/花了多少|消耗|费用|用量|用了多少/, 'action:activity'],
+  [/换模型|切换模型|配置模型|供应商|权限设置|改权限/, 'page:settings'],
+  [/换主题|深色模式|夜间模式|调字号|换皮肤/, 'action:appearance'],
+  [/绑定项目|添加项目|打开文件夹|导入项目/, 'action:add-project'],
+  [/切换项目|换个项目|管理项目/, 'page:projects'],
+  [/运行历史|以前的任务|历史任务|执行记录/, 'page:missions'],
+  [/工作流|编排流程/, 'page:flow-builder'],
+  [/多方案|比较方案|对比方案/, 'action:arena'],
+];
+
 export function filterPaletteItems(
   items: PaletteItem[],
   options: {query: string; scope: PaletteScope; status?: string},
 ): PaletteItem[] {
   const rawQuery = options.query.trim().toLowerCase();
   const words = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : [];
+  const phrase = words.join('');
+  const intent = navigationIntents.find(([pattern]) => pattern.test(phrase))?.[1];
   const status = options.status ?? '';
   const typeForScope: Record<Exclude<PaletteScope, 'all'>, PaletteItem['type']> = {
     projects: 'project',
@@ -166,7 +188,7 @@ export function filterPaletteItems(
     if (status) {
       if (item.type !== 'session' || item.status !== status) continue;
     }
-    const score = scoreItem(item, words, rawQuery);
+    const score = Math.max(scoreItem(item, words, rawQuery), item.id === intent ? 90 : -1);
     if (score < 0) continue;
     scored.push({item, score, index});
   }
@@ -211,9 +233,9 @@ export function truncateMiddlePath(path: string, maxChars = 48): string {
 export function isElementFocusable(el: Element | null | undefined): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false;
   if (!el.isConnected) return false;
-  if (el.hasAttribute('disabled') || el.closest('[inert]')) return false;
+  if (el.hasAttribute('disabled') || el.closest('[inert], [hidden]')) return false;
   if (typeof el.checkVisibility === 'function') {
-    return el.checkVisibility({visibilityProperty: true});
+    return el.checkVisibility({visibilityProperty: true, opacityProperty: true});
   }
   return el.getClientRects().length > 0;
 }
