@@ -1,3 +1,4 @@
+import {launchFetch} from './launch-controls.js';
 import { dispatchPanel, type DispatchOption } from './dispatch-recommendations.js';
 import {html} from './html.js';
 import {confirmAction} from './ui.js';
@@ -59,7 +60,7 @@ let deliveryRequest=0;
 const fields = [['goal','目标'],['scope','范围与边界'],['constraints','约束'],['deliverable','交付物'],['acceptance','验收标准']];
 const statuses: Record<string,string> = {clarifying:'澄清中',ready:'待确认需求',plan_review:'待审查计划',running:'执行中',awaiting_acceptance:'待验收',completed:'已验收',attention:'等待你确认',cancelled:'已取消',awaiting_approval:'待批准',queued:'排队中',failed:'失败',blocked:'已阻塞',accepted:'已验收',stopping:'正在停止',unknown:'状态未知',needs_revision:'需要修改'};
 async function api<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path,body === undefined ? undefined : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const r = await launchFetch(path,body === undefined ? undefined : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data = await r.json(); if (!r.ok) throw new Error(systemMessage(data.error ?? `HTTP ${r.status}`)); return data as T;
 }
 function notice(message: string, error = false) { for(const target of [$('#coord-notice'),$('#settings-notice')]){target.textContent=message;target.classList.toggle('error',error);} }

@@ -158,6 +158,13 @@ console.log('arena verify passed');
   const piDraftSlot = draft.slots.find((s) => s.employeeId === piEmp.id);
   assert.equal(piDraftSlot.estimateMinor, null);
   assert.equal(piDraftSlot.costSource, 'unknown');
+  const launch=await h.request('/api/execution-control/preview',{
+    path:`${baseUrl}/${draft.arena.id}/authorize`,body:{confirmed:true,snapshotHash:draft.arena.snapshotHash},
+  });
+  assert.equal(launch.targets.length,2);
+  assert.equal(launch.targets.find(item=>item.agent===piEmp.id).cwd,join(h.dir,'data','arena-worktrees',draft.arena.id,piDraftSlot.id));
+  assert.match(launch.targets.find(item=>item.agent===piEmp.id).cost,/未知/);
+  assert.match(launch.targets.find(item=>item.agent===codexEmp.id).cost,/250 USD/);
 
   // 项目隔离：其他项目不能访问该 Arena
   await h.request(`/api/projects/${otherProject.id}/arenas/${draft.arena.id}`, undefined, 400);

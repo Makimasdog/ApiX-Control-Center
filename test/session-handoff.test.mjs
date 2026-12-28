@@ -89,6 +89,12 @@ test('same-session cross-agent handoff enforces redaction, confirmation, isolati
       targetAgentId: claude.id,
     });
     assert.equal(preview1.status, 'preview');
+    const launch=await fixture.request('/api/execution-control/preview',{
+      path:`/api/handoffs/${preview1.id}/confirm`,body:{projectId:fixture.projectId,expectedDigest:preview1.previewDigest},
+    });
+    assert.equal(launch.targets[0].agent,claude.id);
+    assert.equal(launch.targets[0].runtime,'claude');
+    assert(!JSON.stringify(launch).includes(secretToken));
     assert(preview1.redactionCount >= 1, 'expected secret in session to be redacted');
     assert(!JSON.stringify(preview1.packet).includes(secretToken), 'raw secret must not appear in preview');
     assert(preview1.packet.originalGoal.includes('<redacted>'));

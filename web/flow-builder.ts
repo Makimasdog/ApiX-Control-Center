@@ -166,8 +166,9 @@ const permLabels: Record<string, string> = {
 const root = document.querySelector<HTMLElement>('#page-flow-builder');
 if (root) initFlowBuilder(root);
 
+import {launchFetch} from './launch-controls.js';
 async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(
+  const response = await launchFetch(
     path,
     body === undefined
       ? undefined

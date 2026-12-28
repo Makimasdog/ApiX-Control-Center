@@ -248,6 +248,7 @@ export function createDirectChatService(deps) {
   }
 
   async function startTurn(turnId) {
+    if (deps.globalStop?.paused()) return false;
     const turn = row('SELECT * FROM external_chat_turns WHERE id=?', turnId);
     if (!turn || turn.status !== 'queued') return false;
     for (const active of activeHandles.values()) {
@@ -308,7 +309,7 @@ export function createDirectChatService(deps) {
     try {
       const acp = usable.command.protocol === 'acp';
       const skipGit = !acp && turn.runtime === 'codex' ? !(await gitRoot(project.path)) : false;
-      if (row('SELECT status FROM external_chat_turns WHERE id=?', turn.id)?.status !== 'queued') {
+      if (deps.globalStop?.paused() || row('SELECT status FROM external_chat_turns WHERE id=?', turn.id)?.status !== 'queued') {
         scheduling.settle(reservationId, null, true);
         return false;
       }
@@ -693,6 +694,7 @@ export function createDirectChatService(deps) {
   }
 
   async function sendMessage(projectId, body) {
+    deps.globalStop?.assertOpen();
     if (!body || typeof body !== 'object') fail('请求格式无效');
     const content = validatePrompt(body.content);
     const requestId = typeof body.requestId === 'string' && body.requestId.length <= 80 ? body.requestId : null;
@@ -748,6 +750,7 @@ export function createDirectChatService(deps) {
   }
 
   function approveTurn(projectId, turnId, approved) {
+    if (approved) deps.globalStop?.assertOpen();
     const turn = getTurnInProject(projectId, turnId);
     if (turn.status !== 'awaiting_approval') fail('本轮不在等待审批状态');
     if (approved !== true) {
@@ -794,6 +797,7 @@ export function createDirectChatService(deps) {
   }
 
   function retryTurn(projectId, turnId) {
+    deps.globalStop?.assertOpen();
     const turn = getTurnInProject(projectId, turnId);
     if (!RETRYABLE_TURNS.has(turn.status)) fail('只有失败、已停止或状态未知的轮次可以重试');
     const active = activeHandles.get(turn.id);

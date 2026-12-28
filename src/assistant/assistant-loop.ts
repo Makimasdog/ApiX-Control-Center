@@ -61,6 +61,7 @@ export interface AssistantSession {work_mode:WorkMode;id:string;project_id:strin
 interface Event {id:number;role:string;kind:string;body:string}
 /** 依赖注入接口 — 定义主循环所需的外部能力，便于测试替换和模块解耦 */
 interface Dependencies extends Store,ToolDispatchHost {
+  globalStop?:{assertOpen():void;paused():boolean};
   governance?:ReturnType<typeof createToolGovernance>;
   progress?:ReturnType<typeof createToolProgress>;
   knowledge?:ReturnType<typeof createKnowledgeBase>;
@@ -556,6 +557,7 @@ export function createAssistantLoop(deps:Dependencies){
     return details(id);
   }
   async function message(id:string,input:Record<string,unknown>,review?:IndependentReview){
+    deps.globalStop?.assertOpen();
     const envelope=await webAdapter.normalize({sessionId:id,body:input});
     if(reviews.get(id)!==review)throw new Error('请先停止独立审查再发送消息');
     review?.controller.signal.throwIfAborted();
@@ -927,6 +929,7 @@ export function createAssistantLoop(deps:Dependencies){
   }
 
   async function run(id:string){
+    if(deps.globalStop?.paused())return;
     if(unsavedSafety.has(id)||busy.has(id)||get(id).status!=='running')return;busy.add(id);controllers.set(id,new AbortController());const deadline=timeBudget(id);
     try{
       const session=get(id);
@@ -1114,7 +1117,9 @@ export function createAssistantLoop(deps:Dependencies){
    * @param input - 包含 approved/selected/content/version 的回答数据
    * 设计意图：TOCTOU 防护——回答前重新校验 pending 状态、指纹、版本，防止过期审批
    */
-  async function reply(id:string,input:Record<string,unknown>){const s=get(id);if(busy.has(id)||s.status!=='waiting_user'||input.version!==s.version||!s.pending)throw new Error('请求已变化，请刷新后重试');const p=object(JSON.parse(s.pending));if(input.requestId!==p.id)throw new Error('请求不属于当前对话');
+  async function reply(id:string,input:Record<string,unknown>){
+    deps.globalStop?.assertOpen();
+    const s=get(id);if(busy.has(id)||s.status!=='waiting_user'||input.version!==s.version||!s.pending)throw new Error('请求已变化，请刷新后重试');const p=object(JSON.parse(s.pending));if(input.requestId!==p.id)throw new Error('请求不属于当前对话');
     if(p.kind==='approval'){
       if(input.approved===true)assertToolMode(s,String(p.tool),object(p.args));
       if(input.approved===true&&p.tool==='configure_verification'&&(!deps.projectRoot||(await projectJob(s.project_id,'verificationContract',[deps.projectRoot(s.project_id),object(p.args)])).version!==object(p.verificationDraft).version))throw new Error('验收契约文件已变化，请拒绝旧请求并重新检查');
@@ -1135,7 +1140,9 @@ export function createAssistantLoop(deps:Dependencies){
   /** stop - 停止会话，中断正在进行的 LLM 推理和工具执行 */
   async function stop(id:string){reviews.get(id)?.controller.abort();const s=get(id);update(id,'stopped');db.prepare('UPDATE assistant_sessions SET pending=NULL WHERE id=?').run(id);controllers.get(id)?.abort();if(s.child_session_id){try{deps.stopChild(s.child_session_id);}catch(error){event(id,'system','child_stop_error',{error:'已停止主循环；子流程需要检查：'+safeError(error)});}}event(id,'user','stopped',{});return (await details(id));}
   /** resume - 恢复被中断的会话（从 attention/stopped 状态重新进入 running） */
-  async function resume(id:string,input:Record<string,unknown>){const s=get(id);
+  async function resume(id:string,input:Record<string,unknown>){
+    deps.globalStop?.assertOpen();
+    const s=get(id);
     if(input.retryModel===true){
       if(busy.has(id)||s.status!=='attention'||s.version!==input.version||s.pending||s.child_session_id||effects.pending(id)||!modelConfigurationBlocked(id))throw new Error('当前对话不能直接重试模型，请刷新后查看原因');
       await deps.commandState?.(s,'message');assertSession(s);

@@ -1,3 +1,4 @@
+import {launchFetch} from './launch-controls.js';
 import {projectExecutionMode,sessionAccess,supportsDirectChat} from './session-tools.js';
 import {mountSessionHandoff} from './session-handoff.js';
 import {mountWorkspaceIde} from './workspace-ide.js';
@@ -703,7 +704,7 @@ function setPosting(value:boolean){
   $<HTMLButtonElement>('#assistant-new').disabled=value;
   syncAgentChoice();
 }
-async function api<T>(path:string,body?:unknown,signal?:AbortSignal):Promise<T>{const response=await fetch(path,body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});const value=await response.json();if(!response.ok){const failure=new Error(systemMessage(value.error??'请求失败')) as Error & {code?:string;status?:number};failure.code=typeof value.code==='string'?value.code:undefined;failure.status=response.status;throw failure;}return value as T;}
+async function api<T>(path:string,body?:unknown,signal?:AbortSignal):Promise<T>{const response=await launchFetch(path,body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});const value=await response.json();if(!response.ok){const failure=new Error(systemMessage(value.error??'请求失败')) as Error & {code?:string;status?:number};failure.code=typeof value.code==='string'?value.code:undefined;failure.status=response.status;throw failure;}return value as T;}
 let botCatalog:BotCatalog={bots:[],templates:[],defaultBotId:''};
 let activeBotId='',botsReady=false,botBusy=false,botListSignature='';
 const defaultDisplayName='ApiX 助手';

@@ -1,3 +1,4 @@
+import {launchFetch} from './launch-controls.js';
 /**
  * arena.ts - Arena 并行多方案比较前端视图
  *
@@ -215,7 +216,7 @@ function statusBadge(status: string | null | undefined, map = STATUS_LABELS): st
 }
 
 async function apiJson<T>(url: string, body?: unknown): Promise<T> {
-  const response = await fetch(url, {
+  const response = await launchFetch(url, {
     ...(body === undefined ? {} : {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1015,6 +1016,7 @@ function bindEvents(container: HTMLElement): void {
       state.error = '';
       render();
       void apiJson<ArenaPayload>(`/api/projects/${encodeURIComponent(state.projectId)}/arenas/${encodeURIComponent(active.arena.id)}/synthesize`, {
+        slotId: crypto.randomUUID(),
         employeeId: state.synthEmployeeId,
         sourceSlotIds: [...state.synthSourceIds],
         instruction: state.synthInstruction,
