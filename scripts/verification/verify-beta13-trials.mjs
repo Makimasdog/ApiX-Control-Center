@@ -9,6 +9,7 @@ const jobs=[
   ['verify-beta13-team-plan.mjs',{APIX_VERIFY_PORT:'19515'}],
   ['verify-beta13-team-relay.mjs',{APIX_VERIFY_PORT:'19516'}],
   ['verify-beta13-integration.mjs',{APIX_VERIFY_PORT_RANGE:'19517-19519'}],
+  ['verify-beta13-rework-ui.mjs',{APIX_VERIFY_PORT_RANGE:'19517-19519'}],
 ];
 for(const [script,ports] of jobs){
   const started=Date.now();
