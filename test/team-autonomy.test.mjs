@@ -100,13 +100,14 @@ test('RelayDeps 同步提取已结算支出、最新故障和相邻运行失败'
 });
 test('最终接力复用完整 perform，接力指纹与草稿原样传递',async()=>{
  const {createTeamExecution}=await import('../src/coordination/team/execution-adapter.mjs');
- const calls=[],employeeId='b';
+ const calls=[],bound=[],employeeId='b';
  const execution=createTeamExecution({executorPolicy:{list:()=>[{id:employeeId,version:4,authorized:true,available:true}]},
-  relayService:()=>({async perform(...args){calls.push(args);return {approvalId:'approval'};}}),
+  relayService:()=>({async perform(...args){calls.push(args);return {taskId:'relayed-task',approvalId:'approval'};}}),
   taskService:{resolveApproval:(id,approved)=>assert.deepEqual([id,approved],['approval',true])}});
  const relay={kind:'relay',employeeId,executorVersion:4,fingerprint:'relay-fingerprint',mandatory:'禁止拼入草稿',draft:'原样交接'};
- const execute=()=>execution.execute({projectId:'p'},{taskId:'original'},{kind:'relay',employeeId,relay},()=>{},new AbortController().signal);
+ const execute=()=>execution.execute({projectId:'p'},{taskId:'original'},{kind:'relay',employeeId,relay},id=>bound.push(id),new AbortController().signal);
  await execute();assert.deepEqual(calls,[['original',{action:'relay',teamRelay:true,employeeId,executorVersion:4,fingerprint:'relay-fingerprint',draft:'原样交接',authorized:true}]]);
+ assert.deepEqual(bound,['relayed-task']);
  relay.executorVersion=3;await assert.rejects(execute(),/授权已变化/);assert.equal(calls.length,1);
 });
 test('真实恢复与接力：纯 429 自动接力优先，未开自动走退避重试，混合故障不自动接力',{skip:missingFailurePorts&&'缺少兄弟线构建产物'},async t=>{
@@ -361,4 +362,46 @@ test('真实审查模块：测试未通过时不显示有效审查不足，给�
  const evidence={projectId:'p',taskId:'t1',deliveryFingerprint:fp,diffText,changedFiles,testResults:[{command:'node check',exitCode:1,passed:false,summary:'退出码 1'}],authorIdentity:{employeeId:'runtime:pi'},capturedAt:new Date().toISOString()};
  const reports=await f.ports.review.reviewDelivery(evidence,{reviewers:[{id:'r',lens:'correctness',employeeId:'r'}],currentEvidenceFingerprint:fp,currentContextFingerprint:f.ports.review.computeContextFingerprint(evidence),minReviews:1},{runReviewer:async()=>{throw new Error('不应调用模型');}},new AbortController().signal);
  assert.deepEqual(reports,[]);
+});
+test('缺少测试证据的待决定：禁用空转审查按钮、明确结束整个任务并提示修复方向与向导预提示',async()=>{
+ const {consoleView}=await import('../dist/web/team-autonomy-console.js');
+ const {autonomyWarning,autonomyPrecheckHint}=await import('../dist/web/team-autonomy-wizard.js');
+ const base={id:'run1',projectId:'p',phase:'awaiting_decision',revision:3,stopRevision:0,createdAt:0,updatedAt:0,fingerprint:'fp',warnings:[],mode:'local_rules',modelCost:false,
+  reason:'缺少测试证据：没有检查退出码，请核对检查配置或接受风险',counts:{calls:2,repairs:0,relays:0,recoveries:0},
+  scope:{projectId:'p',goal:'实现购物车',acceptance:['ok'],employeeIds:['a','b'],roles:['correctness','tests'],autoRelay:false,unknownCostAccepted:true,budget:{currency:'CNY',capMinor:null,maxCalls:20,maxRepairs:1,maxRecoveries:3,maxRelays:2,deadlineAt:null}},
+  steps:[{id:'1',title:'步骤一',employeeId:'a',dependsOn:[],reason:'',taskId:'t1',passed:true},{id:'2',title:'步骤二',employeeId:'a',dependsOn:['1'],reason:'',taskId:'t2'},{id:'3',title:'步骤三',employeeId:'b',dependsOn:['2'],reason:''}],current:'2'};
+ const report={goal:'实现购物车',criteria:[],history:[],files:[],checks:[],reviews:[],events:[],costMinor:null,currency:'CNY',elapsedMs:1200,risks:[],notice:'尚未合并'};
+ const html=consoleView(base,report);
+ assert.match(html,/data-action="review" disabled/);
+ assert.match(html,/先补充测试证据后再审查（当前缺少检查退出码）/);
+ assert.match(html,/结束整个团队任务并接受当前状态（剩余 2 个步骤不再执行）/);
+ assert.doesNotMatch(html,/知悉未验证风险，接受待交付/);
+ assert.match(html,/id="team-direction"/);assert.match(html,/请先填写修复方向/);assert.match(html,/请先在上方填写修复方向/);
+ assert.match(html,/查看验收命令配置/);
+ const normal=consoleView({...base,reason:'存在未解决的审查意见'},report);
+ assert.doesNotMatch(normal,/data-action="review" disabled/);
+ assert.match(normal,/data-action="review">重新发起交叉审查/);
+ assert.match(normal,/知悉未验证风险，接受待交付/);
+ assert.match(consoleView({...base,reason:'检查缺少退出码：node check'},report),/data-action="review" disabled/);
+ assert.equal(autonomyWarning(null),autonomyPrecheckHint);
+ assert.equal(autonomyWarning({enabled:false,checks:[{id:'tests'}]}),autonomyPrecheckHint);
+ assert.equal(autonomyWarning({enabled:true,checks:[]}),autonomyPrecheckHint);
+ assert.equal(autonomyWarning({enabled:true,checks:[{id:'tests'}]}),'');
+ assert.match(autonomyPrecheckHint,/当前项目未开启验收命令检查/);
+ assert.match(autonomyPrecheckHint,/首步完成后会暂停请你核对测试证据/);
+});
+test('tick 异常写服务端日志，安全业务摘要可见，含绝对路径只显示通用文案',async t=>{
+ const logged=[];const original=console.error;console.error=(...args)=>logged.push(args);
+ try{
+  const safe=await fixture(t,{review:()=>{throw new Error('上游审查服务暂时不可用');}});
+  let run=await safe.tick(await safe.start());run=await safe.tick(run);
+  assert.equal(run.phase,'awaiting_decision');assert.equal(run.reason,'执行异常：上游审查服务暂时不可用');
+  assert.ok(logged.some(args=>args[0]==='[team-autonomy] advance/tick 异常'&&args[1]===run.id&&args[2] instanceof Error&&args[2].message==='上游审查服务暂时不可用'));
+  logged.length=0;
+  const unsafe=await fixture(t,{review:()=>{throw new Error('读取 C:\\Users\\demo\\secret.txt 失败');}});
+  run=await unsafe.tick(await unsafe.start());run=await unsafe.tick(run);
+  assert.equal(run.phase,'awaiting_decision');assert.equal(run.reason,'执行、授权或证据检查异常，请核对现场');
+  assert.doesNotMatch(run.reason,/Users|secret|C:/);
+  assert.ok(logged.some(args=>args[0]==='[team-autonomy] advance/tick 异常'&&args[1]===run.id&&args[2] instanceof Error));
+ }finally{console.error=original;}
 });

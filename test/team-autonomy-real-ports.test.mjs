@@ -12,6 +12,7 @@ import {registerTeamAutonomy} from '../src/coordination/team/register.mjs';
 import {createGlobalStop} from '../src/execution/global-stop.mjs';
 import {createTaskRecoveryActions} from '../src/coordination/task-recovery-actions.mjs';
 import {createProjectGit} from '../src/projects/project-git.mjs';
+import {createTeamExecution} from '../src/coordination/team/execution-adapter.mjs';
 import {deliveryReport} from '../dist/src/coordination/team/delivery-report.js';
 
 const now=()=>new Date().toISOString();
@@ -349,4 +350,180 @@ test('真实默认端口：真实检查未通过前置进入有限返工或待�
     assert.match(run.reason,/返工次数已用完/);
     assert.equal(h.reviewCalls.length,0);assert.equal(h.launches.length,1);
   }
+});
+
+// 走真实 createTeamExecution 的接力编排夹具：仅任务创建/审批启动和（可选）接力 perform 用受控本地替身。
+async function relayAdapterHarness(t,{relayService}={}){
+  const root=mkdtempSync(join(tmpdir(),'apix-relay-adapter-'));
+  const projectPath=sampleProject(root),dataDir=join(root,'data');
+  mkdirSync(dataDir);
+  const {db,row,rows}=openDatabase(dataDir);
+  db.exec('ALTER TABLE scheduling_attempts ADD COLUMN observed_model TEXT');
+  const seededAt=now();
+  db.prepare('INSERT INTO projects(id,name,path,description,created_at) VALUES(?,?,?,?,?)').run('p','样例项目',projectPath,'',seededAt);
+  db.prepare('INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run('chat','p','样例对话',seededAt,seededAt);
+  const projectGit=createProjectGit({project:id=>({path:projectPath}),permissions:{get:()=>({mode:'full_access'})},dataDir});
+  const globalStop=createGlobalStop({db,row,rows,now},{recordTask(){},pauseTeams(){},pump(){}});
+  const permissions={get:()=>({mode:'full_access'}),decision:()=>'allow',grant(){}};
+  const agentList=[
+    {id:'runtime:codex',name:'Codex 助手',runtime:'codex',role:'开发',authorized:true,available:true,backend:'cli',version:0},
+    {id:'runtime:pi',name:'Pi 作者',runtime:'pi',role:'开发',authorized:true,available:true,backend:'cli',version:0},
+  ];
+  for(const agent of agentList)db.prepare('INSERT INTO employees(id,name,runtime,role,department,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(agent.id,agent.name,agent.runtime,agent.role,'',1,seededAt,seededAt);
+  const executorPolicy={list:()=>agentList.map(a=>({...a})),assertEmployee(){},assertAllowed(){},describe:()=>({authorized:true,available:true,backend:'cli'})};
+  const scheduling={roleProfile:()=>({tags:['开发']}),profile:()=>({model:'author-model',accountId:'a'}),taskSpec:()=>({}),
+    candidates:()=>agentList.map(a=>({employeeId:a.id,currency:'CNY',estimateMinor:1,forecastCurrency:'CNY',forecastMinor:1})),
+    accounts:()=>[{id:'a',type:'subscription'}],settle(){}};
+  const redact=v=>v;
+  const decisionGates={resolve(){},clearFailures(){},open(){}};
+  const recoveryDeps={db,row,rows,now,permissions,runtimeController:{details:()=>({})},isManagedActive:()=>false,
+    recoverTask(){throw new Error('测试不走旧恢复');},
+    inspectTaskDelivery:async()=>({recoveryFingerprint:'current',latestRun:null,inspection:{truncated:false,conflicts:[]}}),
+    decisionGates,changeBus:{emit(){}},recordTask(){},appendMessageEvent(){},scheduleDependents(){},pumpTasks(){},scheduling,
+    gitStatus:async()=>({isRepo:false,reason:'not_repo'})};
+  const taskRecoveryActions=createTaskRecoveryActions({...recoveryDeps,createTask(){throw new Error('测试不直接创建直聊任务');}});
+  const resolved=[],launched=[],stoppedRuns=[],outcomes=[];
+  let seq=0;
+  const taskService={
+    createAgentSessionTurn(input,linkSource){
+      const id='task-'+(++seq),approvalId='auto-ap-'+seq,conversationId='conv-'+seq;
+      db.exec('BEGIN');
+      try{
+        db.prepare('INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(conversationId,input.projectId,'团队任务',now(),now());
+        db.prepare('INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id) VALUES(?,?,?,?,?,?,?,?,?)').run(id,input.projectId,'pi',input.prompt,'awaiting_approval',now(),now(),input.agentId,conversationId);
+        db.prepare('INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES(?,?,?,?,?,?,?,?)').run(approvalId,id,'start-agent-session-turn','pending',now(),null,projectPath,'hash');
+        linkSource?.(id);
+        db.exec('COMMIT');
+      }catch(error){db.exec('ROLLBACK');throw error;}
+      return {taskId:id,approvalId,conversationId,status:'awaiting_approval'};
+    },
+    async resolveApproval(approvalId,approved){
+      resolved.push([approvalId,approved]);
+      const approval=row('SELECT * FROM approvals WHERE id=?',approvalId);
+      if(!approval||approval.status!=='pending')throw new Error('审批已处理或不存在');
+      db.prepare('UPDATE approvals SET status=?,resolved_at=? WHERE id=?').run(approved?'approved':'rejected',now(),approvalId);
+      if(!approved)return null;
+      const task=row('SELECT * FROM tasks WHERE id=?',approval.task_id);
+      launched.push({taskId:task.id,employeeId:task.employee_id});
+      const outcome=outcomes.shift()??{status:'completed'};
+      const runId='run-'+task.id;
+      db.prepare('UPDATE tasks SET status=?,result=? WHERE id=?').run(outcome.status,outcome.message??'',task.id);
+      db.prepare('INSERT INTO runs(id,task_id,runtime,status,status_source,pid,started_at,ended_at,exit_code,stop_requested_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(runId,task.id,'pi',outcome.status,'exit',null,now(),now(),outcome.status==='completed'?0:1,null);
+      if(outcome.status==='failed')db.prepare('INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,?,?,?,?)').run(runId,'runtime','error',JSON.stringify({message:outcome.message}),now());
+      return runId;
+    },
+    stopRun(runId){stoppedRuns.push(runId);},
+  };
+  const ctx={db,row,rows,now,projectPath};
+  const relayServiceFactory=relayService?create=>relayService(create,ctx):create=>createTaskRecoveryActions({...recoveryDeps,createTask:create});
+  const execution=createTeamExecution({db,row,rows,now,permissions,executorPolicy,launchPreview:{identity:(projectId,id)=>({id,version:0})},
+    taskService,relayService:relayServiceFactory,projectGit,redact,recordTask(){},decisionGates,taskRecoveryActions,
+    consultReviewer(){throw new Error('不应调用审查模型');},reviewModel:()=>undefined,autonomy:{settings:()=>({version:1,enabled:false,checks:[]})}});
+  const deps={db,row,rows,now,globalStop,permissions,executorPolicy,scheduling,redact,taskRecoveryActions,projectGit};
+  const loaded=await loadDefaultPorts(deps);
+  const team=await registerTeamAutonomy({...deps,execution,ports:loaded.ports});
+  t.after(()=>{try{db.close();}finally{rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});}});
+  const send=(run,type,payload={})=>team.orchestrator.advance(run.id,{type,revision:run.revision,fingerprint:run.fingerprint,...payload});
+  const tick=run=>team.orchestrator.advance(run.id,{type:'tick'});
+  return {
+    db,row,rows,projectPath,execution,resolved,launched,stoppedRuns,outcomes,repository:team.repository,orchestrator:team.orchestrator,
+    send,tick,
+    async create(overrides={}){const plan=await team.orchestrator.preview('p',{...input,...overrides});return team.orchestrator.create('p',plan);},
+  };
+}
+
+// 真实恢复策略下 rate_limit 默认先退避重试两次；写入已用尽的同故障历史，让下一步直接评估为接力。
+function seedExhaustedRetries(h,run,taskId){
+  const payload=JSON.stringify({incident:{category:'rate_limit',summary:'供应商限流',evidence:['命中 429 或限流提示'],retryable:true,severity:'medium'},decision:{kind:'retry',delayMs:1000,reason:'历史退避'}});
+  for(let i=0;i<2;i++)h.db.prepare("INSERT INTO team_recovery_attempts(scope,scope_revision,stop_revision,status,scheduled_at,payload) VALUES(?,?,?,'executed',?,?)")
+    .run(JSON.stringify(['p',run.id,taskId]),run.revision,run.stopRevision,now(),payload);
+}
+
+test('真实 createTeamExecution：编排层 relay 派工只绑定一次并覆盖新任务与暂停取消',async t=>{
+  {
+    const performCalls=[];
+    const h=await relayAdapterHarness(t,{relayService:(_create,ctx)=>({async perform(taskId,input){
+      performCalls.push([taskId,input]);
+      const at=now();
+      ctx.db.prepare('INSERT INTO conversations(id,project_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run('conv-relay','p','接力对话',at,at);
+      ctx.db.prepare('INSERT INTO tasks(id,project_id,runtime,prompt,status,created_at,updated_at,employee_id,conversation_id) VALUES(?,?,?,?,?,?,?,?,?)').run('new-relay-task','p','pi',String(input.draft??'接力'),'awaiting_approval',at,at,String(input.employeeId),'conv-relay');
+      ctx.db.prepare('INSERT INTO approvals(id,task_id,action,status,created_at,resolved_at,target_path,prompt_hash) VALUES(?,?,?,?,?,?,?,?)').run('relay-ap-1','new-relay-task','start-agent-session-turn','pending',at,null,ctx.projectPath,'hash');
+      return {taskId:'new-relay-task',approvalId:'relay-ap-1'};
+    }})});
+    h.outcomes.push({status:'failed',message:'HTTP 429'});
+    let run=await h.send(await h.create(),'confirm');
+    run=await h.tick(run);
+    assert.equal(run.phase,'running');assert.equal(run.steps[0].taskId,'task-1');
+    const author=run.steps[0].employeeId;
+    seedExhaustedRetries(h,run,'task-1');
+    run=await h.tick(run);
+    assert.equal(run.phase,'awaiting_decision');assert.equal(run.steps[0].taskId,'task-1');
+    const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+    const {relayApproval}=await h.orchestrator.previewRelay(run.id,target);
+    run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval});
+    assert.equal(run.phase,'recovering');
+    run=await h.tick(run);
+    assert.equal(performCalls.length,1);assert.equal(performCalls[0][0],'task-1');assert.equal(performCalls[0][1].action,'relay');assert.equal(performCalls[0][1].employeeId,target);
+    assert.deepEqual(h.resolved,[['auto-ap-1',true],['relay-ap-1',true]]);
+    assert.deepEqual(h.launched,[{taskId:'task-1',employeeId:author},{taskId:'new-relay-task',employeeId:target}]);
+    const bound=h.repository.get(run.id);
+    assert.equal(bound.phase,'running');assert.equal(bound.steps[0].taskId,'new-relay-task');assert.equal(bound.steps[0].employeeId,target);
+    assert.equal(bound.counts.relays,1);assert.equal(bound.counts.calls,2);
+    const action=h.row("SELECT status FROM team_actions WHERE run_id=? ORDER BY rowid DESC LIMIT 1",run.id);
+    assert.equal(action.status,'done');
+    const step=h.row('SELECT task_id,employee_id,kind FROM team_steps WHERE run_id=? AND task_id=?',run.id,'new-relay-task');
+    assert.deepEqual({...step},{task_id:'new-relay-task',employee_id:target,kind:'relay'});
+    // 下一次 tick 追踪的是新任务：完成但无测试证据，进入待决定请人工核对，而不是弹回旧失败任务。
+    run=await h.tick(bound);
+    assert.equal(run.phase,'awaiting_decision');assert.match(run.reason,/缺少测试证据/);
+    // 取消覆盖新 task_id：把新任务放回待启动后暂停团队，team_steps 新绑定会被取消。
+    h.db.prepare("UPDATE tasks SET status='awaiting_approval' WHERE id='new-relay-task'").run();
+    h.execution.cancel(h.repository.get(run.id));
+    assert.equal(h.row("SELECT status FROM tasks WHERE id='new-relay-task'").status,'cancelled');
+    assert.equal(h.row("SELECT status FROM approvals WHERE id='relay-ap-1'").status,'revoked');
+  }
+  {
+    const h=await relayAdapterHarness(t,{relayService:()=>({async perform(){return {approvalId:'relay-ap-1'};}})});
+    h.outcomes.push({status:'failed',message:'HTTP 429'});
+    let run=await h.send(await h.create(),'confirm');
+    run=await h.tick(run);
+    assert.equal(run.phase,'running');assert.equal(run.steps[0].taskId,'task-1');
+    seedExhaustedRetries(h,run,'task-1');
+    run=await h.tick(run);
+    const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+    const {relayApproval}=await h.orchestrator.previewRelay(run.id,target);
+    run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval});
+    run=await h.tick(run);
+    assert.equal(run.phase,'awaiting_decision');assert.match(run.reason,/接力未返回新任务编号/);
+    assert.deepEqual(h.resolved,[['auto-ap-1',true]]);
+    assert.deepEqual(h.launched,[{taskId:'task-1',employeeId:run.steps[0].employeeId}]);
+    assert.equal(h.repository.get(run.id).counts.relays,0);
+    assert.equal(h.repository.get(run.id).steps[0].taskId,'task-1');
+    assert.equal(h.row("SELECT status FROM team_actions WHERE run_id=? ORDER BY rowid DESC LIMIT 1",run.id).status,'cancelled');
+  }
+});
+
+test('真实 createTeamExecution：真实恢复服务接力在建任务事务内绑定，不再重复绑定或超算',async t=>{
+  const h=await relayAdapterHarness(t);
+  h.outcomes.push({status:'failed',message:'HTTP 429'},{status:'completed'});
+  let run=await h.send(await h.create(),'confirm');
+  run=await h.tick(run);
+  assert.equal(run.phase,'running');assert.equal(run.steps[0].taskId,'task-1');
+  const author=run.steps[0].employeeId;
+  seedExhaustedRetries(h,run,'task-1');
+  run=await h.tick(run);
+  assert.equal(run.phase,'awaiting_decision');assert.equal(run.steps[0].taskId,'task-1');
+  const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+  const {relayApproval}=await h.orchestrator.previewRelay(run.id,target);
+  run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval});
+  run=await h.tick(run);
+  const bound=h.repository.get(run.id);
+  assert.equal(bound.phase,'running');assert.equal(bound.steps[0].taskId,'task-2');assert.equal(bound.steps[0].employeeId,target);
+  assert.equal(bound.counts.relays,1);assert.equal(bound.counts.calls,2);
+  assert.deepEqual(h.resolved,[['auto-ap-1',true],['auto-ap-2',true]]);
+  assert.deepEqual(h.launched,[{taskId:'task-1',employeeId:author},{taskId:'task-2',employeeId:target}]);
+  assert.equal(h.row("SELECT status FROM team_actions WHERE run_id=? ORDER BY rowid DESC LIMIT 1",run.id).status,'done');
+  assert.equal(h.row('SELECT COUNT(*) n FROM team_steps WHERE run_id=? AND task_id=?',run.id,'task-2').n,1);
+  assert.equal(h.row('SELECT COUNT(*) n FROM team_steps WHERE run_id=?',run.id).n,2);
 });

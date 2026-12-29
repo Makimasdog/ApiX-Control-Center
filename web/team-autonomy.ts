@@ -54,6 +54,10 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
    document.querySelector<HTMLButtonElement>('.workspace-view-switch [data-workspace-view-target="A"]')?.click();
    document.querySelector<HTMLButtonElement>('#assistant-git-toggle')?.click();return;
   }
+  if(action==='autonomy-config'){
+   dialog.close();if(selected()!==projectId&&!await select(projectId))return;
+   document.dispatchEvent(new CustomEvent('apix:team-setup',{detail:'autonomy'}));return;
+  }
   if(action==='revise')return open({projectId,tab:'create'},current);
   button.disabled=true;
   try{
@@ -67,7 +71,7 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
     if(!await confirmAction({title:'确认这份接力内容？',message,confirmLabel:'继续核对启动权限'}))return;
     relayApproval=result.relayApproval;
    }
-   if(['stop','accept'].includes(action)&&!await confirmAction({title:action==='stop'?'停止任务？':'确认接受剩余风险？',message:action==='stop'?'取消尚未执行的动作并请求停止当前运行。':'包含未通过或未验证的内容，确认后仅进入待交付。',confirmLabel:'确认',danger:true}))return;
+   if(['stop','accept'].includes(action)&&!await confirmAction({title:action==='stop'?'停止任务？':'确认接受剩余风险？',message:action==='stop'?'取消尚未执行的动作并请求停止当前运行。':/缺少测试证据|检查缺少退出码/.test(current.reason??'')?`将结束整个团队任务并接受当前状态，剩余 ${current.steps.filter(s=>!s.passed).length} 个步骤不再执行。`:'包含未通过或未验证的内容，确认后仅进入待交付。',confirmLabel:'确认',danger:true}))return;
    const endpoint=['repair','review','accept'].includes(action)?'decide':action;
    done(await api<TeamSnapshot>('/api/team-runs/'+current.id+'/'+endpoint,{action,projectId:current.projectId,revision:current.revision,fingerprint:current.fingerprint,employeeId,relayApproval,direction:root.querySelector<HTMLInputElement>('#team-direction')?.value,acknowledgeRisk:action==='accept'}));
   }catch(cause){error(cause);}finally{button.disabled=false;}

@@ -5,6 +5,15 @@ import {transition,readyStep,judge} from './state-machine.js';
 interface Dependencies {repository:Repository;ports:Ports;execution:ExecutionAdapter;context:Context;globalStop:{assertOpen():void;state():{revision:number};signal():AbortSignal;trackReview(id:string):()=>void}}
 type Command={relayApproval?:string;type:string;revision?:number;fingerprint?:string;action?:string;employeeId?:string;direction?:string;acknowledgeRisk?:boolean;plan?:TeamPlan;stepId?:string};
 function text(v:string){if(typeof v!=='string'||!v.trim())conflict('请填写完整目标、步骤和验收条件');return v.trim();}
+// 只把不含内部路径的受控业务异常摘要透给界面；完整异常仅写服务端日志。
+function errorSummary(err:unknown,known:Record<string,string>){
+ if(!(err instanceof Error))return '';
+ const code=(err as {code?:unknown}).code;
+ if(code!==undefined&&!Object.hasOwn(known,String(code)))return '';
+ const message=err.message.trim().replace(/\s+/g,' ');
+ if(!message||/(?:[A-Za-z]:[\\/]|\\\\|\/(?:Users|home|root|tmp|var|etc|opt)\/)/i.test(message))return '';
+ return message.length>120?message.slice(0,120)+'…':message;
+}
 function strings(v:string[],min=1){if(!Array.isArray(v)||v.length<min||new Set(v.map(text)).size!==v.length)conflict('请检查清单数量与重复项');return v.map(text);}
 function scopeOf(projectId:string,s:TeamScope):TeamScope {
  const b=s.budget??{};
@@ -309,9 +318,11 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   }catch(err){
    if(!signal.aborted){
     if(c.type!=='tick'&&!reviewing)throw err;
+    console.error('[team-autonomy] advance/tick 异常', run.id, err);
     const failure=err as {code?:string;teamReason?:string};
     const advice:Record<string,string>={RELAY_STALE:'授权或现场已变化，请重新生成接力预览',RELAY_GIT_UNVERIFIED:'Git 清单不完整，请到 Git 面板核查',RELAY_CONFLICT:'交接存在冲突，请先核对 Git 状态',STOP_UNVERIFIED:'原运行尚未确认结束，请查看原运行',RELAY_SENSITIVE_CONTEXT:'强制约束含敏感信息，请清理后重新预览'};
-    ask(repo.get(id),failure.teamReason||advice[failure.code??'']||'执行、授权或证据检查异常，请核对现场');
+    const summary=errorSummary(err,advice);
+    ask(repo.get(id),failure.teamReason||advice[failure.code??'']||(summary?`执行异常：${summary}`:'执行、授权或证据检查异常，请核对现场'));
    }
   }finally{busy.delete(id);}
   return repo.get(id);
