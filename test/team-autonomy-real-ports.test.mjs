@@ -84,7 +84,7 @@ async function harness(t,{outcomes}={}){
       if(!task)throw Object.assign(new Error('任务不属于本项目'),{statusCode:409});
       const run=row('SELECT * FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1',taskId);
       const failedTestCommands=rows("SELECT payload FROM events WHERE run_id=? AND kind='check.result'",run?.id??'').map(e=>JSON.parse(String(e.payload))).filter(e=>e.exitCode!==0).map(e=>e.command);
-      return {state:run?.status??task.status,message:task.result,settled:!!run?.ended_at,failedTestCommands,runId:run?.id,exitCode:run?.exit_code??undefined};
+      return {state:run&&["starting","running","stopping","unknown"].includes(run.status)?run.status:task.status,message:task.result,settled:!!run?.ended_at,failedTestCommands,runId:run?.id,exitCode:run?.exit_code??undefined};
     },
     async execute(run,step,action,bind){
       const index=launchNo++,id='rt'+index,runId='rr'+index,at=now();
@@ -97,10 +97,13 @@ async function harness(t,{outcomes}={}){
       if(outcome.status==='completed'){
         writeFileSync(join(projectPath,'src','calc.mjs'),`export function add(a,b){return a+b;}\nexport const step_${index} = true;\n`);
         writeFileSync(join(projectPath,'src',`note-${index}.txt`),`step ${step.id}\n`);
-        const check=spawnSync(process.execPath,['--test','test/sample.test.mjs'],{cwd:projectPath,encoding:'utf8'});
-        assert.equal(check.status,0,check.stderr||check.stdout);
+        const exitCode=outcome.failCheck?1:0;
+        if(!outcome.failCheck){
+          const check=spawnSync(process.execPath,['--test','test/sample.test.mjs'],{cwd:projectPath,encoding:'utf8'});
+          assert.equal(check.status,0,check.stderr||check.stdout);
+        }
         db.prepare('INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,?,?,?,?)')
-          .run(runId,'apix','check.result',JSON.stringify({command:'node --test test/sample.test.mjs',exitCode:check.status}),at);
+          .run(runId,'apix','check.result',JSON.stringify({command:'node --test test/sample.test.mjs',exitCode}),at);
       }else{
         db.prepare('INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,?,?,?,?)')
           .run(runId,'runtime','error',JSON.stringify({message:outcome.message}),at);
@@ -267,16 +270,83 @@ test('真实默认端口：重启对账取消 planned，显式恢复不重复已
   assert.equal(h.row("SELECT COUNT(*) n FROM team_recovery_attempts WHERE status='planned'").n,1);
   await h.restart();
   run=h.repository.get(run.id);
-  assert.equal(run.phase,'awaiting_decision');
+  assert.equal(run.phase,'awaiting_decision');assert.equal(run.restartHold,true);
   assert.equal(run.steps[0].passed,true);assert.equal(run.steps.find(s=>s.taskId&&!s.passed).taskId,taskId);
   assert.equal(h.row("SELECT COUNT(*) n FROM team_recovery_attempts WHERE status='planned'").n,0);
   assert.equal(h.loaded.ports.recovery.service.claimDue(new Date(Date.now()+60000).toISOString(),{projectId:'p',teamRunId:run.id,taskId,scopeRevision:run.revision,originalRunSettled:true}),null);
   run=await h.tick(run);assert.equal(run.phase,'awaiting_decision');assert.equal(h.launches.length,2);
-  run=await h.send(run,'resume');assert.equal(run.phase,'running');
-  run=await h.tick(run);assert.equal(h.launches.length,2);
-  await delay(1150);
+  run=await h.send(run,'resume');assert.equal(run.phase,'running');assert.equal(run.restartHold,false);
+  assert.equal(run.steps[1].taskId,undefined);
   run=await h.tick(run);
   assert.equal(h.launches.length,3);
-  assert.deepEqual(h.launches.map(a=>[a.stepId,a.kind]),[[run.steps[0].id,'dispatch'],[run.steps[1].id,'dispatch'],[run.steps[1].id,'retry']]);
+  assert.equal(h.launches[2].kind,'dispatch');assert.equal(h.launches[2].stepId,run.steps[1].id);
+  assert.notEqual(h.launches[2].id,h.launches[1].id);
+  for(let i=0;i<10&&run.phase!=='awaiting_delivery';i++)run=await h.tick(run);
+  assert.equal(run.phase,'awaiting_delivery',JSON.stringify(run));
+  assert.deepEqual(h.launches.map(a=>[a.stepId,a.kind]),[[run.steps[0].id,'dispatch'],[run.steps[1].id,'dispatch'],[run.steps[1].id,'dispatch'],[run.steps[2].id,'dispatch']]);
   assert.equal(h.launches.filter(a=>a.stepId===run.steps[0].id).length,1);
+});
+
+test('真实默认端口：restartHold 恢复区分 unknown 阻断与 cancelled 重派',async t=>{
+  {
+    const h=await harness(t,{outcomes:()=>({status:'unknown',message:'状态未知'})});
+    let run=await h.send(await h.create(),'confirm');
+    run=await h.tick(run);
+    assert.equal(h.launches.length,1);
+    await h.restart();
+    run=h.repository.get(run.id);
+    assert.equal(run.phase,'awaiting_decision');assert.equal(run.restartHold,true);
+    const blocked=await h.send(run,'resume');
+    assert.equal(blocked.phase,'awaiting_decision');assert.equal(blocked.restartHold,true);
+    assert.match(blocked.reason,/原任务进程状态未知/);
+    assert.equal(h.launches.length,1);
+  }
+  {
+    const h=await harness(t,{outcomes:index=>index===0?{status:'queued'}:{status:'completed'}});
+    let run=await h.send(await h.create(),'confirm');
+    run=await h.tick(run);
+    assert.equal(h.launches.length,1);
+    await h.restart();
+    run=h.repository.get(run.id);
+    assert.equal(run.phase,'awaiting_decision');assert.equal(run.restartHold,true);
+    assert.equal(h.row('SELECT status FROM tasks WHERE id=?',h.launches[0].id).status,'cancelled');
+    run=await h.send(run,'resume');
+    assert.equal(run.phase,'running');assert.equal(run.restartHold,false);
+    assert.equal(run.steps[0].taskId,undefined);
+    run=await h.tick(run);
+    assert.equal(h.launches.length,2);assert.equal(h.launches[1].kind,'dispatch');assert.equal(h.launches[1].stepId,run.steps[0].id);
+    assert.equal(h.row('SELECT status FROM tasks WHERE id=?',h.launches[0].id).status,'cancelled');
+    assert.equal(h.row('SELECT status FROM tasks WHERE id=?',h.launches[1].id).status,'completed');
+  }
+});
+
+test('真实默认端口：真实检查未通过前置进入有限返工或待决定，不调用审查模型',async t=>{
+  {
+    const h=await harness(t,{outcomes:index=>index===0?{status:'completed',failCheck:true}:{status:'completed'}});
+    let run=await h.send(await h.create(),'confirm');
+    run=await h.tick(run);
+    assert.equal(h.launches.length,1);assert.equal(h.reviewCalls.length,0);
+    run=await h.tick(run);
+    assert.equal(run.phase,'repairing');assert.equal(run.counts.repairs,0);assert.equal(h.reviewCalls.length,0);
+    const pending=JSON.parse(h.row("SELECT body FROM team_actions WHERE status='planned'").body);
+    assert.equal(pending.kind,'repair');
+    const review=h.row('SELECT body FROM team_reviews WHERE run_id=? ORDER BY rowid DESC LIMIT 1',run.id);
+    assert.match(JSON.parse(review.body).result.reason,/测试未通过：node --test test\/sample\.test\.mjs（退出码 1）/);
+    run=await h.tick(run);
+    assert.equal(run.phase,'running');assert.equal(run.counts.repairs,1);
+    assert.deepEqual(h.launches.map(a=>a.kind),['dispatch','repair']);
+    for(let i=0;i<10&&run.phase!=='awaiting_delivery';i++)run=await h.tick(run);
+    assert.equal(run.phase,'awaiting_delivery',JSON.stringify(run));
+    assert.equal(h.reviewCalls.length,6);
+  }
+  {
+    const h=await harness(t,{outcomes:()=>({status:'completed',failCheck:true})});
+    let run=await h.send(await h.create({budget:{maxRepairs:0}}),'confirm');
+    run=await h.tick(run);
+    run=await h.tick(run);
+    assert.equal(run.phase,'awaiting_decision');
+    assert.match(run.reason,/测试未通过：node --test test\/sample\.test\.mjs（退出码 1）/);
+    assert.match(run.reason,/返工次数已用完/);
+    assert.equal(h.reviewCalls.length,0);assert.equal(h.launches.length,1);
+  }
 });
