@@ -12,7 +12,7 @@ const regression=['launch-controls','executor-policy','project-root-guard','auto
 if(process.argv[2]!=='--edge-worker'){
  const home=mkdtempSync(join(tmpdir(),'apix-team-'));
  try{
-  const env={HOME:home,USERPROFILE:home,TEMP:home,TMP:home,APPDATA:home,LOCALAPPDATA:home,PATH:[dirname(process.execPath),'D:/Git/cmd','C:/Windows/System32'].join(';'),SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,GIT_CONFIG_NOSYSTEM:'1',APIX_PLAYWRIGHT_MODULE:process.env.APIX_PLAYWRIGHT_MODULE};
+  const env={HOME:home,USERPROFILE:home,TEMP:home,TMP:home,APPDATA:home,LOCALAPPDATA:home,PATH:[dirname(process.execPath),'D:/Git/cmd','C:/Windows/System32'].join(';'),SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,...(process.env.ProgramFiles?{ProgramFiles:process.env.ProgramFiles}:{}),...(process.env['ProgramFiles(x86)']?{'ProgramFiles(x86)':process.env['ProgramFiles(x86)']}:{}),GIT_CONFIG_NOSYSTEM:'1',APIX_PLAYWRIGHT_MODULE:process.env.APIX_PLAYWRIGHT_MODULE};
   const tests=process.argv[2]==='--regression'?regression:process.argv[2]==='--tests'?['test/team-autonomy.test.mjs','test/team-autonomy-integration.test.mjs']:null;
   const args=tests?['--test','--test-concurrency=1',...tests]:[process.argv[1],'--edge-worker'];
   const result=spawnSync(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(local),...args],{env,stdio:'inherit'});
@@ -25,7 +25,8 @@ async function verify(){
  const {startTeamServer}=await import('../../test/team-autonomy-fixture.mjs');
  const app=await startTeamServer();let browser;
  try{
-  const {mkdirSync}=await import('node:fs');
+  const {mkdirSync,writeFileSync}=await import('node:fs');
+  writeFileSync(join(app.project,'workspace-note.txt'),'draft\n');
   const home=process.env.HOME,localDir=join(home,'AppData','Local'),roaming=join(home,'AppData','Roaming');
   for(const dir of [localDir,roaming])mkdirSync(dir,{recursive:true});
   const env={HOME:home,USERPROFILE:home,APPDATA:roaming,LOCALAPPDATA:localDir,TEMP:home,TMP:home,PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,windir:process.env.SystemRoot,ProgramData:'C:/ProgramData',ProgramFiles:'C:/Program Files','ProgramFiles(x86)':'C:/Program Files (x86)'};
@@ -66,7 +67,13 @@ async function verify(){
    await page.evaluate(projectId=>window.dispatchEvent(new CustomEvent('apix:open-team-autonomy',{detail:{tab:'create',projectId}})),app.projectId);
    await page.fill('#team-console [name=goal]','购物车边界');await page.fill('#team-console [name=acceptance]','数量为零');
    await page.check('#team-console [value="runtime:pi"]');await page.check('#team-console [name=cost]');
-   await page.click('#team-console form button');await page.click('#team-console section button');
+   await page.click('#team-console form button');
+   await page.waitForSelector('#team-console section:not([hidden])');
+   const previewText=await page.innerText('#team-console section');
+   assert.match(previewText,/当前工作区已有未提交变更（1 个文件）/);
+   assert.match(previewText,/workspace-note\.txt/);
+   assert.match(previewText,/交叉审查将基于当前工作区差异取证/);
+   await page.click('#team-console section button');
    await page.click('#team-console [data-action=confirm]');await page.waitForSelector('#confirm-dialog[open]');
    assert.equal(await page.evaluate(()=>document.activeElement.id),'confirm-cancel');await page.click('#confirm-cancel');
    const teamRunId=JSON.parse(new URL(page.url()).searchParams.get('team')).teamRunId;
@@ -76,7 +83,13 @@ async function verify(){
    await page.reload();await page.waitForSelector('#team-console[open]');
    await page.click('#team-console a[href="/team-sandbox.html"]');await page.waitForURL('**/team-sandbox.html');
    assert.equal(await page.textContent('#phase'),'draft');
-   console.log(width,'五场景、零重放、简洁入口、刷新及退出通过');
+   await page.goto(app.origin+'/?team='+encodeURIComponent(JSON.stringify({projectId:app.projectId,teamRunId,tab:'run'}))+'#quick-start');
+   await page.waitForSelector('#team-console[open]');
+   assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('dialog[open]')].map(item=>item.id)),['team-console']);
+   await page.keyboard.press('Escape');
+   await page.waitForSelector('#team-console[open]',{state:'hidden'});
+   assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('dialog[open]')].map(item=>item.id)),[]);
+   console.log(width,'五场景、零重放、简洁入口、刷新、退出、深链单弹窗及工作区提示通过');
   }
   assert.deepEqual(violations,[]);
  }finally{await browser?.close();await app.close();}

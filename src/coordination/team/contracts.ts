@@ -4,7 +4,8 @@ export interface TeamScope {projectId:string;goal:string;acceptance:string[];emp
 export interface TeamStep {id:string;title:string;moduleId?:string;reasons?:string[];historySamples?:number;role?:string;prompt?:string;acceptance?:string[];employeeId:string;dependsOn:string[];reason:string;taskId?:string;passed?:boolean;lastEvidence?:string}
 export interface TeamPlan {scope:TeamScope;steps:TeamStep[];fingerprint:string;warnings:string[];mode:'local_rules';modelCost:false}
 export type Kind='dispatch'|'repair'|'relay'|'retry'|'narrow';
-export interface Action {relayApproval?:string;attemptId?:number;relay?:RelayPreview;kind:Kind;stepId:string;employeeId:string;dueAt:number;instruction:string;revision:number;stopRevision:number}
+export interface Action {relayApproval?:string;relayAuto?:boolean;attemptId?:number;relay?:RelayPreview;kind:Kind;stepId:string;employeeId:string;dueAt:number;instruction:string;revision:number;stopRevision:number}
+export interface WorkspaceChanges {count:number;files:string[];truncated:boolean}
 export interface TeamEvent {type:string;at:number;phase:TeamPhase;note:string}
 export interface TeamSnapshot extends TeamPlan {id:string;projectId:string;phase:TeamPhase;revision:number;stopRevision:number;createdAt:number;updatedAt:number;reason:string;candidate?:string;current?:string;counts:{calls:number;repairs:number;relays:number;recoveries:number}}
 export interface ConfirmInput {fingerprint:string;revision:number}

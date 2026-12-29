@@ -1,4 +1,4 @@
-import type {TeamPlan,TeamSnapshot} from '../src/coordination/team/contracts.js';
+import type {TeamPlan,TeamSnapshot,WorkspaceChanges} from '../src/coordination/team/contracts.js';
 import {html} from './html.js';
 import {type Api,type Capabilities} from './team-autonomy-model.js';
 export function wizard(root:HTMLElement,api:Api,projectId:string,caps:Capabilities,done:(run:TeamSnapshot)=>void,error:(cause:unknown)=>void,previous?:TeamSnapshot){
@@ -17,6 +17,7 @@ export function wizard(root:HTMLElement,api:Api,projectId:string,caps:Capabiliti
  <label><input name="auto" type="checkbox">允许在授权范围内自动接力</label>
  <label><input name="cost" type="checkbox">我接受实际费用未知，未设金额上限时可能产生费用</label>
  <p>硬金额上限下费用未知时会暂停。调整目标会废止旧计划，保留历史与已用次数。</p>
+ <p>服务重启不会自动补跑进行中的团队任务，会停在待决定等待人工核实恢复。</p>
  <button>本地预览分工 · 无模型费用</button></form><section hidden></section>`;
  const choices=(name:string,items:{id:string;name:string}[],checked:string[])=>{
   const list=root.querySelector('#team-wizard-'+name+'s')!;
@@ -32,8 +33,9 @@ export function wizard(root:HTMLElement,api:Api,projectId:string,caps:Capabiliti
  form.onsubmit=async event=>{
   event.preventDefault();const d=new FormData(form),deadline=String(d.get('deadline'));
   try{
-   const plan=await api<TeamPlan>(url+'/preview',{goal:d.get('goal'),acceptance:String(d.get('acceptance')).split('\n').filter(Boolean),employeeIds:d.getAll('employee'),roles:d.getAll('role'),autoRelay:d.has('auto'),unknownCostAccepted:d.has('cost'),budget:{currency:'CNY',capMinor:d.get('cap')===''?null:Number(d.get('cap')),maxCalls:Number(d.get('calls')),maxRepairs:Number(d.get('repairs')),maxRecoveries:Number(d.get('recoveries')),maxRelays:Number(d.get('relays')),deadlineAt:deadline?new Date(deadline).toISOString():null}});
-   panel.hidden=false;panel.innerHTML=html`<h2>分工预览</h2><p>${plan.warnings.join(' · ')}</p><button>保存草稿并核对</button>`;
+   const plan=await api<TeamPlan & {workspace?:WorkspaceChanges}>(url+'/preview',{goal:d.get('goal'),acceptance:String(d.get('acceptance')).split('\n').filter(Boolean),employeeIds:d.getAll('employee'),roles:d.getAll('role'),autoRelay:d.has('auto'),unknownCostAccepted:d.has('cost'),budget:{currency:'CNY',capMinor:d.get('cap')===''?null:Number(d.get('cap')),maxCalls:Number(d.get('calls')),maxRepairs:Number(d.get('repairs')),maxRecoveries:Number(d.get('recoveries')),maxRelays:Number(d.get('relays')),deadlineAt:deadline?new Date(deadline).toISOString():null}});
+   const workspace=plan.workspace;
+   panel.hidden=false;panel.innerHTML=html`<h2>分工预览</h2><p>${plan.warnings.join(' · ')}</p>`+(workspace?.count?html`<p>当前工作区已有未提交变更（${workspace.count} 个文件）：${workspace.files.join('、')}${workspace.truncated?' 等':''}</p><p>交叉审查将基于当前工作区差异取证，已有或其他任务改动可能影响审查上下文。</p>`:'')+html`<button>保存草稿并核对</button>`;
    for(const s of plan.steps){
     const field=document.createElement('fieldset');
     field.innerHTML=html`<legend>${s.id}</legend><label>任务<input value="${s.title}"></label><p>${s.prompt}</p><label>执行者<select></select></label><label>依赖步骤 ID，逗号分隔<input value="${s.dependsOn.join(',')}"></label>${s.reason}`;

@@ -42,6 +42,11 @@ test('真实 HTTP、项目校验、撤权、一次确认、队列急停与恢复
  const sig=(await preview(p+'/confirm',c)).fingerprint;
  assert.equal((await post(p+'/confirm',c,sig)).status,200);assert.equal((await post(p+'/confirm',c,sig)).status,409);
  assert.equal((await fetch(origin+p+'?projectId=wrong')).status,403);
+ const beforeMixed=await request(p);
+ const mixed=await fetch(origin+p+'/pause?projectId=other',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId})});
+ assert.equal(mixed.status,400);assert.equal((await mixed.json()).error,'项目参数不一致');
+ assert.equal((await post(p+'/pause',{projectId:'wrong'})).status,403);
+ assert.equal((await request(p)).revision,beforeMixed.revision);
  const task=()=>db.prepare('SELECT t.status FROM tasks t JOIN team_steps s ON s.task_id=t.id WHERE s.run_id=?').get(r.id);
  for(let i=0;i<60&&task()?.status!=='queued';i++)await delay(150);
  assert.equal(task()?.status,'queued',JSON.stringify(await request(p+'/events')));

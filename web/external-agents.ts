@@ -220,6 +220,8 @@ export function mountExternalAgents(actions:Actions){
   }
   document.addEventListener('apix:quick-start',guide);
   document.addEventListener('apix:snapshot',()=>{
+    // 深链同时带团队视图时让自主开发控制台独占首个弹窗；快速开始仍可从「接入」手动打开。
+    if(new URLSearchParams(location.search).has('team'))return;
     if(location.hash==='#quick-start'){
       history.replaceState(history.state,'',location.pathname+location.search);
       guide();

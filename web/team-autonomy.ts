@@ -14,7 +14,7 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
  function address(detail?:Open){const url=new URL(location.href);if(detail)url.searchParams.set('team',JSON.stringify(detail));else url.searchParams.delete('team');history.replaceState(history.state,'',url);}
  function done(item:TeamSnapshot){changed(item.projectId);void open({projectId:item.projectId,teamRunId:item.id,tab:'run'});}
  async function open(detail:Open={},previous?:TeamSnapshot){
-  const epoch=++generation;clearTimeout(timer);dismiss();if(!dialog.open)dialog.showModal();
+  const epoch=++generation;clearTimeout(timer);dismiss();if(!dialog.open&&!document.querySelector('dialog[open]'))dialog.showModal();
   projectId=detail.projectId||selected();alert.textContent='';root.textContent='加载中…';run=undefined;stamp='';
   try{
    if(detail.teamRunId){

@@ -5,12 +5,18 @@ import {realpathSync} from 'node:fs';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,executorPolicy,settings,commandFor,acpProviders,profile,provider,flowContext,assistantModel}) {
+  function reviseScope(body) {
+    const scope=body?.plan?.scope;
+    if(!scope||typeof scope!=='object'||Array.isArray(scope)||!Array.isArray(scope.employeeIds))throw Object.assign(new Error('请重新提交完整的团队计划参数'),{statusCode:400});
+    return scope;
+  }
   function targets(path,body) {
     const [, ,group,id,section,key,action] = path.split('/').map(decodeURIComponent);
     if(group==='team-runs'){
       const record=row('SELECT body FROM team_runs WHERE id=?',id);
       if(!record)return [];
-      const run=JSON.parse(record.body),scope=section==='revise'?body.plan.scope:run.scope;
+      const run=JSON.parse(record.body),scope=section==='revise'?reviseScope(body):run.scope;
+      if(!Array.isArray(scope.employeeIds)||scope.employeeIds.some(employee=>typeof employee!=='string'||!employee.trim()))throw Object.assign(new Error('请重新提交完整的团队计划参数'),{statusCode:400});
       return scope.employeeIds.map(employee_id=>({employee_id,project_id:run.projectId,team:run.fingerprint,revision:run.revision,phase:run.phase,budget:scope.budget}));
     }
     if (group==='assistant') {

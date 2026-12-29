@@ -10,7 +10,8 @@ export async function registerTeamAutonomy(deps){
  catch(error){if(!error.modules)throw error;loaded={modules:error.modules,routes:[]};}
  const {ports,modules}=loaded;
  const orchestrator=createTeamOrchestrator({repository,execution,ports,context:deps.context??deps,globalStop:deps.globalStop});
- const service={...deps,repository,orchestrator,capabilities:{modules,available:!!ports,mode:'local_rules'}};
+ orchestrator.reconcile();
+ const service={...deps,repository,orchestrator,workspaceChanges:id=>workspaceChanges(deps,id),capabilities:{modules,available:!!ports,mode:'local_rules'}};
  const routes=[...createTeamRoutes(service),...loaded.routes.flatMap(factory=>factory(deps)),...(deps.extraRoutes??[])];
  function pauseAll(){
   for(const run of repository.list())void orchestrator.advance(run.id,{type:'pause'}).catch(()=>console.error('团队暂停未完成，请核实进程'));
@@ -30,4 +31,15 @@ export async function registerTeamAutonomy(deps){
   if(deps.row("SELECT 1 FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=? AND r.phase NOT IN ('stopped','awaiting_delivery')",id))conflict('此任务由自主开发控制台接管，请在团队运行内决定');
  }
  return {routes,repository,orchestrator,tick,pauseAll,assertTask,assertUnmanaged};
+}
+const sensitivePath=/(^|\/)(\.env(?:\.|$)|id_rsa|.*\.(?:key|pem|pfx)$)/i;
+// 只展示项目内相对路径，敏感文件不进入提示清单。
+async function workspaceChanges(deps,projectId){
+ if(!deps.projectGit)return null;
+ let git=null;
+ try{git=await deps.projectGit.getStatus(projectId);}catch{return null;}
+ if(!git?.isRepo||git.probeFailed)return null;
+ const paths=[...new Set([...(git.staged??[]),...(git.changes??[]),...(git.untracked??[])].map(item=>item?.path))]
+  .filter(path=>typeof path==='string'&&path&&!path.startsWith('/')&&!/^[A-Za-z]:/.test(path)&&!sensitivePath.test(path));
+ return {count:paths.length,files:paths.slice(0,50),truncated:paths.length>50||!!git.truncated};
 }

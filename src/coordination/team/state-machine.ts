@@ -2,7 +2,7 @@ import type {Action,Decision,Incident,Recovery,TeamPhase,TeamStep,Review} from '
 const transitions={
  draft:{preview:'planning'},planning:{ready:'awaiting_confirmation'},awaiting_confirmation:{confirm:'running'},
  running:{complete:'reviewing',failure:'recovering',finish:'awaiting_delivery'},reviewing:{pass:'running',repair:'repairing'},
- repairing:{dispatch:'running'},recovering:{dispatch:'running'},awaiting_decision:{repair:'repairing',relay:'recovering',review:'reviewing',accept:'awaiting_delivery'},
+ repairing:{dispatch:'running'},recovering:{dispatch:'running'},awaiting_decision:{repair:'repairing',relay:'recovering',review:'reviewing',accept:'awaiting_delivery',resume:'running'},
  paused:{resume:'running'},awaiting_delivery:{},stopped:{}
 } as const;
 export function transition(phase:TeamPhase,event:string):TeamPhase {
