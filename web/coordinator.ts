@@ -149,6 +149,7 @@ function renderFailedReply(id:string) {
   $('#coord-stream').before(article);
 }
 root.innerHTML = html`<div class="coord-header"><div><div class="eyebrow">APIX · MANAGER AGENT</div><h1>协作进度</h1><p>查看已有流程的角色执行、计划与验收；新任务在“主对话”中提出。</p></div><select id="coord-project" aria-label="当前项目"></select></div>
+<div class="team-hub-overview" data-team-overview></div>
 <div id="coord-notice" role="status" aria-live="polite"></div>
 <div class="coord-layout"><aside class="coord-rail"><div id="coord-sessions"></div>
 </aside>

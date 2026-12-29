@@ -1,3 +1,4 @@
+import {renderTeamRoles} from './team-autonomy-hub.js';
 import {html} from './html.js';
 
 type Role={id:string;name:string;runtime:string;role:string;department:string;enabled:number;tags:string[];rolePrompt:string;version:number};
@@ -32,11 +33,12 @@ export function mountTeamRoles({state,api,refresh}:Actions){
       body.innerHTML=`<p>角色在所有项目中共用。同一个外部 Agent 可以承担多个角色。新角色默认逐次审批。创建或启用角色不会开启自动协作，也不会更改项目权限。</p>
         <div class="external-row"><button data-create>创建角色</button><button data-connect>前往接入</button></div>`+
         (roles.map(r=>html`<article class="external-row"><div><strong>${r.name}</strong> · ${r.enabled?'已启用':'已停用'}
-          <small>${r.runtime} · ${r.role}</small><small>${r.tags.join(' · ')}</small></div>
+          <small>${r.runtime} · ${r.role}</small><small>${r.tags.join(' · ')}</small><small hidden data-team-role="${r.id}"></small></div>
           <button data-edit="${r.id}" aria-label="编辑 ${r.name}">编辑</button>`+
           (project?html`<button data-policy="${r.id}" aria-label="${r.name} 的项目权限">项目权限</button>`:'')+'</article>').join('')||'<p>还没有角色。先接入一个本机 CLI，再为它创建角色。</p>')+
         (project?html`<footer><strong>当前项目 · ${project.name}</strong><p>在项目中选择参与协作的角色。停用角色会阻止新派工，已有授权仍保留。</p>
           <div class="external-row"><button data-settings="workflow">项目权限与自动协作</button><button data-settings="autonomy">自主交付与验收</button><button data-settings="scheduling">调度与能力档案</button></div></footer>`:'<p>选择项目后可设置权限、自动协作和调度。</p>');
+      renderTeamRoles();
       focus(selected?`[data-edit="${CSS.escape(selected)}"]`:'[data-create]');
     }catch(e){body.textContent='';error.textContent=String(e);}
   }

@@ -1,3 +1,4 @@
+import {renderTeamBoard} from './team-autonomy-hub.js';
 import {launchFetch} from './launch-controls.js';
 /**
  * workspace-views.ts - 工作台 B 任务看板 / C 代码审查视图
@@ -866,11 +867,13 @@ function renderBoard(): void {
       <div class="wv-seg" role="group" aria-label="看板筛选">
         ${filterButton('mine', '本人需处理')}${filterButton('review', '待验收')}${filterButton('all', '全部看板')}${filterButton('done-archive', '已结束归档')}
       </div>
+      <button type="button" class="text-action wv-btn-sm" data-team-board="${esc(state.projectId)}">自主开发</button>
       <button type="button" class="outline-button wv-btn-sm" data-wv-action="refresh-board" data-wv-focus="refresh-board" ${state.snapshotLoading ? 'disabled' : ''}>${state.snapshotLoading ? '刷新中…' : '刷新'}</button>
       <button type="button" class="primary-button wv-btn-sm" data-wv-action="back-workbench" data-wv-focus="back-a">${icon('chat')}回到对话</button>
     </header>
     <div class="wv-board-body">${body}</div>
   </div>`);
+  renderTeamBoard();
   state.boardSig = boardSignature();
 }
 
