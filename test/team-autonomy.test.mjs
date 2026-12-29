@@ -45,8 +45,58 @@ test('撤权和重复确认零新派工',async t=>{
  const settings={},f=await fixture(t,settings),run=await f.draft();settings.identity='v2';await assert.rejects(f.send(run,'confirm'));assert.equal(f.launches.length,0);
  const r=await f.start();await assert.rejects(f.send(r,'confirm'));await Promise.all([f.tick(r),f.tick(r)]);assert.equal(f.launches.length,1);
 });
-test('未知费用和硬上限进入仲裁',async t=>{
- const f=await fixture(t);for(const input of [{budget:{capMinor:100}},{unknownCostAccepted:false}])assert.equal((await f.tick(await f.start(input))).phase,'awaiting_decision');assert.equal(f.launches.length,0);
+test('未知费用和硬上限进入仲裁，提示写明下一步且零调用',async t=>{
+ const f=await fixture(t);
+ const capped=await f.tick(await f.start({budget:{capMinor:500}}));
+ assert.equal(capped.phase,'awaiting_decision');
+ assert.match(capped.reason,/已设置硬金额上限.*本次尚未调用模型、未执行任何步骤.*「重新规划」将「金额上限」留空.*重新确认.*「停止任务」/);
+ const unconfirmed=await f.tick(await f.start({unknownCostAccepted:false}));
+ assert.equal(unconfirmed.phase,'awaiting_decision');
+ assert.match(unconfirmed.reason,/费用未知且未确认接受.*本次尚未调用模型、未执行任何步骤.*勾选「我接受实际费用未知…」.*保持「金额上限」留空.*重新确认.*「停止任务」/);
+ assert.doesNotMatch(unconfirmed.reason,/已设置硬金额上限/);
+ assert.equal(f.launches.length,0);
+});
+test('团队内暂停保持已暂停，恢复只重新派工当前步骤一次',async t=>{
+ const f=await fixture(t);
+ let r=await f.tick(await f.start());
+ assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,'t0');assert.equal(f.launches.length,1);
+ r=await f.send(r,'pause');
+ assert.equal(r.phase,'paused');assert.equal(r.reason,'用户中止');assert.equal(r.current,'1');
+ for(let i=0;i<3;i++)r=await f.o.advance(r.id,{type:'tick'});
+ assert.equal(r.phase,'paused');assert.equal(r.reason,'用户中止');assert.equal(f.launches.length,1);
+ r=await f.send(r,'resume');
+ assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,undefined);assert.equal(r.reason,'');
+ r=await f.tick(r);
+ assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,'t1');
+ assert.deepEqual(f.launches.map(a=>a.kind),['dispatch','dispatch']);
+ assert.deepEqual(r.counts,{calls:2,repairs:0,recoveries:0,relays:0});
+});
+test('暂停恢复等待原动作确认结束，预算不足或全局急停未解除时保持暂停',async t=>{
+ {
+  const f=await fixture(t,{settled:false});
+  let r=await f.tick(await f.start());
+  r=await f.send(r,'pause');
+  r=await f.send(r,'resume');
+  assert.equal(r.phase,'paused');assert.match(r.reason,/原动作仍在停止确认中/);assert.equal(f.launches.length,1);
+ }
+ {
+  const f=await fixture(t);
+  let r=await f.tick(await f.start({budget:{maxCalls:1}}));
+  r=await f.send(r,'pause');
+  r=await f.send(r,'resume');
+  assert.equal(r.phase,'paused');assert.match(r.reason,/调用次数不足/);assert.equal(f.launches.length,1);
+ }
+ {
+  const f=await fixture(t);
+  let r=await f.tick(await f.start());
+  const stop=f.globalStop.stop();r=f.r.get(r.id);
+  assert.equal(r.phase,'paused');
+  r=await f.send(r,'resume');
+  assert.equal(r.phase,'paused');assert.match(r.reason,/全局急停尚未解除/);assert.equal(f.launches.length,1);
+  f.globalStop.resume(stop.revision);
+  r=await f.send(r,'resume');assert.equal(r.phase,'running');
+  r=await f.tick(r);assert.equal(r.phase,'running');assert.equal(f.launches.length,2);assert.equal(r.steps[0].taskId,'t1');
+ }
 });
 test('只派依赖就绪的步骤，复审使用当轮上下文和剩余调用数',async t=>{
  const budgets=[];const f=await fixture(t,{review:(e,p,d,s)=>{budgets.push(p.callBudget);return reviewDelivery(e,p,d,s);}});
@@ -376,7 +426,7 @@ test('缺少测试证据的待决定：禁用空转审查按钮、明确结束�
  assert.match(html,/先补充测试证据后再审查（当前缺少检查退出码）/);
  assert.match(html,/结束整个团队任务并接受当前状态（剩余 2 个步骤不再执行）/);
  assert.doesNotMatch(html,/知悉未验证风险，接受待交付/);
- assert.match(html,/id="team-direction"/);assert.match(html,/请先填写修复方向/);assert.match(html,/请先在上方填写修复方向/);
+ assert.match(html,/id="team-direction"/);assert.match(html,/placeholder="填写修复方向（额外授权修复前必填）"/);assert.match(html,/请先在上方填写修复方向/);
  assert.match(html,/查看验收命令配置/);
  const normal=consoleView({...base,reason:'存在未解决的审查意见'},report);
  assert.doesNotMatch(normal,/data-action="review" disabled/);
@@ -453,8 +503,8 @@ test('2 名审查者 + 2 视角与 3 名审查者 + 3 视角在 approve 时都�
 test('向导预提示：审查人数/视角不足与重新规划重置分工都有明确提示',async()=>{
  const {reviewerSelectionWarning,previewNotices,regeneratedPlanNotice,reviewerRuleHint}=await import('../dist/web/team-autonomy-wizard.js');
  assert.match(reviewerRuleHint,/至少勾选 3 名成员/);
- assert.match(reviewerSelectionWarning(1,2),/已授权执行器仅 1 名/);
- assert.match(reviewerSelectionWarning(2,2),/已授权执行器仅 2 名/);
+ assert.match(reviewerSelectionWarning(1,2),/当前已勾选 1 名执行器（建议 1 名作者 \+ 2 名审查者共至少 3 名）/);
+ assert.match(reviewerSelectionWarning(2,2),/当前已勾选 2 名执行器/);
  assert.match(reviewerSelectionWarning(3,3),/审查视角（3 项）多于可用审查者（2 名）/);
  assert.equal(reviewerSelectionWarning(3,2),'');
  assert.deepEqual(previewNotices(undefined,'',3,2),[]);

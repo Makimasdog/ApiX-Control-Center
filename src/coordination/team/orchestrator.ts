@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {TeamPlan,TeamStep,TeamScope,TeamSnapshot,Ports,Context,ExecutionAdapter,Kind,Action,Source,Frozen,Review,RelayPreview} from './contracts.js';
 import {conflict,type Repository} from './repository.js';
 import {transition,readyStep,judge} from './state-machine.js';
-interface Dependencies {repository:Repository;ports:Ports;execution:ExecutionAdapter;context:Context;globalStop:{assertOpen():void;state():{revision:number};signal():AbortSignal;trackReview(id:string):()=>void}}
+interface Dependencies {repository:Repository;ports:Ports;execution:ExecutionAdapter;context:Context;globalStop:{assertOpen():void;state():{revision:number;paused?:number};signal():AbortSignal;trackReview(id:string):()=>void}}
 type Command={relayApproval?:string;type:string;revision?:number;fingerprint?:string;action?:string;employeeId?:string;direction?:string;acknowledgeRisk?:boolean;plan?:TeamPlan;stepId?:string};
 function text(v:string){if(typeof v!=='string'||!v.trim())conflict('请填写完整目标、步骤和验收条件');return v.trim();}
 // 只把不含内部路径的受控业务异常摘要透给界面；完整异常仅写服务端日志。
@@ -69,7 +69,8 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const b=run.scope.budget;
   if(b.deadlineAt&&Date.parse(b.deadlineAt)<=Date.now())return '已到截止时间';
   if(run.counts.calls+more>b.maxCalls)return '调用次数不足';
-  if(b.capMinor!==null||!run.scope.unknownCostAccepted)return '费用未知，无法保证金额上限，请修改预算并重新确认或停止';
+  if(b.capMinor!==null)return '已设置硬金额上限，但费用未知无法保证不超支，本次尚未调用模型、未执行任何步骤。请点「重新规划」将「金额上限」留空（可保留调用次数等上限）后重新确认，或选择「停止任务」';
+  if(!run.scope.unknownCostAccepted)return '费用未知且未确认接受，本次尚未调用模型、未执行任何步骤。请点「重新规划」勾选「我接受实际费用未知…」并保持「金额上限」留空后重新确认，或选择「停止任务」';
   return '';
  }
  function schedule(run:TeamSnapshot,step:TeamStep,kind:Kind,instruction='',employeeId=step.employeeId,delay=0,attemptId?:number,relayApproval?:string,relayAuto?:boolean,manualRetry?:boolean){
@@ -289,6 +290,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   schedule(run,step,decision.kind,decision.scope?.join('；')??decision.reason,step.employeeId,Math.max(0,Date.parse(attempt.scheduledAt)-Date.now()),attempt.id);
  }
  async function tick(run:TeamSnapshot,signal:AbortSignal){
+  if(run.phase==='paused')return;
   if(run.stopRevision!==globalStop.state().revision)return interrupt(run,'pause');
   verify(run);
   const step=readyStep(run.steps);
@@ -319,6 +321,14 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   catch{throw Object.assign(new Error('执行器不可用或未授权'),{statusCode:400});}
   return run.steps.map(s=>s.id===stepId?{...s,employeeId:id}:s);
  }
+ // 暂停后恢复：原动作未确认结束就保持暂停等下一次点击；否则清掉旧任务绑定，下一轮 tick 重新派工当前步骤。
+ function resumePaused(run:TeamSnapshot){
+  const reason=limit(run);if(reason){run.reason=reason;repo.save(run,'resume-blocked',reason);return;}
+  const step=readyStep(run.steps),status=step?.taskId?execution.status(step.taskId,run.projectId):null;
+  if(status&&!status.settled){run.reason='原动作仍在停止确认中，请稍后再次点击「恢复并核对现场」';repo.save(run,'resume-blocked',run.reason);return;}
+  if(step?.taskId)step.taskId=undefined;
+  run.phase=transition(run.phase,'resume');run.stopRevision=globalStop.state().revision;run.revision++;run.reason='';run.restartHold=false;repo.save(run,'resume');
+ }
  function restore(run:TeamSnapshot){
   const step=readyStep(run.steps),status=step?.taskId?execution.status(step.taskId,run.projectId):null;
   if(status&&!['completed','accepted'].includes(status.state)){
@@ -348,9 +358,8 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
     if(run.restartHold!==true)conflict('请使用待决定区域的确认修复、复审、接力或接受当前结果等明确决定');
     restore(run);return;
    }
-   const from=run.phase;
+   if(c.type==='resume'&&run.phase==='paused'){resumePaused(run);return;}
    run.phase=transition(run.phase,c.type);run.stopRevision=globalStop.state().revision;run.revision++;run.reason='';run.restartHold=false;repo.save(run,c.type);
-   if(c.type==='resume'&&from==='paused'&&run.current)ask(run,'暂停时已取消正在进行的步骤动作；当前步骤尚未完成验收。请核对现场后选择「重新发起交叉审查」「额外授权一轮修复」或「确认接力/换人」');
    return;
   }
   if(run.phase!=='awaiting_decision')conflict('当前无待决策事项');
@@ -377,6 +386,8 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
  async function advance(id:string,c:Command){
   const run=repo.get(id);
   if(['pause','stop'].includes(c.type)){interrupt(run,c.type==='pause'?'pause':'stop');return run;}
+  // 全局急停未解除时不能恢复团队派工：保持暂停并把原因写回运行，而不是抛错后用户看不到状态。
+  if(c.type==='resume'&&run.phase==='paused'&&globalStop.state().paused){run.reason='全局急停尚未解除，请先恢复全局调度';repo.save(run,'resume-blocked',run.reason);return run;}
   globalStop.assertOpen();
   if(busy.has(id)){if(c.type==='tick')return run;conflict('正在推进，请稍后再试');}
   const controller=new AbortController();busy.set(id,controller);

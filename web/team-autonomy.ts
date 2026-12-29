@@ -10,8 +10,9 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
  const root=dialog.querySelector('article')!,alert=dialog.querySelector('p')!;
  let projectId='',generation=0,timer=0,run:TeamSnapshot|undefined,stamp='',names:Record<string,string>={};
  function error(cause:unknown){
-  if(cause instanceof Error&&(cause as {launchCancelled?:boolean}).launchCancelled){alert.dataset.kind='info';alert.textContent='已取消本次操作确认，未提交新的执行';return;}
-  delete alert.dataset.kind;alert.textContent=cause instanceof Error?cause.message:'无法加载团队状态';
+  if(cause instanceof Error&&(cause as {launchCancelled?:boolean}).launchCancelled){alert.dataset.kind='info';alert.textContent='已取消本次操作确认，未提交新的执行';}
+  else{delete alert.dataset.kind;alert.textContent=cause instanceof Error?cause.message:'无法加载团队状态';}
+  if(dialog.open)alert.scrollIntoView({block:'start'});
  }
  function changed(id:string){window.dispatchEvent(new CustomEvent('apix:team-runs-changed',{detail:{projectId:id}}));}
  function address(detail?:Open){const url=new URL(location.href);if(detail)url.searchParams.set('team',JSON.stringify(detail));else url.searchParams.delete('team');history.replaceState(history.state,'',url);}
@@ -56,7 +57,9 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
   if(button.hasAttribute('data-close'))return dialog.close();
   if(tab||id)return open({tab:tab as Open['tab'],teamRunId:id,projectId});
   if(action==='global-stop'){
-   dialog.close();document.querySelector<HTMLButtonElement>('#global-emergency-stop')?.click();return;
+   document.querySelector<HTMLButtonElement>('#global-emergency-stop')?.click();
+   alert.dataset.kind='info';alert.textContent='已触发全局紧急停止：所有项目调度已暂停。恢复全局调度请先关闭本弹窗，再点击顶栏「已急停 · 恢复」';
+   if(dialog.open)alert.scrollIntoView({block:'start'});return;
   }
   const current=run;if(!current)return;
   if(task){dialog.close();if(selected()!==projectId&&!await select(projectId))return;const detail={projectId,taskId:task};document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail,bubbles:true}));return;}

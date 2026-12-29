@@ -116,13 +116,15 @@ try {
   assert.match(await page.locator('#team-wizard-autonomy').innerText(),/当前项目未开启验收命令检查/);
   const contrast=await page.evaluate(()=>{
     const label=document.querySelector('#team-console #team-wizard-employees label'),dialog=document.querySelector('#team-console');
+    const checkbox=document.querySelector('#team-console #team-wizard-employees input[type=checkbox]');
     const parse=c=>c.match(/\d+/g).slice(0,3).map(Number);
     const lum=rgb=>{const f=v=>{v/=255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)};return 0.2126*f(rgb[0])+0.7152*f(rgb[1])+0.0722*f(rgb[2])};
     const fg=getComputedStyle(label).color,bg=getComputedStyle(dialog).backgroundColor;
     const l1=lum(parse(fg)),l2=lum(parse(bg));
-    return {fg,bg,ratio:(Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05)};
+    return {fg,bg,ratio:(Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05),scheme:getComputedStyle(dialog).colorScheme,boxScheme:getComputedStyle(checkbox).colorScheme};
   });
   assert.ok(contrast.ratio>=4.5,JSON.stringify(contrast));
+  assert.equal(contrast.scheme,'light');assert.equal(contrast.boxScheme,'light');
   await closeConsole();
   await page.setViewportSize({width:390,height:844});
   await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('apix:open-team-autonomy',{detail})),{projectId:app.projectId,tab:'create'});
@@ -224,13 +226,19 @@ try {
 
   await openRun('run-running');
   await page.locator('#team-console [data-action="global-stop"]').click();
-  await page.locator('#team-console[open]').waitFor({state:'hidden'});
+  await page.locator('#team-console[open]').waitFor();
+  const stopNotice=page.locator('#team-console > p[role="alert"]');
+  await stopNotice.filter({hasText:'已触发全局紧急停止：所有项目调度已暂停。恢复全局调度请先关闭本弹窗，再点击顶栏「已急停 · 恢复」'}).waitFor();
+  assert.equal(await stopNotice.getAttribute('data-kind'),'info');
   await page.locator('#global-stop-status:not([hidden])').waitFor();
   assert.match(await page.locator('#global-stop-status').innerText(),/所有项目已暂停调度/);
   assert.equal(await page.locator('#global-emergency-stop').innerText(),'已急停 · 恢复');
   const stopState=await app.request('/api/execution-control/status');
   assert.equal(stopState.paused,1);
   await page.waitForFunction(async()=>{const r=await fetch('/api/team-runs/run-running');return (await r.json()).phase==='paused';});
+  await page.locator('#team-console [data-action="resume"]').waitFor();
+  assert.equal(await page.locator('#team-console [data-action="resume"]').innerText(),'恢复并核对现场');
+  await closeConsole();
   await page.locator('#global-emergency-stop').click();
   await page.locator('#confirm-dialog[open]').waitFor();
   assert.match(await page.locator('#confirm-title').innerText(),/恢复所有项目的调度/);
@@ -245,9 +253,11 @@ try {
   await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('apix:open-team-autonomy',{detail})),{projectId:app.projectId,tab:'create'});
   await page.locator('#team-console[open]').waitFor();
   await page.locator('#team-console [data-action="global-stop"]').click();
-  await page.locator('#team-console[open]').waitFor({state:'hidden'});
+  await page.locator('#team-console[open]').waitFor();
+  await page.locator('#team-console > p[role="alert"]').filter({hasText:'已触发全局紧急停止'}).waitFor();
   await page.locator('#global-stop-status:not([hidden])').waitFor();
   assert.equal((await app.request('/api/execution-control/status')).paused,1);
+  await closeConsole();
   await page.locator('#global-emergency-stop').click();
   await page.locator('#confirm-dialog[open]').waitFor();
   await page.locator('#confirm-accept').click();
