@@ -215,3 +215,17 @@ test('真实 HTTP 出口拒绝非所有者，失效目录仅返回固定 400 文
     assert.deepEqual(JSON.parse(body),{error:'项目工作目录不存在或不可访问，请重新检查项目路径'});
   }
 });
+
+test('默认分工冷启动：开发步骤优先名字像作者的候选，审查步骤优先名字含审查者，理由如实区分',async t=>{
+  const deps=fixture(t);
+  deps.db.exec("DELETE FROM employees; INSERT INTO employees VALUES ('u-author','作者-实现','fake',1,NULL,'p','开发'),('u-rev-a','审查-A','fake',1,NULL,'p','开发'),('u-rev-b','审查-B','fake',1,NULL,'p','开发');");
+  const plan=await createTeamPlan({...input,acceptance:['测试通过']},deps,signal);
+  const byId=Object.fromEntries(plan.steps.map(s=>[s.id,s]));
+  assert.equal(byId['work-1'].employeeId,'u-author');
+  assert.equal(byId['work-2'].employeeId,'u-author');
+  assert.match(byId['work-1'].reasons[0],/岗位匹配（开发）/);
+  assert.equal(byId['finish'].employeeId,'u-rev-a');
+  assert.match(byId['finish'].reasons[0],/名字符合「审查」倾向/);
+  assert.match(byId['finish'].reasons.join(','),/冷启动暂无历史样本/);
+  assert.doesNotMatch(byId['finish'].reasons.join(','),/角色匹配/);
+});

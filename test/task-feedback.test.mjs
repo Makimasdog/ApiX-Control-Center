@@ -174,3 +174,29 @@ test('执行信息透明化严格区分估算、已报告与未知，不虚构�
   assert.equal(partial.costText, '费用 估算 $0.0125');
   assert.equal(partial.costIsEstimate, true);
 });
+
+test('团队接管中的失败任务提示单次执行未成功，而不是最终失败', () => {
+  const baseline = {
+    projects: [{id: 'p', name: '项目 P'}],
+    tasks: [
+      {id: 'team-task', project_id: 'p', status: 'running', prompt: '团队步骤', updated_at: '2026-12-29T00:58:00Z'},
+      {id: 'plain-task', project_id: 'p', status: 'running', prompt: '普通任务', updated_at: '2026-12-29T00:58:00Z'},
+    ],
+    runs: [], approvals: [],
+  };
+  const seeded = applyFeedbackSnapshot(createEmptyFeedbackState(), baseline, false, '2026-12-29T00:59:00Z').next;
+  const snapshot = {
+    ...baseline,
+    tasks: [
+      {id: 'team-task', project_id: 'p', status: 'failed', prompt: '团队步骤', updated_at: '2026-12-29T01:00:00Z', team_managed: true, employee_name: 'Pi'},
+      {id: 'plain-task', project_id: 'p', status: 'failed', prompt: '普通任务', updated_at: '2026-12-29T01:01:00Z'},
+    ],
+    runs: [{id: 'run-1', task_id: 'team-task', status: 'failed', pending_interactions: 0}],
+  };
+  const state = applyFeedbackSnapshot(seeded, snapshot, true, '2026-12-29T01:02:00Z');
+  const team = state.next.items.find(item => item.taskId === 'team-task');
+  const plain = state.next.items.find(item => item.taskId === 'plain-task');
+  assert.match(team.summary, /单次执行未成功，团队正在处理或等你决定/);
+  assert.doesNotMatch(team.summary, /执行失败/);
+  assert.match(plain.summary, /执行失败/);
+});

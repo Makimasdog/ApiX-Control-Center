@@ -40,5 +40,6 @@ export interface ExecutionAdapter {
   reviewers(run:TeamSnapshot,author:string):Reviewer[];reviewer(run:TeamSnapshot):RunReviewer;
   verifyChecks?(run:TeamSnapshot,step:TeamStep,guard:()=>void):Promise<void>;
   cancel(run:TeamSnapshot):void;freeze(run:TeamSnapshot,step:TeamStep):Promise<Evidence>;
+  executorVersion?(projectId:string,employeeId:string):number;
 }
 export interface DeliveryReport {goal:string;criteria:{item:string;status:string}[];history:unknown[];files:string[];checks:Check[];reviews:unknown[];events:TeamEvent[];costMinor:number|null;currency:string;elapsedMs:number;risks:string[];notice:string}

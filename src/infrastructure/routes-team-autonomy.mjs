@@ -19,8 +19,8 @@ export function createTeamRoutes({repository,orchestrator,capabilities,row,execu
  return [
   post(/^\/api\/team-runs\/([^/]+)\/relay-preview$/,async ctx=>{
    ready();const item=run(ctx);
-   try{return await orchestrator.previewRelay(item.id,ctx.body.employeeId);}
-   catch(error){throw Object.assign(new Error(error.teamReason||'无法预览接力，请核实原运行、权限及 Git 状态'),{statusCode:409});}
+   try{return await orchestrator.previewRelay(item.id,ctx.body.employeeId,ctx.body.stepId);}
+   catch(error){throw Object.assign(new Error(error.teamReason||error.message||'无法预览接力，请核实原运行、权限及 Git 状态'),{statusCode:409});}
   },messageLimit,owner),
   get(/^\/api\/team-autonomy\/capabilities$/,({query})=>{
    const id=query?.get('projectId');if(!id)return capabilities;

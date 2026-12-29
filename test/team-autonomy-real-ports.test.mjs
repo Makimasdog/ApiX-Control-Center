@@ -332,7 +332,7 @@ test('真实默认端口：真实检查未通过前置进入有限返工或待�
     const pending=JSON.parse(h.row("SELECT body FROM team_actions WHERE status='planned'").body);
     assert.equal(pending.kind,'repair');
     const review=h.row('SELECT body FROM team_reviews WHERE run_id=? ORDER BY rowid DESC LIMIT 1',run.id);
-    assert.match(JSON.parse(review.body).result.reason,/测试未通过：node --test test\/sample\.test\.mjs（退出码 1）/);
+    assert.match(JSON.parse(review.body).result.reason,/测试未通过，未进入交叉审查：node --test test\/sample\.test\.mjs（退出码 1）/);
     run=await h.tick(run);
     assert.equal(run.phase,'running');assert.equal(run.counts.repairs,1);
     assert.deepEqual(h.launches.map(a=>a.kind),['dispatch','repair']);
@@ -346,7 +346,7 @@ test('真实默认端口：真实检查未通过前置进入有限返工或待�
     run=await h.tick(run);
     run=await h.tick(run);
     assert.equal(run.phase,'awaiting_decision');
-    assert.match(run.reason,/测试未通过：node --test test\/sample\.test\.mjs（退出码 1）/);
+    assert.match(run.reason,/测试未通过，未进入交叉审查：node --test test\/sample\.test\.mjs（退出码 1）/);
     assert.match(run.reason,/返工次数已用完/);
     assert.equal(h.reviewCalls.length,0);assert.equal(h.launches.length,1);
   }
@@ -526,4 +526,25 @@ test('真实 createTeamExecution：真实恢复服务接力在建任务事务内
   assert.equal(h.row("SELECT status FROM team_actions WHERE run_id=? ORDER BY rowid DESC LIMIT 1",run.id).status,'done');
   assert.equal(h.row('SELECT COUNT(*) n FROM team_steps WHERE run_id=? AND task_id=?',run.id,'task-2').n,1);
   assert.equal(h.row('SELECT COUNT(*) n FROM team_steps WHERE run_id=?',run.id).n,2);
+});
+
+test('真实默认端口：任务完成但检查失败且返工耗尽时，人主动接力可预览并派工',async t=>{
+  const h=await harness(t,{outcomes:()=>({status:'completed',failCheck:true})});
+  let run=await h.send(await h.create({budget:{maxRepairs:0}}),'confirm');
+  run=await h.tick(run);run=await h.tick(run);
+  assert.equal(run.phase,'awaiting_decision');assert.match(run.reason,/测试未通过，未进入交叉审查/);
+  const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+  const preview=await h.orchestrator.previewRelay(run.id,target);
+  assert.match(preview.confirmReason,/由你主动发起接力（非自动故障触发）/);
+  assert.match(preview.draft,/node --test test\/sample\.test\.mjs（退出码 1）/);
+  assert.match(preview.draft,/src\/calc\.mjs/);
+  assert.match(preview.mandatory,/接力授权边界/);
+  assert.match(preview.relayApproval,/^[a-f0-9]{64}$/);
+  run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval:preview.relayApproval});
+  assert.equal(run.phase,'recovering');
+  run=await h.tick(run);
+  const bound=h.repository.get(run.id);
+  assert.equal(bound.phase,'running');assert.equal(bound.steps[0].employeeId,target);assert.equal(bound.counts.relays,1);
+  assert.equal(h.launches.at(-1).kind,'relay');assert.equal(h.launches.at(-1).employeeId,target);
+  assert.notEqual(bound.steps[0].taskId,'rt0');
 });

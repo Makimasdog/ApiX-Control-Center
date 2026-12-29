@@ -1,8 +1,14 @@
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {realpathSync} from 'node:fs';
+import {eligibleReviewers} from '../coordination/team/reviewers.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// 预算按最小单位存储；展示时同时给出主单位两位小数与最小单位，避免把「分」误读成主币种金额。
+export function formatBudgetMinor(minor,currency){
+  const major=(minor/100).toFixed(2);
+  return currency==='CNY'?`¥${major}（${minor} 分）`:`${major} ${currency}（${minor} ${currency} 最小单位）`;
+}
 
 export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,executorPolicy,settings,commandFor,acpProviders,profile,provider,flowContext,assistantModel}) {
   function reviseScope(body) {
@@ -17,7 +23,17 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
       if(!record)return [];
       const run=JSON.parse(record.body),scope=section==='revise'?reviseScope(body):run.scope;
       if(!Array.isArray(scope.employeeIds)||scope.employeeIds.some(employee=>typeof employee!=='string'||!employee.trim()))throw Object.assign(new Error('请重新提交完整的团队计划参数'),{statusCode:400});
-      return scope.employeeIds.map(employee_id=>({employee_id,project_id:run.projectId,team:run.fingerprint,revision:run.revision,phase:run.phase,budget:scope.budget}));
+      const base={project_id:run.projectId,team:run.fingerprint,revision:run.revision,phase:run.phase,budget:scope.budget};
+      if(section==='review'||(section==='decide'&&body?.action==='review')){
+        const author=run.steps?.find(step=>step.id===run.current)?.employeeId??run.steps?.find(step=>!step.passed)?.employeeId;
+        const agents=executorPolicy.list(run.projectId).filter(agent=>scope.employeeIds.includes(agent.id));
+        const selected=eligibleReviewers(agents,author,Array.isArray(run.scope?.roles)?run.scope.roles.length:undefined);
+        if(!selected.length)return [{...base,teamNotice:'独立审查者不足：当前圈选执行器中排除作者后没有可用的 claude/pi 已授权审查成员；本次复审会停在待决定并提示重新规划勾选'}];
+        return selected.map(agent=>({...base,employee_id:agent.id}));
+      }
+      const target=section==='reassign'||section==='decide'?body?.employeeId:undefined;
+      if(typeof target==='string'&&target.trim())return [{...base,employee_id:target}];
+      return scope.employeeIds.map(employee_id=>({...base,employee_id}));
     }
     if (group==='assistant') {
       const session=row('SELECT id,project_id,version,status,work_mode FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',section);
@@ -55,6 +71,10 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
   function describe(task,body) {
     const limits=body.taskLimits;
     const {project_id:project,employee_id:agent} = task;
+    if (task.teamNotice) {
+      const view={name:'独立审查者不足',agent:'无可用审查者',runtime:'-',backend:'-',model:'-',cwd:'-',root:'-',decision:'review',cost:task.teamNotice};
+      return {view,signature:digest([task,view])};
+    }
     if (task.assistant) {
       const config=assistantModel(task.id);
       const root=realpathSync.native(row('SELECT path FROM projects WHERE id=?',project).path);
@@ -92,7 +112,7 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     const taskLimits = limits ?? (typeof stored==='string' ? JSON.parse(stored) : stored);
     const view = {authorized,taskSummary:task.approval_summary,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
       cost:task.estimate_minor != null ? `${task.estimate_minor} ${task.budget_currency}（最小货币单位，估算）` : '费用未知，可能按用量收费'};
-    if(task.budget)view.cost+=' · '+(task.budget.capMinor==null?'无硬金额上限':'上限 '+task.budget.capMinor+' '+task.budget.currency+'（最小单位）')+' · 最多 '+task.budget.maxCalls+' 次';
+    if(task.budget)view.cost+=' · '+(task.budget.capMinor==null?'无硬金额上限':'上限 '+formatBudgetMinor(task.budget.capMinor,task.budget.currency))+' · 最多 '+task.budget.maxCalls+' 次';
     if (flow?.costLimitMinor!=null) view.cost+=` · 节点费用上限（${flow.currency} 最小货币单位）${flow.costLimitMinor}`;
     return {view,signature:digest([task,employee,access,view,config,command,route,person,permissions.get(project),permissions.get(project,agent)])};
   }

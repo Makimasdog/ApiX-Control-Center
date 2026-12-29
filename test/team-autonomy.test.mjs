@@ -356,7 +356,7 @@ test('真实审查模块：测试未通过时不显示有效审查不足，给�
  const f=await fixture(t,{realReview:true,repair:true,keepFailing:true});
  let r=await f.start({budget:{maxRepairs:1}});for(let i=0;i<5;i++)r=await f.tick(r);
  assert.equal(r.phase,'awaiting_decision');assert.equal(r.counts.repairs,1);
- assert.match(r.reason,/^测试未通过：node check（退出码 1）/);assert.match(r.reason,/返工次数已用完/);assert.doesNotMatch(r.reason,/有效审查不足/);
+ assert.match(r.reason,/^测试未通过，未进入交叉审查：node check（退出码 1）/);assert.match(r.reason,/返工次数已用完/);assert.doesNotMatch(r.reason,/有效审查不足/);
  const diffText='+ t1',changedFiles=['cart.ts'];
  const fp=f.ports.review.computeEvidenceFingerprint({diffText,changedFiles});
  const evidence={projectId:'p',taskId:'t1',deliveryFingerprint:fp,diffText,changedFiles,testResults:[{command:'node check',exitCode:1,passed:false,summary:'退出码 1'}],authorIdentity:{employeeId:'runtime:pi'},capturedAt:new Date().toISOString()};
@@ -404,4 +404,174 @@ test('tick 异常写服务端日志，安全业务摘要可见，含绝对路径
   assert.doesNotMatch(run.reason,/Users|secret|C:/);
   assert.ok(logged.some(args=>args[0]==='[team-autonomy] advance/tick 异常'&&args[1]===run.id&&args[2] instanceof Error));
  }finally{console.error=original;}
+});
+test('审查人数前置预检：0/1 名或视角多于审查者时不派发审查并给出可操作原因',async t=>{
+ const {fixture}=mocks;
+ for(const [reviewers,roles,expected] of [
+  [[],['correctness','tests'],/独立审查者不足.*仅有 0 名可用的 claude\/pi 已授权成员.*至少 3 名成员/],
+  [[{lens:'correctness',id:'r1',employeeId:'r1'}],['correctness','tests'],/独立审查者不足.*仅有 1 名/],
+  [[{lens:'correctness',id:'r1',employeeId:'r1'},{lens:'tests',id:'r2',employeeId:'r2'}],['correctness','tests','security'],/审查视角（3 项）多于可用审查者（2 名）/],
+ ]){
+  let calls=0;
+  const f=await fixture(t,{reviewers:()=>reviewers,review:async()=>{calls++;return [];}});
+  let r=await f.start({roles});r=await f.tick(r);r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_decision');assert.match(r.reason,expected);
+  assert.equal(calls,0);assert.equal(r.counts.calls,1);
+  assert.doesNotMatch(r.reason,/审查超时/);
+ }
+});
+test('审查报告原因区分：空报告、指纹失效、裁决理由保留且不被超时文案覆盖',async t=>{
+ const {fixture,reviewDelivery}=mocks;
+ {
+  const f=await fixture(t,{review:async()=>[]});
+  let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_decision');
+  assert.match(r.reason,/审查未返回有效报告（已派发 2 名审查者但未获有效响应，可能超时或执行器异常）/);
+ }
+ {
+  const f=await fixture(t,{review:async(e,p,d,s)=>(await reviewDelivery(e,p,d,s)).map(report=>({...report,evidenceFingerprint:'stale'}))});
+  let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_decision');assert.match(r.reason,/审查期间交付证据已变化，旧审查报告已作废/);
+ }
+ {
+  const f=await fixture(t,{adjudicate:()=>({kind:'arbitrate',reason:'同一位置存在保留与删除的冲突',findings:[{severity:'P0',path:'a.ts'},{severity:'P2',path:'b.ts'}]})});
+  let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_decision');
+  assert.match(r.reason,/同一位置存在保留与删除的冲突/);assert.match(r.reason,/未解决 P0\/P1 共 1 项/);
+  assert.doesNotMatch(r.reason,/审查超时/);
+ }
+});
+test('2 名审查者 + 2 视角与 3 名审查者 + 3 视角在 approve 时都进入待交付',async t=>{
+ const {fixture}=mocks;
+ for(const roles of [['correctness','tests'],['correctness','tests','security']]){
+  const f=await fixture(t);
+  let r=await f.start({roles,acceptance:['一']});for(let i=0;i<6;i++)r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_delivery',JSON.stringify([roles,r.phase,r.reason]));
+  assert.ok(r.steps.every(s=>s.passed));
+ }
+});
+test('向导预提示：审查人数/视角不足与重新规划重置分工都有明确提示',async()=>{
+ const {reviewerSelectionWarning,previewNotices,regeneratedPlanNotice,reviewerRuleHint}=await import('../dist/web/team-autonomy-wizard.js');
+ assert.match(reviewerRuleHint,/至少勾选 3 名成员/);
+ assert.match(reviewerSelectionWarning(1,2),/已授权执行器仅 1 名/);
+ assert.match(reviewerSelectionWarning(2,2),/已授权执行器仅 2 名/);
+ assert.match(reviewerSelectionWarning(3,3),/审查视角（3 项）多于可用审查者（2 名）/);
+ assert.equal(reviewerSelectionWarning(3,2),'');
+ assert.deepEqual(previewNotices(undefined,'',3,2),[]);
+ assert.deepEqual(previewNotices(undefined,'未开启验收',1,2),['未开启验收',reviewerSelectionWarning(1,2)]);
+ assert.deepEqual(previewNotices({id:'r'},'',3,2),[regeneratedPlanNotice]);
+});
+test('手动改派理由同步为「用户手动指定」',async()=>{
+ const {manualAssigneeReasons}=await import('../dist/web/team-plan-preview.js');
+ assert.deepEqual(manualAssigneeReasons('乙',['甲 · 开发，岗位匹配（开发）']),['用户手动指定为「乙」（原推荐：甲 · 开发，岗位匹配（开发））']);
+ assert.deepEqual(manualAssigneeReasons('乙',[]),['用户手动指定为「乙」']);
+});
+test('启动预览：审查请求展示实际选出的审查者，无审查者给说明性目标，接力展示接手者，预算按主单位与分显示',async()=>{
+ const {createLaunchPreview}=await import('../src/execution/launch-preview.mjs');
+ const {mkdtempSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const dir=mkdtempSync(join(tmpdir(),'apix-team-preview-'));
+ try{
+  const agents=[
+   {id:'runtime:pi',name:'Pi 作者',runtime:'pi',authorized:true,available:true,backend:'cli'},
+   {id:'runtime:claude',name:'Claude 审',runtime:'claude',authorized:true,available:true,backend:'cli'},
+  ];
+  const make=(run)=>({row:(sql,...args)=>sql.includes('team_runs')?{body:JSON.stringify(run)}:sql.includes('FROM employees')?{name:agents.find(a=>a.id===args[0])?.name,runtime:agents.find(a=>a.id===args[0])?.runtime,enabled:1,deleted_at:null}:sql.includes('FROM projects')?{path:dir}:undefined,rows:()=>[]});
+  const deps={brake:{assertOpen(){},state:()=>({revision:0})},dataDir:dir,permissions:{get:()=>({mode:'full_access'}),decision:()=>'allow'},executorPolicy:{list:()=>agents.map(a=>({...a})),describe:()=>({authorized:true,available:true,backend:'cli'})},settings:()=>({backend:'cli'}),commandFor:()=>['pi'],acpProviders:{get:()=>undefined},profile:()=>({model:'m'}),provider:()=>({model:'m'}),flowContext:()=>null,assistantModel:()=>undefined};
+  const run={id:'run1',projectId:'p',fingerprint:'fp',revision:2,phase:'awaiting_decision',current:'1',scope:{employeeIds:['runtime:pi','runtime:claude'],roles:['correctness','tests'],budget:{currency:'CNY',capMinor:500,maxCalls:20}},steps:[{id:'1',employeeId:'runtime:pi',passed:false,taskId:'t1'}]};
+  const preview=createLaunchPreview(make(run),deps);
+  assert.deepEqual(preview('/api/team-runs/run1/decide',{action:'review'}).targets.map(t=>t.agent),['runtime:claude']);
+  const confirm=preview('/api/team-runs/run1/confirm',{});
+  assert.deepEqual(confirm.targets.map(t=>t.agent),['runtime:pi','runtime:claude']);
+  assert.match(confirm.targets[0].cost,/上限 ¥5\.00（500 分） · 最多 20 次/);
+  assert.deepEqual(preview('/api/team-runs/run1/decide',{action:'relay',employeeId:'runtime:claude'}).targets.map(t=>t.agent),['runtime:claude']);
+  const solo={...run,scope:{...run.scope,employeeIds:['runtime:pi']}};
+  const blocked=createLaunchPreview(make(solo),deps)('/api/team-runs/run1/decide',{action:'review'}).targets;
+  assert.equal(blocked.length,1);assert.equal(blocked[0].name,'独立审查者不足');assert.match(blocked[0].cost,/独立审查者不足/);
+  const {formatBudgetMinor}=await import('../src/execution/launch-preview.mjs');
+  assert.equal(formatBudgetMinor(500,'CNY'),'¥5.00（500 分）');
+  assert.equal(formatBudgetMinor(250,'USD'),'2.50 USD（250 USD 最小单位）');
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('控制台：审查者名称与分级发现直接可见，时间线不裸显英文事件类型，计数带上限分母',async()=>{
+ const {consoleView}=await import('../dist/web/team-autonomy-console.js');
+ const run={id:'run1',projectId:'p',phase:'awaiting_decision',revision:4,stopRevision:0,createdAt:0,updatedAt:0,fingerprint:'fp',warnings:[],mode:'local_rules',modelCost:false,reason:'存在未解决的审查意见',
+  counts:{calls:3,repairs:1,relays:0,recoveries:1},
+  scope:{projectId:'p',goal:'实现购物车',acceptance:['ok'],employeeIds:['runtime:pi','runtime:claude'],roles:['correctness','tests'],autoRelay:false,unknownCostAccepted:true,budget:{currency:'CNY',capMinor:null,maxCalls:20,maxRepairs:1,maxRecoveries:3,maxRelays:2,deadlineAt:null}},
+  steps:[{id:'1',title:'实现',employeeId:'runtime:pi',dependsOn:[],reason:'',taskId:'t1'},{id:'2',title:'验证',employeeId:'runtime:claude',dependsOn:['1'],reason:''}],current:'1'};
+ const findings=[{severity:'P1',path:'src/a.ts',line:12,evidence:'空指针未处理',recommendation:'增加空值判断'},{severity:'P3',path:'src/b.ts',evidence:'命名可读性',recommendation:'重命名变量'}];
+ const report={goal:'实现购物车',criteria:[],history:[],files:['src/a.ts'],checks:[],costMinor:null,currency:'CNY',elapsedMs:2000,risks:[],notice:'尚未合并，等待你检查与决定',
+  reviews:[{taskId:'t1',fingerprint:'fp',checks:[],files:['src/a.ts'],result:{action:'arbitrate',reason:'同一位置存在保留与删除的冲突'},reports:[{reviewerId:'runtime:claude',lens:'correctness',model:'claude-x',verdict:'changes_requested',findings}]},
+   {taskId:'t1',fingerprint:'fp',checks:[],files:[],result:{action:'repair',reason:'测试未通过，未进入交叉审查：node test（退出码 1）'},reports:[]}],
+  events:[{type:'dispatch',at:0,phase:'running',note:''},{type:'check-start',at:0,phase:'reviewing',note:''},{type:'complete',at:0,phase:'reviewing',note:''}]};
+ const html=consoleView(run,report,{'runtime:claude':'Claude 审','runtime:pi':'Pi 作者'});
+ assert.match(html,/调用 3 \/ 20 · 返工 1 \/ 1 · 恢复 1 \/ 3 · 接力 0 \/ 2/);
+ assert.match(html,/交叉审查结果/);
+ assert.match(html,/审查者 Claude 审（runtime:claude） · 模型 claude-x · 视角 correctness · 结论 需修改 · 发现 P0 0 \/ P1 1 \/ P2 0 项/);
+ assert.match(html,/P1 严重 · src\/a\.ts:12 · 证据：空指针未处理 · 建议：增加空值判断/);
+ assert.match(html,/P3 建议 · src\/b\.ts · 证据：命名可读性 · 建议：重命名变量/);
+ assert.match(html,/本轮为测试检查未通过，未产生交叉审查发现/);
+ assert.match(html,/→ <span title="runtime:pi">Pi 作者<\/span>/);
+ assert.match(html,/派发任务/);assert.match(html,/执行后检查/);assert.match(html,/阶段推进/);
+ assert.doesNotMatch(html,/· dispatch|· check-start|· complete/);
+ // XSS：发现内容全部转义
+ const xss=consoleView(run,{...report,reviews:[{...report.reviews[0],reports:[{...report.reviews[0].reports[0],findings:[{severity:'P1',path:'<img src=x>',evidence:'<script>alert(1)</script>',recommendation:'">'}]}]}]});
+ assert.doesNotMatch(xss,/<script>|<img src=x>/);
+ assert.match(xss,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+test('人主动接力：无故障证据时可生成人工确认交接并派工，原任务未确认结束一律拒绝',async t=>{
+ const {fixture}=mocks;
+ const blockedRelay=async()=>{throw Object.assign(new Error('接力未就绪'),{teamReason:'没有可靠的可接力故障证据'});};
+ {
+  const f=await fixture(t,{state:'completed',repair:true,keepFailing:true,prepareRelay:blockedRelay});
+  let r=await f.start({budget:{maxRepairs:0}});r=await f.tick(r);r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_decision');assert.match(r.reason,/测试未通过，未进入交叉审查/);
+  const target='runtime:codex';
+  const preview=await f.o.previewRelay(r.id,target);
+  assert.match(preview.confirmReason,/由你主动发起接力（非自动故障触发）/);
+  assert.match(preview.draft,/购物车小计/);assert.match(preview.draft,/node check（退出码 1）/);assert.match(preview.draft,/cart\.ts/);
+  assert.match(preview.mandatory,/接力授权边界/);
+  assert.match(preview.relayApproval,/^[a-f0-9]{64}$/);
+  r=await f.send(r,'decide',{action:'relay',employeeId:target,relayApproval:preview.relayApproval});
+  assert.equal(r.phase,'recovering');
+  r=await f.tick(r);
+  const bound=f.r.get(r.id);
+  assert.equal(bound.phase,'running');assert.equal(bound.steps[0].employeeId,target);assert.equal(bound.counts.relays,1);
+  assert.notEqual(bound.steps[0].taskId,'t0');
+  assert.equal(f.launches.at(-1).kind,'relay');assert.equal(f.launches.at(-1).employeeId,target);
+ }
+ {
+  const f=await fixture(t,{state:'completed',settled:false});
+  let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_decision');
+  await assert.rejects(f.o.previewRelay(r.id,'runtime:codex'),/原运行尚未确认结束/);
+  await assert.rejects(f.send(r,'decide',{action:'relay',employeeId:'runtime:codex',relayApproval:'a'.repeat(64)}),/原运行尚未确认结束/);
+ }
+});
+test('人主动选原负责人重新尝试：清旧绑定重派一次并计恢复计数',async t=>{
+ const {fixture}=mocks;
+ const blockedRelay=async()=>{throw Object.assign(new Error('接力未就绪'),{teamReason:'没有可靠的可接力故障证据'});};
+ const f=await fixture(t,{state:'completed',repair:true,keepFailing:true,prepareRelay:blockedRelay});
+ let r=await f.start({budget:{maxRepairs:0}});r=await f.tick(r);r=await f.tick(r);
+ assert.equal(r.phase,'awaiting_decision');
+ const author=r.steps[0].employeeId;
+ const preview=await f.o.previewRelay(r.id,author);
+ assert.match(preview.confirmReason,/重新派给当前负责人再试一次/);
+ r=await f.send(r,'decide',{action:'relay',employeeId:author,relayApproval:preview.relayApproval});
+ assert.equal(r.phase,'recovering');
+ r=await f.tick(r);
+ const bound=f.r.get(r.id);
+ assert.equal(bound.phase,'running');assert.equal(bound.steps[0].employeeId,author);assert.equal(bound.counts.recoveries,1);assert.equal(bound.counts.relays,0);
+ assert.deepEqual(f.launches.map(a=>a.kind),['dispatch','retry']);
+ assert.notEqual(bound.steps[0].taskId,'t0');
+ assert.ok(f.r.events(r.id).some(e=>/用户指定原负责人重新尝试/.test(e.note)));
+});
+test('取消启动确认是可识别的取消而非红色报错；接力候选包含当前负责人',async()=>{
+ const {LaunchCancelledError}=await import('../dist/web/launch-controls.js');
+ const error=new LaunchCancelledError();
+ assert.equal(error.message,'已取消启动');assert.equal(error.launchCancelled,true);assert.ok(error instanceof Error);
+ const {consoleView}=await import('../dist/web/team-autonomy-console.js');
+ const run={id:'r',projectId:'p',phase:'awaiting_decision',revision:2,stopRevision:0,createdAt:0,updatedAt:0,fingerprint:'f',warnings:[],mode:'local_rules',modelCost:false,reason:'待决定',counts:{calls:1,repairs:0,relays:0,recoveries:0},scope:{projectId:'p',goal:'g',acceptance:['a'],employeeIds:['runtime:pi','runtime:claude'],roles:['correctness','tests'],autoRelay:false,unknownCostAccepted:true,budget:{currency:'CNY',capMinor:null,maxCalls:20,maxRepairs:1,maxRecoveries:3,maxRelays:2,deadlineAt:null}},steps:[{id:'1',title:'t',employeeId:'runtime:pi',dependsOn:[],reason:'',taskId:'t1'}],current:'1'};
+ const html=consoleView(run,{goal:'g',criteria:[],history:[],files:[],checks:[],reviews:[],events:[],costMinor:null,currency:'CNY',elapsedMs:0,risks:[],notice:''},{'runtime:pi':'Pi 作者','runtime:claude':'Claude 审'});
+ assert.match(html,/<option value="runtime:pi"[^>]*>Pi 作者（当前负责人）<\/option>/);
+ assert.match(html,/<option value="runtime:claude"[^>]*>Claude 审<\/option>/);
 });

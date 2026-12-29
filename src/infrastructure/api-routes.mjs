@@ -67,7 +67,10 @@ export const apiRoutes = [
   const path=new URL(req.url,'http://localhost').pathname;
   if (blockedDuringStop.some(pattern=>pattern.test(path))) globalStop.assertOpen();
   const legacyTask=/^\/api\/tasks\/([^/]+)\/(review|recovery|resume|recovery-action)$/.exec(path);
-  if(legacyTask&&(legacyTask[2]!=='recovery-action'||['retry','relay'].includes(body.action)))teamAutonomy.assertUnmanaged(legacyTask[1]);
+  if(legacyTask&&(legacyTask[2]!=='recovery-action'||['retry','relay'].includes(body.action))){
+    // 看板「通过验收」的团队子任务由 acceptTask 的团队守卫给出明确原因，其余入口沿用接管拦截。
+    if(!(legacyTask[2]==='review'&&body?.accepted===true))teamAutonomy.assertUnmanaged(legacyTask[1]);
+  }
   const signature=req.headers['x-apix-launch'];
   const previewRequired=needsLaunchPreview(path,body);
   if(previewRequired || signature!==undefined) {

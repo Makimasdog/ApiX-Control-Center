@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {conflict} from '../../../dist/src/coordination/team/repository.js';
+import {eligibleReviewers} from './reviewers.mjs';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function relayBlocked(message){throw Object.assign(new Error(message),{statusCode:409,teamReason:message});}
 export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,launchPreview,taskService,relayService,projectGit,redact,recordTask,decisionGates,taskRecoveryActions,consultReviewer,reviewModel,autonomy}){
@@ -81,8 +82,10 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   return {runtime:author?.runtime,model,taskId:step.taskId,scope:structuredClone(run.scope),author:step.employeeId,files,checks,diff:redact(parts.join('\n'),false),fingerprint:hash([git.head,files,parts,checks])};
  }
  function reviewers(run,author){
-  return executorPolicy.list(run.projectId).filter(a=>run.scope.employeeIds.includes(a.id)&&a.id!==author&&a.authorized&&a.available&&a.backend==='cli'&&['pi','claude'].includes(a.runtime)).slice(0,run.scope.roles.length).map((a,i)=>({id:a.id,label:a.name,lens:run.scope.roles[i],employeeId:a.id,model:reviewModel(a.id,a.runtime)}));
+  const agents=executorPolicy.list(run.projectId).filter(a=>run.scope.employeeIds.includes(a.id));
+  return eligibleReviewers(agents,author,run.scope.roles.length).map((a,i)=>({id:a.id,label:a.name,lens:run.scope.roles[i],employeeId:a.id,model:reviewModel(a.id,a.runtime)}));
  }
+ function executorVersion(projectId,employeeId){const agent=executorPolicy.list(projectId).find(a=>a.id===employeeId);return agent?agent.version:-1;}
  function reviewer(run){return async ({reviewer:person,prompt,tools},signal)=>{
   const employeeId=person.employeeId,author=run.steps.find(s=>s.id===run.current)?.employeeId;
   if(tools.length||!reviewers(run,author).some(r=>r.employeeId===employeeId&&r.model===person.model))conflict('无可用独立审查者');
@@ -103,7 +106,7 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
    db.prepare("INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,'apix','check.result',?,?)").run(latest.id,JSON.stringify(payload),now());
   }
  }
- return {authorize,execute,status,cancel,freeze,reviewers,reviewer,verifyChecks};
+ return {authorize,execute,status,cancel,freeze,reviewers,reviewer,verifyChecks,executorVersion};
 }
 
 export function readTeamCheck(e,redact){

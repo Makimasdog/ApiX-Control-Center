@@ -21,9 +21,10 @@ export function readyStep(steps:TeamStep[]) {
  return steps.find(s=>!s.passed&&s.dependsOn.every(x=>passed.has(x)));
 }
 export function judge(reports:Review[],decision:Decision,roles:string[],changed:boolean,remaining:number):Decision {
- if(!changed || !roles.every(role=>reports.some(r=>r.role===role)))return {action:'arbitrate',reason:'证据未变化或缺少独立审查视角'};
+ if(!changed)return {action:'arbitrate',reason:'审查期间交付证据已变化，旧审查报告已作废，请重新发起审查'};
+ if(!roles.every(role=>reports.some(r=>r.role===role)))return {action:'arbitrate',reason:'审查报告未覆盖全部审查视角'};
  if(decision.action==='repair' && remaining<=0)return {action:'arbitrate',reason:'返工次数已用完'};
- if(reports.some(r=>r.verdict==='arbitrate'||(decision.action==='pass'&&r.verdict!=='pass')))return {action:'arbitrate',reason:'存在未解决的审查意见'};
+ if(reports.some(r=>r.verdict==='arbitrate'||(decision.action==='pass'&&r.verdict!=='pass')))return {action:'arbitrate',reason:decision.reason||'存在未解决的审查意见'};
  return decision;
 }
 export function recoveryChoice(incident:Incident,decision:Recovery,auto:boolean,candidate:string|undefined,remaining:number,relays:number){
