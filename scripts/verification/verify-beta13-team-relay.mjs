@@ -27,13 +27,15 @@ const server=createServer((req,res)=>{
   else res.end(html);
 });
 const profile=await mkdtemp(join(tmpdir(),'relay-edge-'));
+const port=Number(process.env.APIX_VERIFY_PORT??19348);
+assert.ok(Number.isInteger(port)&&port>0&&port<65536,'APIX_VERIFY_PORT 无效');
 try {
-  await new Promise((resolve,reject)=>server.once('error',reject).listen(19348,'127.0.0.1',resolve));
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(port,'127.0.0.1',resolve));
   const edge=process.env.APIX_BROWSER_EXECUTABLE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
   const {stdout}=await promisify(execFile)(edge,['--headless=new','--no-first-run','--disable-background-networking','--disable-sync','--disable-component-update',
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+profile,'--dump-dom','http://127.0.0.1:19348/'],{timeout:30000,windowsHide:true});
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+profile,'--dump-dom','http://127.0.0.1:'+port+'/'],{timeout:30000,windowsHide:true});
   assert.ok(stdout.includes('data-result="passed"'));
-  console.log('Edge 19348: preview, safe text, single confirmation and manual block passed');
+  console.log('Edge '+port+': preview, safe text, single confirmation and manual block passed');
 } finally {
   server.closeAllConnections();
   server.close();

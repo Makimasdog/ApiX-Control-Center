@@ -5,13 +5,15 @@ import {join} from 'node:path';
 import {registerHooks} from 'node:module';
 
 const home = await mkdtemp(join(tmpdir(), 'apix-hub-'));
+const [rangeStart,rangeEnd]=(process.env.APIX_VERIFY_PORT_RANGE??'19460-19490').split('-').map(Number);
+assert.ok(Number.isInteger(rangeStart)&&Number.isInteger(rangeEnd)&&rangeStart>0&&rangeEnd<=65536&&rangeStart<rangeEnd,'APIX_VERIFY_PORT_RANGE 无效');
 // 同时限制模型端口和传给子进程的 PORT，不改共享夹具文件。
 const ports = registerHooks({load(url,context,next) {
   const module = next(url,context);
   if (url !== new URL('../../test/service-diagnostics.mjs',import.meta.url).href) return module;
   const source = String(module.source);
   assert(source.includes('randomInt(49152,65536)'));
-  return {...module,source:source.replace('randomInt(49152,65536);',"randomInt(19460,19490); console.log('fixture port',port);")};
+  return {...module,source:source.replace('randomInt(49152,65536);',`randomInt(${rangeStart},${rangeEnd}); console.log('fixture port',port);`)};
 }});
 for (const key of Object.keys(process.env)) {
   if (!/^(systemroot|windir|comspec|programfiles(?:\(x86\))?|programw6432|systemdrive|pathext)$/i.test(key)) delete process.env[key];
@@ -78,6 +80,12 @@ async function checkIndependentProjects(page) {
     {projectId:data.projects.some(p=>p.id===a)?a:b,data});
   const notify = projectId=>page.evaluate(id=>window.dispatchEvent(new CustomEvent('apix:team-runs-changed',{detail:{projectId:id}})),projectId);
   const overview = page.locator('[data-team-overview]');
+  const closeConsole = async () => {
+    const dialog = page.locator('#team-console[open]');
+    if (!await dialog.count()) return;
+    await dialog.locator('[data-close]').click();
+    await page.locator('#team-console[open]').waitFor({state:'hidden'});
+  };
   const fast = overview.getByText('快项目交付');
   const timeout = page.waitForEvent('requestfailed',{predicate:r=>r.url()===url(b),timeout:14000});
   await page.goto(app.origin);
@@ -121,14 +129,17 @@ async function checkIndependentProjects(page) {
   await tick(259);
   await fast.waitFor({state:'detached'});
   code = 200;
+  const consoleRead = page.waitForResponse(url(a));
   await overview.getByText('打开自主开发').evaluate(button=>button.click());
+  await consoleRead;
   await fast.waitFor({state:'attached'});
-  assert.equal(fastReads-before,7);
+  assert.equal(fastReads-before,8);
+  await closeConsole();
   const previousB = slowReads;
   const both = Promise.all([page.waitForResponse(url(a)),page.waitForResponse(url(b))]);
   await notify();
   await both;
-  assert.equal(fastReads-before,8);
+  assert.equal(fastReads-before,9);
   assert.equal(slowReads,previousB+1);
   console.log('404 requests at 16/47/108s, none through 227s; notify, normal cadence, click retry and global refresh OK');
 
@@ -146,6 +157,7 @@ async function checkIndependentProjects(page) {
   assert.match(await center.innerText(),/待确认 1.*待交付 0/);
   await center.click();
   assert.deepEqual(await page.evaluate(()=>window.opened.at(-1)),{tab:'runs'});
+  await closeConsole();
   console.log('removed filter during pending B: all projects, confirmation 1, delivery 0, detail {tab:runs}');
   await page.evaluate(async()=>{
     const hub = await import('/dist/web/team-autonomy-hub.js');
@@ -155,9 +167,11 @@ async function checkIndependentProjects(page) {
   });
   await center.click();
   assert.deepEqual(await page.evaluate(()=>window.opened),[]);
+  await closeConsole();
   await page.evaluate(async()=>{ (await import('/dist/web/team-autonomy-hub.js')).mountTeamAutonomyHub(); });
   await center.click();
   assert.deepEqual(await page.evaluate(()=>window.opened),[{tab:'runs'}]);
+  await closeConsole();
   console.log('center redraw after unmount: 0 events; remount: 1 event');
 }
 
@@ -197,6 +211,19 @@ async function checkHub(page) {
     const input = page.locator('#agent-navigator input');
     await input.fill(query);
     await input.press('Enter');
+    try {
+      await page.locator('#team-console[open]').waitFor({state:'visible',timeout:1500});
+    } catch {
+      return;
+    }
+    await page.locator('#team-console [data-close]').click();
+    await page.locator('#team-console[open]').waitFor({state:'hidden'});
+  };
+  const closeConsole = async () => {
+    const dialog = page.locator('#team-console[open]');
+    if (!await dialog.count()) return;
+    await dialog.locator('[data-close]').click();
+    await page.locator('#team-console[open]').waitFor({state:'hidden'});
   };
   const overview = page.locator('[data-team-overview]');
   await overview.getByText('确认分工 <img>').waitFor({state:'attached'});
@@ -207,8 +234,10 @@ async function checkHub(page) {
   await command('任务做到哪了');
   await page.locator('[data-team-board]').click();
   await expectOpen({projectId,tab:'runs'});
+  await closeConsole();
   await page.locator('.wv-card[data-task-id="linked"] + .team-hub-badge').click();
   await expectOpen({projectId,teamRunId:'r1',tab:'run'});
+  await closeConsole();
   await page.evaluate(()=>document.querySelector('#team-roles-open').click());
   await page.getByText('跨项目参与 1 个自主任务').waitFor();
   await page.keyboard.press('Escape');
@@ -219,13 +248,16 @@ async function checkHub(page) {
   assert.equal(await overview.locator('img').count(),0);
   await overview.getByText('确认分工 <img>').click();
   await expectOpen({projectId,teamRunId:'r1',tab:'run'});
+  await closeConsole();
   await overview.getByText('打开自主开发').click();
   await expectOpen({projectId,tab:'runs'});
+  await closeConsole();
   await page.evaluate(()=>document.querySelector('#agent-center-open').click());
   const center = page.locator('[data-team-center]');
   assert.match(await center.innerText(),/待确认 1 · 待仲裁 1 · 待交付 1/);
   await center.click();
   await expectOpen({tab:'runs'});
+  await closeConsole();
   const changed = () => page.evaluate(id=>{
     for(let i=0;i<3;i++) window.dispatchEvent(new CustomEvent('apix:team-runs-changed',{detail:{projectId:id}}));
   },projectId);

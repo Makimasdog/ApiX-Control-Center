@@ -6,13 +6,15 @@ import {join,dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 // The original test helper chooses ephemeral ports. Restrict it in the test worker only.
+const [rangeStart,rangeEnd]=(process.env.APIX_VERIFY_PORT_RANGE??'19430-19460').split('-').map(Number);
+assert.ok(Number.isInteger(rangeStart)&&Number.isInteger(rangeEnd)&&rangeStart>0&&rangeEnd<=65536&&rangeStart<rangeEnd,'APIX_VERIFY_PORT_RANGE 无效');
 const local=`import crypto from 'node:crypto';import {syncBuiltinESMExports} from 'node:module';
-const random=crypto.randomInt;crypto.randomInt=(a,b,...rest)=>a===49152&&b===65536?random(19430,19460):random(a,b,...rest);syncBuiltinESMExports();`;
+const random=crypto.randomInt;crypto.randomInt=(a,b,...rest)=>a===49152&&b===65536?random(${rangeStart},${rangeEnd}):random(a,b,...rest);syncBuiltinESMExports();`;
 const regression=['launch-controls','executor-policy','project-root-guard','autonomy','successful-plan','scheduling','workflow-recovery','workflow-recovery-http','task-recovery-actions'].map(n=>'test/'+n+'.test.mjs');
 if(process.argv[2]!=='--edge-worker'){
  const home=mkdtempSync(join(tmpdir(),'apix-team-'));
  try{
-  const env={HOME:home,USERPROFILE:home,TEMP:home,TMP:home,APPDATA:home,LOCALAPPDATA:home,PATH:[dirname(process.execPath),'D:/Git/cmd','C:/Windows/System32'].join(';'),SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,...(process.env.ProgramFiles?{ProgramFiles:process.env.ProgramFiles}:{}),...(process.env['ProgramFiles(x86)']?{'ProgramFiles(x86)':process.env['ProgramFiles(x86)']}:{}),GIT_CONFIG_NOSYSTEM:'1',APIX_PLAYWRIGHT_MODULE:process.env.APIX_PLAYWRIGHT_MODULE};
+  const env={HOME:home,USERPROFILE:home,TEMP:home,TMP:home,APPDATA:home,LOCALAPPDATA:home,PATH:[dirname(process.execPath),'D:/Git/cmd','C:/Windows/System32'].join(';'),SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC,...(process.env.ProgramFiles?{ProgramFiles:process.env.ProgramFiles}:{}),...(process.env['ProgramFiles(x86)']?{'ProgramFiles(x86)':process.env['ProgramFiles(x86)']}:{}),GIT_CONFIG_NOSYSTEM:'1',APIX_PLAYWRIGHT_MODULE:process.env.APIX_PLAYWRIGHT_MODULE,APIX_VERIFY_PORT_RANGE:`${rangeStart}-${rangeEnd}`};
   const tests=process.argv[2]==='--regression'?regression:process.argv[2]==='--tests'?['test/team-autonomy.test.mjs','test/team-autonomy-integration.test.mjs']:null;
   const args=tests?['--test','--test-concurrency=1',...tests]:[process.argv[1],'--edge-worker'];
   const result=spawnSync(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(local),...args],{env,stdio:'inherit'});

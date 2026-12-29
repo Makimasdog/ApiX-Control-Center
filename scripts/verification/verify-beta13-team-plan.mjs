@@ -7,12 +7,14 @@ import {pathToFileURL} from 'node:url';
 const moduleName=process.env.APIX_PLAYWRIGHT_MODULE??'playwright';
 const {chromium}=await import(isAbsolute(moduleName)?pathToFileURL(moduleName).href:moduleName);
 const source=await readFile(new URL('../../dist/web/team-plan-preview.js',import.meta.url));
-const origin='http://127.0.0.1:19324';
+const port=Number(process.env.APIX_VERIFY_PORT??19324);
+assert.ok(Number.isInteger(port)&&port>0&&port<65536,'APIX_VERIFY_PORT 无效');
+const origin='http://127.0.0.1:'+port;
 const server=createServer((req,res)=>{
   if(req.url==='/dist/web/team-plan-preview.js') return res.writeHead(200,{'Content-Type':'text/javascript'}).end(source);
   res.writeHead(200,{'Content-Type':'text/html;charset=utf-8'}).end('<main></main>');
 });
-await new Promise((resolve,reject)=>server.once('error',reject).listen(19324,'127.0.0.1',resolve));
+await new Promise((resolve,reject)=>server.once('error',reject).listen(port,'127.0.0.1',resolve));
 let browser;
 try {
   browser=await chromium.launch({executablePath:process.env.APIX_EDGE_PATH??'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true,

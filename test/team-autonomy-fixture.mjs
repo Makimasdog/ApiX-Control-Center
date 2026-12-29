@@ -39,7 +39,8 @@ if(import.meta.url.endsWith('?ports'))registerHooks({resolve(specifier,context,n
 export async function startTeamServer(){
  const {startDeliveryFixture}=await import('./delivery-fixture.mjs');
  const {default:crypto}=await import('node:crypto');const {syncBuiltinESMExports}=await import('node:module');const random=crypto.randomInt;
- crypto.randomInt=(a,b,...args)=>a===49152&&b===65536?random(19430,19460):random(a,b,...args);syncBuiltinESMExports();
+ const [rangeStart,rangeEnd]=(process.env.APIX_VERIFY_PORT_RANGE??'19430-19460').split('-').map(Number);
+ crypto.randomInt=(a,b,...args)=>a===49152&&b===65536?random(rangeStart,rangeEnd):random(a,b,...args);syncBuiltinESMExports();
  try{
  return await startDeliveryFixture({setup:project=>execFileSync('git',['init','-q',project]),nodeArgs:['--import',import.meta.url+'?ports'],runtimeEntries:{APIX_PI_ENTRY:resolve('test/fake-direct-pi.mjs')},serverEnv:{APIX_SUPERVISION_TICK_MS:'250'},startupMs:90000,requestMs:30000});}finally{crypto.randomInt=random;syncBuiltinESMExports();}
 }
