@@ -3,6 +3,7 @@ import {summarizeTeamRuns, teamStage, type TeamRun} from './team-progress-summar
 let runs: TeamRun[] = [];
 let current = '';
 let overviewSignature = '';
+let mounted = false;
 let unmount: (() => void) | undefined;
 
 export function openTeamAutonomy(tab:'runs'|'create'|'run', projectId = '', teamRunId = '') {
@@ -109,6 +110,7 @@ export function renderTeamBoard() {
 }
 
 export function renderTeamCenter() {
+  if (!mounted) return;
   const entry = document.querySelector<HTMLButtonElement>('[data-team-center]');
   if (!entry) return;
   const project = document.querySelector<HTMLSelectElement>('[data-center-project]')!.value;
@@ -130,6 +132,7 @@ function render() {
 
 export function mountTeamAutonomyHub() {
   if (unmount) return unmount;
+  mounted = true;
   const events = new AbortController();
   const options = {signal:events.signal};
   type ProjectState = {request?: AbortController; next: number; delay: number; timer: number};
@@ -201,6 +204,7 @@ export function mountTeamAutonomyHub() {
   },options);
   render();
   unmount = () => {
+    mounted = false;
     events.abort();
     for (const [id,state] of projects) remove(id,state);
     runs = []; current = ''; unmount = undefined;

@@ -147,6 +147,18 @@ async function checkIndependentProjects(page) {
   await center.click();
   assert.deepEqual(await page.evaluate(()=>window.opened.at(-1)),{tab:'runs'});
   console.log('removed filter during pending B: all projects, confirmation 1, delivery 0, detail {tab:runs}');
+  await page.evaluate(async()=>{
+    const hub = await import('/dist/web/team-autonomy-hub.js');
+    hub.mountTeamAutonomyHub()();
+    window.opened.length = 0;
+    document.querySelector('#agent-center-open').click();
+  });
+  await center.click();
+  assert.deepEqual(await page.evaluate(()=>window.opened),[]);
+  await page.evaluate(async()=>{ (await import('/dist/web/team-autonomy-hub.js')).mountTeamAutonomyHub(); });
+  await center.click();
+  assert.deepEqual(await page.evaluate(()=>window.opened),[{tab:'runs'}]);
+  console.log('center redraw after unmount: 0 events; remount: 1 event');
 }
 
 async function checkHub(page) {
