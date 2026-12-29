@@ -324,11 +324,21 @@ export function createTaskRecoveryActions(deps) {
     const delivery = await inspectTaskDelivery(task.id);
     if (!delivery.recoveryFingerprint) fail('无法核对交付指纹，请检查工作区和冲突');
     const git = task.workspace_path ? null : await deps.gitStatus(task.project_id).catch(() => null);
+    const structured = input.teamRelay === true;
+    if (structured && (state.conflicts.length || delivery.inspection?.conflicts?.length || git?.conflicts?.length)) {
+      fail('请先解决 Git 冲突，再重新预览接力', 'RELAY_CONFLICT', 409);
+    }
     const check = row('SELECT body FROM autonomy_checks WHERE task_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1', task.id, state.latestRun?.id ?? null);
     const brief = task.plan_id && row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
     const mandatory = task.plan_id ? await deps.relayContext(task, employeeId) : '';
-    const preview = relayPreview({task, state, target, delivery, git, mandatory, checks: parseJson(check?.body, null),
+    const preview = relayPreview({task, state, target, delivery, git, mandatory, structured, checks: parseJson(check?.body, null),
       requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : ''});
+    if (structured) {
+      const access = row('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', task.project_id, 'executor:' + employeeId);
+      if ((access && access.mode !== 'full_access') || input.executorVersion !== (access?.version ?? 0)) {
+        fail('执行器授权已变化，请重新预览', 'RELAY_STALE', 409);
+      }
+    }
     if (input.action === 'relay-preview') return {...preview, target: target.name, plan: Boolean(task.plan_id)};
     if (input.authorized !== true) fail('请明确授权目标 Agent 接手', 'CONFIRMATION_REQUIRED');
     const current = getState(task.id);
