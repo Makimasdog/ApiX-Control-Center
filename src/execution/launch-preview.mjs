@@ -27,8 +27,10 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
       if(section==='review'||(section==='decide'&&body?.action==='review')){
         const author=run.steps?.find(step=>step.id===run.current)?.employeeId??run.steps?.find(step=>!step.passed)?.employeeId;
         const agents=executorPolicy.list(run.projectId).filter(agent=>scope.employeeIds.includes(agent.id));
-        const selected=eligibleReviewers(agents,author,Array.isArray(run.scope?.roles)?run.scope.roles.length:undefined);
-        if(!selected.length)return [{...base,teamNotice:'独立审查者不足：当前圈选执行器中排除作者后没有可用的 claude/pi 已授权审查成员；本次复审会停在待决定并提示重新规划勾选'}];
+        const modelOf=agent=>provider(agent.id,agent.runtime)?.model||profile(agent.id)?.model||undefined;
+        const authorModel=agents.find(agent=>agent.id===author)?modelOf(agents.find(agent=>agent.id===author)):undefined;
+        const selected=eligibleReviewers(agents,author,Array.isArray(run.scope?.roles)?run.scope.roles.length:undefined,{authorModel,modelOf});
+        if(selected.length<2)return [{...base,teamNotice:`独立审查者不足：少于 2 名独立审查者，交叉审查将停在待决定；当前圈选执行器中排除作者、同模型及重复模型后仅有 ${selected.length} 名可用的 claude/pi 已授权审查成员，请重新规划勾选`}];
         return selected.map(agent=>({...base,employee_id:agent.id}));
       }
       const target=section==='reassign'||section==='decide'?body?.employeeId:undefined;

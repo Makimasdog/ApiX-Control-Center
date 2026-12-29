@@ -951,7 +951,8 @@ export function snapshot(ifNoneMatch) {
   try {
     for (const link of rows("SELECT s.task_id,s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE r.phase<>'stopped'")) {
       const teamRun = JSON.parse(String(link.body));
-      if (teamRun.steps?.find(step => step.id === link.step_id)?.passed !== true) teamManagedTasks.add(link.task_id);
+      const step = teamRun.steps?.find(step => step.id === link.step_id);
+      if (step?.taskId === link.task_id && step.passed !== true) teamManagedTasks.add(link.task_id);
     }
   } catch { teamManagedTasks.clear(); }
   // 快照每个域都设上限：此前 artifacts / sharedArtifacts / directorMessages 无 LIMIT，
@@ -1017,8 +1018,11 @@ export function taskDetails(id) {
     const link = row('SELECT s.run_id,s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=?', id);
     if (link) {
       const teamRun = JSON.parse(String(link.body));
-      const passed = teamRun.steps?.find(step => step.id === link.step_id)?.passed === true;
-      team = {runId: link.run_id, stepId: link.step_id, phase: link.phase, passed, managed: link.phase !== 'stopped' && !passed};
+      const step = teamRun.steps?.find(step => step.id === link.step_id);
+      if (step?.taskId === id) {
+        const passed = step.passed === true;
+        team = {runId: link.run_id, stepId: link.step_id, phase: link.phase, passed, managed: link.phase !== 'stopped' && !(link.phase === 'awaiting_delivery' && passed)};
+      }
     }
   } catch { team = null; }
   return {
@@ -1114,8 +1118,12 @@ const { createTaskFromRequest, resolveApproval: baseResolveApproval, stopRun, ac
       try { link = row('SELECT s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=?', task.id); } catch { return; }
       if (!link || link.phase === 'stopped') return;
       const run = JSON.parse(String(link.body));
-      if (run.steps?.find(step => step.id === link.step_id)?.passed === true) return;
-      const error = new Error('该任务属于进行中的团队步骤，测试与交叉审查尚未通过，请到「自主开发」控制台统一处理；如需单独验收请先在团队中停止该运行');
+      const step = run.steps?.find(step => step.id === link.step_id);
+      if (!step || step.taskId !== task.id) return;
+      const passed = step.passed === true;
+      if (link.phase === 'awaiting_delivery' && passed) return;
+      const message = passed ? '团队整体尚未进入待交付，请在团队控制台查看与处理' : '该团队子任务尚未通过交叉审查，请在团队控制台处理';
+      const error = new Error(message);
       error.statusCode = 409;
       throw error;
     },

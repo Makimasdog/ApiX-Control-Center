@@ -645,7 +645,8 @@ function boardDockHtml(selected: Task | null): string {
   const detailsKey = `${state.projectId}|${selected.id}`;
   const detailLoaded = state.detailsFor === detailsKey && !state.detailsLoading && !state.detailsError;
   const team = detailLoaded ? state.details?.team ?? null : null;
-  const teamManaged = Boolean(team?.managed);
+  const teamManaged = team !== null && team.phase !== 'stopped' && !(team.phase === 'awaiting_delivery' && team.passed);
+  const teamManagedMessage = teamManaged && team ? (team.passed ? '团队整体尚未进入待交付，请在「自主开发」控制台查看与处理。' : '该团队子任务尚未通过交叉审查，请在「自主开发」控制台处理。') : '';
   const runs = runsForTask(selected.id);
   const approvals = approvalsForTask(selected.id, state.detailsFor === detailsKey ? state.details : null);
   const pendingApproval = approvals.find(approval => approval.status === 'pending') ?? null;
@@ -690,7 +691,7 @@ function boardDockHtml(selected: Task | null): string {
     actionBlocks.push(`<div class="wv-action-card">
       <div class="wv-action-title">待验收</div>
       ${teamManaged
-        ? `<p class="wv-note wv-note-danger">该任务属于进行中的团队步骤，测试与交叉审查尚未通过，请到「自主开发」控制台统一处理。</p>`
+        ? `<p class="wv-note wv-note-danger">${esc(teamManagedMessage)}</p>`
         : detailLoaded
         ? deliveryError
           ? `<p class="wv-note wv-note-danger">交付检查未通过：${esc(deliveryError)}</p>`

@@ -10,7 +10,7 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
  const root=dialog.querySelector('article')!,alert=dialog.querySelector('p')!;
  let projectId='',generation=0,timer=0,run:TeamSnapshot|undefined,stamp='',names:Record<string,string>={};
  function error(cause:unknown){
-  if(cause instanceof Error&&(cause as {launchCancelled?:boolean}).launchCancelled){alert.dataset.kind='info';alert.textContent='已取消本次启动确认：任务仍为未启动草稿，未派工';return;}
+  if(cause instanceof Error&&(cause as {launchCancelled?:boolean}).launchCancelled){alert.dataset.kind='info';alert.textContent='已取消本次操作确认，未提交新的执行';return;}
   delete alert.dataset.kind;alert.textContent=cause instanceof Error?cause.message:'无法加载团队状态';
  }
  function changed(id:string){window.dispatchEvent(new CustomEvent('apix:team-runs-changed',{detail:{projectId:id}}));}
@@ -55,6 +55,9 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
   const {tab,run:id,task,action}=button.dataset;
   if(button.hasAttribute('data-close'))return dialog.close();
   if(tab||id)return open({tab:tab as Open['tab'],teamRunId:id,projectId});
+  if(action==='global-stop'){
+   dialog.close();document.querySelector<HTMLButtonElement>('#global-emergency-stop')?.click();return;
+  }
   const current=run;if(!current)return;
   if(task){dialog.close();if(selected()!==projectId&&!await select(projectId))return;const detail={projectId,taskId:task};document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail,bubbles:true}));return;}
   if(!action)return;
@@ -66,9 +69,6 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
   if(action==='autonomy-config'){
    dialog.close();if(selected()!==projectId&&!await select(projectId))return;
    document.dispatchEvent(new CustomEvent('apix:team-setup',{detail:'autonomy'}));return;
-  }
-  if(action==='global-stop'){
-   dialog.close();document.querySelector<HTMLButtonElement>('#global-emergency-stop')?.click();return;
   }
   if(action==='revise')return open({projectId,tab:'create'},current);
   button.disabled=true;

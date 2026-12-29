@@ -474,19 +474,24 @@ test('启动预览：审查请求展示实际选出的审查者，无审查者�
   const agents=[
    {id:'runtime:pi',name:'Pi 作者',runtime:'pi',authorized:true,available:true,backend:'cli'},
    {id:'runtime:claude',name:'Claude 审',runtime:'claude',authorized:true,available:true,backend:'cli'},
+   {id:'runtime:claude2',name:'Claude 审二',runtime:'claude',authorized:true,available:true,backend:'cli'},
   ];
+  const modelOf=id=>id==='runtime:pi'?'m-author':id==='runtime:claude'?'m-a':'m-b';
   const make=(run)=>({row:(sql,...args)=>sql.includes('team_runs')?{body:JSON.stringify(run)}:sql.includes('FROM employees')?{name:agents.find(a=>a.id===args[0])?.name,runtime:agents.find(a=>a.id===args[0])?.runtime,enabled:1,deleted_at:null}:sql.includes('FROM projects')?{path:dir}:undefined,rows:()=>[]});
-  const deps={brake:{assertOpen(){},state:()=>({revision:0})},dataDir:dir,permissions:{get:()=>({mode:'full_access'}),decision:()=>'allow'},executorPolicy:{list:()=>agents.map(a=>({...a})),describe:()=>({authorized:true,available:true,backend:'cli'})},settings:()=>({backend:'cli'}),commandFor:()=>['pi'],acpProviders:{get:()=>undefined},profile:()=>({model:'m'}),provider:()=>({model:'m'}),flowContext:()=>null,assistantModel:()=>undefined};
-  const run={id:'run1',projectId:'p',fingerprint:'fp',revision:2,phase:'awaiting_decision',current:'1',scope:{employeeIds:['runtime:pi','runtime:claude'],roles:['correctness','tests'],budget:{currency:'CNY',capMinor:500,maxCalls:20}},steps:[{id:'1',employeeId:'runtime:pi',passed:false,taskId:'t1'}]};
+  const deps={brake:{assertOpen(){},state:()=>({revision:0})},dataDir:dir,permissions:{get:()=>({mode:'full_access'}),decision:()=>'allow'},executorPolicy:{list:()=>agents.map(a=>({...a})),describe:()=>({authorized:true,available:true,backend:'cli'})},settings:()=>({backend:'cli'}),commandFor:()=>['pi'],acpProviders:{get:()=>undefined},profile:id=>({model:modelOf(id)}),provider:id=>({model:modelOf(id)}),flowContext:()=>null,assistantModel:()=>undefined};
+  const run={id:'run1',projectId:'p',fingerprint:'fp',revision:2,phase:'awaiting_decision',current:'1',scope:{employeeIds:['runtime:pi','runtime:claude','runtime:claude2'],roles:['correctness','tests'],budget:{currency:'CNY',capMinor:500,maxCalls:20}},steps:[{id:'1',employeeId:'runtime:pi',passed:false,taskId:'t1'}]};
   const preview=createLaunchPreview(make(run),deps);
-  assert.deepEqual(preview('/api/team-runs/run1/decide',{action:'review'}).targets.map(t=>t.agent),['runtime:claude']);
+  assert.deepEqual(preview('/api/team-runs/run1/decide',{action:'review'}).targets.map(t=>t.agent),['runtime:claude','runtime:claude2']);
   const confirm=preview('/api/team-runs/run1/confirm',{});
-  assert.deepEqual(confirm.targets.map(t=>t.agent),['runtime:pi','runtime:claude']);
+  assert.deepEqual(confirm.targets.map(t=>t.agent),['runtime:pi','runtime:claude','runtime:claude2']);
   assert.match(confirm.targets[0].cost,/上限 ¥5\.00（500 分） · 最多 20 次/);
   assert.deepEqual(preview('/api/team-runs/run1/decide',{action:'relay',employeeId:'runtime:claude'}).targets.map(t=>t.agent),['runtime:claude']);
   const solo={...run,scope:{...run.scope,employeeIds:['runtime:pi']}};
   const blocked=createLaunchPreview(make(solo),deps)('/api/team-runs/run1/decide',{action:'review'}).targets;
   assert.equal(blocked.length,1);assert.equal(blocked[0].name,'独立审查者不足');assert.match(blocked[0].cost,/独立审查者不足/);
+  const pair={...run,scope:{...run.scope,employeeIds:['runtime:pi','runtime:claude']}};
+  const one=createLaunchPreview(make(pair),deps)('/api/team-runs/run1/decide',{action:'review'}).targets;
+  assert.equal(one.length,1);assert.equal(one[0].name,'独立审查者不足');assert.match(one[0].cost,/少于 2 名独立审查者/);
   const {formatBudgetMinor}=await import('../src/execution/launch-preview.mjs');
   assert.equal(formatBudgetMinor(500,'CNY'),'¥5.00（500 分）');
   assert.equal(formatBudgetMinor(250,'USD'),'2.50 USD（250 USD 最小单位）');
