@@ -56,6 +56,7 @@ export type PaletteItem =
         | {kind: 'view'; view: 'A' | 'B' | 'C' | 'IDE'}
         | {kind: 'page'; page: string}
         | {kind: 'click'; selector: string}
+        | {kind: 'team'; tab: 'create'|'runs'}
         | {kind: 'panel'; panel: 'files' | 'git' | 'process' | 'terminal'};
     };
 
@@ -82,6 +83,9 @@ export function buildPaletteActions(): PaletteItem[] {
     {id: 'view:B', title: '任务看板', subtitle: '按列查看与审批项目任务', keywords: 'view board kanban task 看板 任务 视图', badge: '视图', shortcut: 'Alt+2', action: {kind: 'view', view: 'B'}},
     {id: 'view:C', title: '代码审查', subtitle: '查看差异、暂存与提交', keywords: 'view review diff git 审查 差异 视图', badge: '视图', shortcut: 'Alt+3', action: {kind: 'view', view: 'C'}},
     {id: 'view:IDE', title: 'IDE 模式', subtitle: '在工作台内打开文件编辑器与终端', keywords: 'ide editor code terminal 编辑器 代码 IDE 视图', badge: '视图', shortcut: 'Alt+4', action: {kind: 'view', view: 'IDE'}},
+    {id: 'team:open', title: '打开自主开发', subtitle: '查看自主团队任务', keywords: '团队干活', badge: '导航', action: {kind:'team', tab:'runs'}},
+    {id: 'team:create', title: '新建自主团队任务', subtitle: '打开分工表单，手动确认', keywords: '自动分工 帮我做完这个功能', badge: '导航', action: {kind:'team', tab:'create'}},
+    {id: 'team:progress', title: '查看团队交叉审查与接力进度', subtitle: '查看审查、接力和恢复状态', keywords: '多人审查 交叉检查 互相审查 换人接着做 主动接力 异常自动恢复', badge: '导航', action: {kind:'team', tab:'runs'}},
     {id: 'action:arena', title: 'Arena 方案比较', subtitle: '多 Agent 隔离工作树并行比较与综合', keywords: 'arena compare parallel multi agent 并行 方案 比较 综合', badge: '操作', action: {kind: 'click', selector: '#sidebar-arena-open'}},
     {id: 'action:new-chat', title: '新建对话', subtitle: '在当前项目开始新主对话', keywords: 'new chat thread 新建 对话 会话', badge: '操作', action: {kind: 'click', selector: '#sidebar-quick-new'}},
     {id: 'action:add-project', title: '添加项目', subtitle: '绑定本地目录作为项目空间', keywords: 'add project folder 添加 项目 目录', badge: '操作', action: {kind: 'click', selector: '#sidebar-add-project'}},
@@ -150,6 +154,9 @@ function scoreItem(item: PaletteItem, words: string[], rawQuery: string): number
 
 // 只补充导航候选，不把输入拼成选择器或命令。
 const navigationIntents: [RegExp, string][] = [
+  [/新建自主团队任务|自动分工|帮我做完这个功能/, 'team:create'],
+  [/多人审查|交叉审查|交叉检查|互相审查|换人接着做|接力|异常自动恢复/, 'team:progress'],
+  [/自主开发|团队干活/, 'team:open'],
   [/验收|检查交付|交付成果|交付结果/, 'action:review'],
   [/(?:开|新建|创建|开始|发起|安排).{0,5}任务|布置工作/, 'action:start'],
   [/协作进度|多人协作/, 'page:coordinator'],

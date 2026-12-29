@@ -1,3 +1,4 @@
+import {mountTeamAutonomyHub,renderTeamCenter} from './team-autonomy-hub.js';
 import {buildSupersededSet, isTaskNeedsMine, taskStatusLabel} from './task-recovery-model.js';
 import {html} from './html.js';
 
@@ -104,9 +105,10 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
   dialog.id='agent-center';
   dialog.setAttribute('aria-labelledby','center-title');
   dialog.innerHTML=`<header><strong id="center-title">跨项目 任务中心</strong><button class="text-action" data-refresh>刷新</button><button class="text-action" data-close>关闭</button></header>
-    <div class="center-filters"><select data-center-project aria-label="按项目筛选"><option value="">全部项目</option></select><input type="search" data-center-search placeholder="搜索标题或摘要" aria-label="搜索任务或消息"><button type="button" class="outline-button" data-read-all hidden>全部已读</button></div>
+    <div class="center-filters"><select data-center-project aria-label="按项目筛选"><option value="">全部项目</option></select><input type="search" data-center-search placeholder="搜索标题或摘要" aria-label="搜索任务或消息"><button type="button" class="text-action" data-team-center>自主任务</button><button type="button" class="outline-button" data-read-all hidden>全部已读</button></div>
     <nav aria-label="中心视图"></nav><small role="status"></small><section aria-label="中心列表"></section><div class="toast" role="alert"></div>`;
   document.body.append(dialog);
+  mountTeamAutonomyHub();
   const filters=dialog.querySelector<HTMLDivElement>('.center-filters')!;
   const projectSelect=dialog.querySelector<HTMLSelectElement>('[data-center-project]')!;
   const searchInput=dialog.querySelector<HTMLInputElement>('[data-center-search]')!;
@@ -139,6 +141,7 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     }
     if(projectFilter&&!projects.has(projectFilter))projectFilter='';
     if(projectSelect.value!==projectFilter)projectSelect.value=projectFilter;
+    renderTeamCenter();
     const tabs=[running?`运行状态 · 执行中 ${running}`:'运行状态',pending?`审批与待办 ${pending}`:'审批与待办',unread?`消息 · 未读 ${unread}`:'消息'].map((label,i)=>html`<button class="${tab===i?'primary-button':'outline-button'}" aria-pressed="${tab===i}" data-tab="${i}" data-count="${[running,pending,unread][i]}">${label}</button>`).join('');
     if(nav.innerHTML!==tabs){
       const focused=nav.contains(document.activeElement);

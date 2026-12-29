@@ -806,13 +806,14 @@ dialog::backdrop, .editor-dialog::backdrop, .assistant-dialog::backdrop { backgr
 .confirm-dialog p { margin: var(--s-3) 0 0; color: var(--text-secondary); font-size: var(--fs-form); line-height: 1.75; }
 .task-details-dialog { width: min(1080px, calc(100vw - var(--s-6))); padding: 0; }
 .toast {
-  position: fixed; inset: auto auto var(--s-5) 50%; translate: -50% 0; z-index: var(--z-toast);
-  max-width: min(480px, calc(100vw - var(--s-6))); padding: var(--s-2) var(--s-4);
+  position: fixed; inset: auto auto var(--s-5) 50%; z-index: var(--z-toast);
+  box-sizing: border-box; width: max-content; max-width: min(560px, calc(100vw - 32px));
+  overflow-wrap: anywhere; padding: var(--s-2) var(--s-4);
   border-radius: var(--r-control); background: var(--text-primary); color: var(--surface);
   box-shadow: var(--shadow-3); font-size: var(--fs-form); opacity: 0; visibility: hidden;
   transition: opacity var(--dur-2) var(--ease-standard), transform var(--dur-2) var(--ease-standard), visibility var(--dur-2);
 }
-.toast.show { opacity: 1; visibility: visible; translate: -50% -4px; }
+.toast.show { opacity: 1; visibility: visible; }
 
 /* ---------- 13. 空态与错误 ---------- */
 .empty-card, .empty-state, .overview-placeholder {

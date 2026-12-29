@@ -379,3 +379,17 @@ body[data-navigation-open] #toast {
     display: none;
   }
 }
+
+.team-hub-overview {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  flex: none; min-width: 0; max-height: 32vh; overflow: auto;
+  margin-bottom: 8px; font-size: var(--fs-caption); color: var(--text-secondary);
+}
+.team-hub-list { display: grid; width: 100%; min-width: 0; }
+.team-hub-list button, [data-team-center] {
+  white-space: normal; overflow-wrap: anywhere; text-align: left; min-width: 0;
+}
+.team-hub-list button { display: block; padding: 6px; }
+.team-hub-list span { margin-right: 10px; }
+.team-hub-pending { font-weight: 700; color: var(--text-primary); }
+.team-hub-badge { align-self: flex-start; font-size: var(--fs-caption); }
