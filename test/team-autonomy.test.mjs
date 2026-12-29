@@ -670,6 +670,29 @@ test('运行时级限流暂停：排队任务显示恢复指引且不刷事件�
  r=await f.tick(r);assert.equal(r.reason,'');assert.equal(count('runtime-resume'),1);
  r=await f.tick(r);assert.equal(r.reason,'');assert.equal(count('runtime-resume'),1);
 });
+test('运行时恢复后任务已直接完成：下一次 tick 仍清空旧暂停原因并继续审查',async t=>{
+ const f=await restartFixture(t,{taskStates:['queued'],runtimePause:'429 供应商限流保护'});
+ let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+ assert.equal(r.phase,'running');assert.match(r.reason,/已检查额度，恢复新启动/);
+ // 模拟用户恢复运行时后队列任务自动跑完：解除暂停前状态已是 completed，下一次 tick 不会进入活动状态分支。
+ f.db.prepare("UPDATE runtime_pauses SET paused=0 WHERE project_id='p' AND runtime='pi'").run();
+ f.db.prepare("UPDATE tasks SET status='completed' WHERE id='t0'").run();
+ f.db.prepare("INSERT INTO runs(id,task_id,status,exit_code,ended_at,runtime) VALUES('t0','t0','completed',0,?,'pi')").run(new Date().toISOString());
+ r=await f.tick(r);
+ assert.equal(r.reason,'');assert.equal(r.steps[0].passed,true);
+ const count=type=>f.row("SELECT COUNT(*) n FROM team_events WHERE run_id=? AND json_extract(body,'$.type')=?",r.id,type).n;
+ assert.equal(count('runtime-resume'),1);
+ r=await f.tick(r);assert.equal(r.phase,'awaiting_delivery');assert.equal(r.reason,'');
+ assert.equal(count('runtime-resume'),1);
+});
+test('运行时暂停仍在时不误清空暂停原因',async t=>{
+ const f=await restartFixture(t,{taskStates:['queued'],runtimePause:'429 供应商限流保护'});
+ let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+ const paused=r.reason;
+ for(let i=0;i<2;i++){r=await f.tick(r);assert.equal(r.reason,paused);}
+ const count=f.row("SELECT COUNT(*) n FROM team_events WHERE run_id=? AND json_extract(body,'$.type')='runtime-resume'",r.id).n;
+ assert.equal(count,0);
+});
 test('控制台：时间线员工 UUID 显示姓名',async()=>{
  const {consoleView}=await import('../dist/web/team-autonomy-console.js');
  const uuid='11111111-1111-4111-8111-111111111111';

@@ -320,12 +320,14 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   if(action)return dispatch(run,step,action,signal);
   if(!step.taskId)return;
   const status=execution.status(step.taskId,run.projectId),{state}=status;
+  // 暂停已解除时必须在任何状态分支前清理旧提示：恢复后队列快速跑完时 state 已是 completed，原分支不会进入。
+  if(!status.runtimePause&&run.reason.startsWith('执行器运行时 ')&&run.reason.includes('已检查额度，恢复新启动')){
+   run.reason='';repo.save(run,'runtime-resume','');
+  }
   if(['running','queued','starting','awaiting_approval'].includes(state)){
    if(status.runtimePause){
     const msg=`执行器运行时 ${status.runtimePause.runtime} 已被限流安全暂停，当前任务在排队等待、不会自动启动。请点击「前往恢复运行时」到设置页点「已检查额度，恢复新启动」，恢复后队列会自动继续执行。`;
     if(run.reason!==msg){run.reason=msg;repo.save(run,'runtime-pause-wait',run.reason);}
-   }else if(run.reason.startsWith('执行器运行时 ')&&run.reason.includes('已检查额度，恢复新启动')){
-    run.reason='';repo.save(run,'runtime-resume','');
    }
    return;
   }
