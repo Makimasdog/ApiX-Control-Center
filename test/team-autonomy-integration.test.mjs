@@ -11,9 +11,10 @@ test('急停同步撤销两套退避和旧队列，解除不重放',async t=>{
  for(const state of ['queued','failed']){
   const f=await fixture(t,{state,incident:'503'});let r=await f.start();r=await f.tick(r);r=await f.tick(r);
   if(state==='failed')assert.equal(f.r.pending(r.id).status,'planned');
-  const stop=f.globalStop.stop();r=f.r.get(r.id);assert.equal(r.phase,'paused');await assert.rejects(f.send(r,'resume'));
+  const stop=f.globalStop.stop();r=f.r.get(r.id);assert.equal(r.phase,'paused');
+  r=await f.send(r,'resume');assert.equal(r.phase,'paused');assert.match(r.reason,/全局急停尚未解除，请先恢复全局调度/);
   assert.equal(f.row("SELECT COUNT(*) n FROM fixture_attempts WHERE status='planned'").n,0);assert.equal(f.r.pending(r.id),undefined);
-  f.globalStop.resume(stop.revision);await f.send(r,'resume');await f.tick(r);assert.equal(f.launches.length,1);assert.equal(f.pumped.length,0);
+  f.globalStop.resume(stop.revision);r=await f.send(r,'resume');assert.equal(r.phase,'running');r=await f.tick(r);assert.equal(f.launches.length,2);assert.equal(f.pumped.length,0);
  }
 });
 test('交付汇总保留失败与未知金额，知情决定才能交付',async t=>{

@@ -6,7 +6,7 @@
 .team-ui button:disabled{opacity:.5;cursor:default}
 .team-drawer{display:none}
 .team-lab{margin:0;background:#f0f5f2;color:#193832}
-.team-ui{box-sizing:border-box;width:min(92vw,820px);margin:auto;overflow-wrap:anywhere;font:15px/1.65 system-ui,sans-serif}
+.team-ui{box-sizing:border-box;width:min(92vw,820px);margin:auto;overflow-wrap:anywhere;font:15px/1.65 system-ui,sans-serif;color-scheme:light}
 main.team-ui{padding-block:36px}
 .team-ui header{padding:38px 0 10px}
 .team-ui small{color:#126458;font-weight:750;letter-spacing:.08em}

@@ -8,7 +8,7 @@ export function autonomyWarning(policy:{enabled?:boolean;checks?:unknown[]}|null
  return policy?.enabled===true&&Array.isArray(policy.checks)&&policy.checks.length>0?'':autonomyPrecheckHint;
 }
 export function reviewerSelectionWarning(employeeCount:number,roleCount:number){
- if(employeeCount<3)return `已授权执行器仅 ${employeeCount} 名：交叉审查会排除当前作者，确认后可能因独立审查者不足转人工。建议连同作者至少勾选 3 名成员（含 2 名可用的 claude/pi 审查成员）。`;
+ if(employeeCount<3)return `当前已勾选 ${employeeCount} 名执行器（建议 1 名作者 + 2 名审查者共至少 3 名）：交叉审查会排除当前作者，确认后可能因独立审查者不足转人工。建议连同作者至少勾选 3 名成员（含 2 名可用的 claude/pi 审查成员）。`;
  const available=employeeCount-1;
  if(roleCount>available)return `审查视角（${roleCount} 项）多于可用审查者（${available} 名），请减少视角或增加执行器勾选。`;
  return '';
