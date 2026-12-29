@@ -332,7 +332,7 @@ export function createTaskRecoveryActions(deps) {
     if (structured) {
       const noRepo = git?.isRepo === false && (git.reason === 'not_repo' || (!git.reason && !git.error));
       const complete = git?.isRepo === true && !git.error && Array.isArray(git.conflicts);
-      const unverified = task.workspace_path ? delivery.inspection?.truncated : git?.truncated || !(noRepo || complete);
+      const unverified = task.workspace_path ? delivery.inspection?.truncated : git?.probeFailed || git?.truncated || !(noRepo || complete);
       if (unverified) fail('无法完整核实 Git 状态，请人工检查工作区后重新预览', 'RELAY_GIT_UNVERIFIED', 409);
     }
     if (structured && (state.conflicts.length || delivery.inspection?.conflicts?.length || git?.conflicts?.length)) {

@@ -1,16 +1,18 @@
 import {redactHandoffText} from '../../agents/session-handoff.js';
 import type {HandoffSummary, RelayEvidence, Signal, StructuredPlan} from './types.js';
 
-// 路径从盘符或目录开头整体替换，避免留下用户名。先处理赋值，防止旧规则只遮住引号内的第一个词。
-const credentialPath = /(?<![^\s"'`<>，；：=:(])(?:[a-z]:)?(?:[^\s"'`<>，；：=\/\\]*[\/\\])*(?:\.ssh[\/\\]id_[^\s"'`<>]+|\.aws[\/\\]credentials\b|\.config[\/\\]gcloud\b(?:[\/\\][^\s"'`<>]*)?|\.?kube[\/\\]config\b|\.(?:npmrc|netrc)\b)/gi;
-const assignment = /(?:\b[\w.-]+["']?\s*=|\b[\w.-]*(?:token|password|passwd|secret|authorization|key|cookie)["']?\s*[:：]|\b(?:bearer|basic|token|api[_-]?key)\s+|(?:密码|口令|密钥|令牌|凭据)(?:\s*[:：=]|\s+))\s*("[^"\r\n]*"|'[^'\r\n]*'|(?:Bearer\s+|Basic\s+)?[^\s,，;；]+)/gi;
+// 盘符前可紧接中文，目录允许空格。用凭据文件后缀限定终点，保留后续说明。
+const credentialPath = /(?:(?<![A-Za-z0-9:])[a-z]:[\\/](?:[^\\/\r\n"'，。；：<>:]*[\\/])*|(?<![^\s"'<>，；：=:(])(?:[^\s"'<>，；：:=\/\\]*[\/\\])*)(?:\.ssh[\/\\]id_[^\s\/\\"'，。；）)<>]+|\.aws[\/\\]credentials\b|\.config[\/\\]gcloud\b(?:[\/\\][^\s"'<>]*)?|\.?kube[\/\\]config\b|\.(?:npmrc|netrc)\b)/gi;
+const assignment = /(?:(?<![\w-])([A-Za-z_]\w*)\s*=|\b[\w.-]*(?:token|password|passwd|secret|authorization|key|cookie)["']?\s*[:：]|\b(?:bearer|basic|token|api[_-]?key)\s+|["'“‘＂＇]?(密码|口令|密钥|令牌|凭据)["'”’＂＇]?(?:\s*[:：=]|\s+))\s*("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|“[^”\r\n]*”|‘[^’\r\n]*’|＂[^＂\r\n]*＂|＇[^＇\r\n]*＇|(?:Bearer\s+|Basic\s+)?[^\s,，;；]+)/gi;
 
 export function redactRelayText(text:string) {
   let count = 0;
   const masked = text.replace(credentialPath,()=>{
     count++;
     return '[凭据路径已隐藏]';
-  }).replace(assignment,(match,value:string)=>{
+  }).replace(assignment,(match,key:string|undefined,chinese:string|undefined,value:string)=>{
+    if (key && !/^[A-Z_][A-Z0-9_]*$/.test(key) && !/key|token|secret|pass|pwd|credential|auth|cookie/i.test(key)) return match;
+    if (chinese && /^(?:[\p{Script=Han}]+[。！？]?|password)$/iu.test(value)) return match;
     if (value === '<redacted>' || value === '[凭据路径已隐藏]') return match;
     count++;
     return '<redacted>';

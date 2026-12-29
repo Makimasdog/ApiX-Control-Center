@@ -96,7 +96,7 @@
 | 本地 HTTP 回归夹具 | active | [local-fetch](../test/local-fetch.mjs)、[service-diagnostics](../test/service-diagnostics.mjs) | `npm test`（service-diagnostics、coordinator、npm-http 等） | [2026-10-25-生产Git与扫描异步化及自审](../协作/归档/2026-10/2026-10-25-生产Git与扫描异步化及自审.md) ；[CI 路径与 watchdog 自审](../协作/审查/2026-10/2026-10-29-CI长短路径与取消清理watchdog自审.md)（本地定向 40 项通过，远程 CI 待执行） | 默认关闭连接、不重放写入；协调夹具启动 30 秒、等待按实际总时限；生产持久连接另有慢 Git/大目录回归 |
 | 文档与本地产物管理 | active | [目录结构](目录结构.md)、[文档导航](README.md)、[Code Wiki](CodeWiki/README.md) | Markdown 链接存在性、源码事实/行号核验、`git diff --cached --check`；归档脚本 `-WhatIf`、占用失败回归与实跑；历史夹具仅语法通过 | [Code Wiki 代码结构文档复核自审](../协作/审查/2026-10/2026-10-30-CodeWiki代码结构文档自审.md)；[整理自审](../协作/审查/2026-10/2026-10-28-文档与临时产物整理自审.md) | 本机临时归档不提交 Git；保留桌面打包与占用目录；Code Wiki 需随源码、导出、路由和表结构变化维护；历史复验夹具未适配当前鉴权；旧脚本仍可能生成 `.tmp-*`，用归档脚本收拢 |
 | 工程静态检查（ESLint/check） | active | [开发约定](开发约定.md)（开发与验证） | `npm run build`、`npm run check`；当前 `package.json` `test` / `test:coverage` 显式清单各含 120 个测试文件（全库 `test/*.test.mjs` 共 124 个） | [ESLint 工作树隔离与全量回归自审](../协作/审查/2026-11/2026-11-16-ESLint工作树隔离与全量回归自审.md)；[控制面拆分自审](../协作/2026-12-13-控制面拆分自审.md) | lint 忽略 `.agents/**` 嵌套工作树并钉住 `tsconfigRootDir`；真实 Codex CLI 用例默认跳过（环境变量门控）；12-13 重构后 Node 24 四路重跑 119 文件 871 通过/0 失败/1 跳过（随后合入 `http-handler` 增至 120 文件）；全量通过不代表真实模型、安装包或长期运行验收 |
-| 主动接力 | beta | [主动接力](主动接力.md) | `node --test test/team-relay.test.mjs` | [主动接力自审](../协作/审查/2026-12/2026-12-29-beta13主动接力自审.md) | 待集成挂载，强制约束含敏感值时拒绝，混合故障、余量或 Git 未核实须人工处理 |
+| 主动接力 | beta | [主动接力](主动接力.md) | `node --test test/team-relay.test.mjs` | [主动接力自审](../协作/审查/2026-12/2026-12-29-beta13主动接力自审.md) | 待集成挂载，敏感约束拒绝，认证或混合故障、预算余量或 Git 探测未核实须人工处理。Git 状态须传原对象 |
 
 ## 维护规则
 

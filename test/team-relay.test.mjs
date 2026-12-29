@@ -1,8 +1,14 @@
 import test from 'node:test';
-import {execFileSync} from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import childProcess,{execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createTaskRecoveryActions} from '../src/coordination/task-recovery-actions.mjs';
-import {relayPreview} from '../src/coordination/task-relay.mjs';
+import {mkdtempSync, mkdirSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createProjectGit} from '../src/projects/project-git.mjs';
+import {redactRelayText} from '../dist/src/coordination/team-relay/handoff.js';
+import {mandatoryRelayContext,relayPreview} from '../src/coordination/task-relay.mjs';
 import {classifySignal} from '../dist/src/coordination/team-relay/signals.js';
 import {recommendRelay,prepareRelay} from '../dist/src/coordination/team-relay/service.js';
 import {createTeamRelayRoutes} from '../dist/src/coordination/team-relay/routes.js';
@@ -175,7 +181,7 @@ const sensitive=/demo(?:User|Pwd|Pass|Cred|Key|Token|Secret|Env|Bearer|Cookie|Fi
 
 function recoveryFixture(gitStatus=async()=>({isRepo:false,reason:'not_repo'})) {
   const task={id:'t',employee_id:'source',project_id:'p',status:'failed',conversation_id:'chat',prompt:'继续任务',runtime:'pi'};
-  const created=[];
+  const created=[], recovered=[];
   const actions=createTaskRecoveryActions({
     row(sql){
       if(sql.includes('FROM tasks t')) return task;
@@ -185,11 +191,12 @@ function recoveryFixture(gitStatus=async()=>({isRepo:false,reason:'not_repo'})) 
     },rows:()=>[],isManagedActive:()=>false,gitStatus,
     inspectTaskDelivery:async()=>({recoveryFingerprint:'stable'}),
     permissions:{get:()=>({mode:'full_access'}),decision:()=> 'allow'},
+    recoverTask:async(...args)=>{recovered.push(args);},
     relayContext:async()=>task.mandatory ?? '',createTask:input=>{created.push(input);return {taskId:'new'};},
     now:()=>'',db:{prepare:()=>({run(){}})},changeBus:{emit(){}},
   });
   const input={teamRelay:true,employeeId:'target',executorVersion:0,action:'relay-preview'};
-  return {task,created,preview:()=>actions.perform('t',input),
+  return {task,created,recovered,actions,preview:()=>actions.perform('t',input),
     send:(fingerprint,draft)=>actions.perform('t',{...input,action:'relay',authorized:true,draft,fingerprint})};
 }
 
@@ -275,4 +282,125 @@ test('Git 读取失败、空结果、截断及上级仓库不可交接，明确�
     await assert.rejects(h.send(good.fingerprint,'继续'),{code:'RELAY_GIT_UNVERIFIED'});
   }
   assert.equal(h.created.length,0);
+});
+
+const positive = [
+  '{"密码":"FakePass12345"}','{"密码"："FakePass12345"}',"'口令': 'Fake Pass 123'",'“令牌”：“Fake Pass 123”',
+  '‘凭据’：‘Fake Pass 123’','＂密钥＂：＂Fake Pass 123＂','密码：FakePass123', '密码 "Fake Pass 123"',
+  '私钥在C:\\Users\\FakeAlice\\.ssh\\id_ed25519','C:\\Users\\Fake John Doe\\.ssh\\id_rsa',
+  '私钥在D:\\Users\\Fake John Doe\\.aws\\credentials','CUSTOM_KEY=FakePass123','AUTH_VALUE=FakePass123',
+  'MY_PWD=FakePass123','custom_credential=FakePass123','pass_value=FakePass123','SECRET_TOKEN=FakePass123',
+  '密码："虚构中文值"','＇密码＇：＇Fake Pass 123＇','/home/FakeUser/.config/gcloud/credentials.db',
+];
+const negative = [
+  '请检查密码字段，勿记录实际值。','保留密码字段的校验逻辑','请核查密码字段是否为空','重置密码后请重新登录',
+  '不得将密码写入日志','请确认 密码 字段不回显','请实现密码：长度校验','请核对 API key 的权限',
+  '保持原有行为，补齐测试','执行 npm test -- --workers=2','foo=bar','密码：不为空',
+  '密码：字段类型','口令：格式要求','令牌：是否非空','凭据：规则','密钥：校验','密码 password',
+  '请对密码做长度检查','只修改测试文件','运行 npm test','保留所有现有改动','不要写入生产环境','执行 --reporter=dot',
+];
+const contextFor=constraints=>mandatoryRelayContext({requirements:{scope:'本地测试',constraints},policy:'allow',instructions:[]});
+const leak=/Fake|John Doe|虚构中文值|id_ed25519|id_rsa|\.aws|\.ssh|gcloud/i;
+
+test('正例矩阵和组合输入经实际预览、编辑与 createTask 所有参数均无残留',async()=>{
+  const h=recoveryFixture();
+  const {deps}=fixture();
+  const wired={...deps,getState:h.actions.getState,perform:h.actions.perform,executorPolicy:{...deps.executorPolicy,
+    list:()=>[{id:'target',name:'目标',version:0,available:true,authorized:true}]}};
+  for(const [i,text] of [...positive,positive.join('\n')].entries()){
+    const masked=redactRelayText(text);
+    assert.equal(masked.count,i===positive.length?positive.length:1,'replacement '+i);
+    assert.equal(leak.test(masked.text),false,'mask '+i);
+    if (text.includes('\\Users\\') && i < positive.length) {
+      assert.equal(masked.text,(text.startsWith('私钥在')?'私钥在':'')+'[凭据路径已隐藏]');
+    }
+    h.task.prompt=text;
+    h.task.plan_id='plan';
+    h.task.mandatory=contextFor('只修改本地文件');
+    const plan=await prepareRelay(request,wired);
+    assert.equal(plan.kind,'relay');
+    assert.equal(leak.test(JSON.stringify(plan)),false,'preview '+i);
+    await h.send(plan.fingerprint,plan.draft+'\n'+text);
+    assert.equal(h.recovered.length,i+1);
+    assert.equal(leak.test(JSON.stringify(h.recovered[i])),false,'recoverTask '+i);
+    h.task.plan_id=null;
+    const direct=await prepareRelay(request,wired);
+    assert.equal(direct.kind,'relay');
+    await h.send(direct.fingerprint,direct.draft+'\n'+text);
+    assert.equal(h.created.length,i+1);
+    assert.equal(leak.test(JSON.stringify(h.created[i])),false,'createTask '+i);
+    h.task.plan_id='plan';
+    try {h.task.mandatory=contextFor(text);} catch(error) {
+      assert.match(error.message,/强制约束含敏感内容/);
+      h.task.mandatory=text;
+    }
+    assert.equal((await prepareRelay(request,wired)).kind,'manual_required');
+    await assert.rejects(h.send(plan.fingerprint,'继续'),{code:'RELAY_SENSITIVE_CONTEXT'});
+  }
+});
+
+test('正常约束矩阵逐字保留，命令行参数和中文说明可预览',async()=>{
+  const h=recoveryFixture();h.task.plan_id='plan';
+  const {deps}=fixture();
+  for(const [i,text] of negative.entries()){
+    assert.deepEqual(redactRelayText(text),{text,count:0},'normal '+i);
+    h.task.prompt=text;
+    h.task.mandatory=contextFor(text);
+    const plan=await prepareRelay(request,{...deps,perform:()=>h.preview()});
+    assert.equal(plan.kind,'relay');
+    assert.equal(plan.mandatory,h.task.mandatory);
+    assert.ok(plan.draft.includes(text));
+  }
+});
+
+test('认证与权限失败优先于限流和连续供应方错误，版本号不触发拒绝',async()=>{
+  const {deps,evidence}=fixture();
+  for(const error of ['HTTP 429 authentication failed','provider error HTTP 401','provider error HTTP 403',
+    'provider error permission_denied','HTTP 503 HTTP 401','HTTP 429 invalid api key','HTTP 429 unauthorized',
+    'provider error forbidden','provider error access denied','HTTP 429 auth_failed']){
+    evidence.error=error;evidence.previousError=error;
+    const result=await prepareRelay(request,deps);
+    assert.equal(result.kind,'manual_required',error);
+    assert.equal(result.requiresConfirmation,true);
+  }
+  evidence.error='provider error v1.401.2';evidence.previousError='provider error v403';
+  assert.equal((await prepareRelay(request,deps)).requiresConfirmation,false);
+  evidence.previousError='provider error HTTP 401';
+  assert.equal((await prepareRelay(request,deps)).kind,'manual_required');
+});
+
+test('真实项目 Git 探测区分失败与明确非仓库，普通接口保持原格式',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'relay-probe-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const path=join(root,'project'),dataDir=join(root,'data');mkdirSync(path);mkdirSync(dataDir);
+  const config={project:()=>({path}),permissions:{get:()=>({mode:'full_access'})},dataDir};
+  let fault;
+  const original=childProcess.execFile;
+  const fake=t.mock.method(childProcess,'execFile',(file,args,options,done)=>{
+    assert.equal(file,'git');assert.ok(args.includes('rev-parse'));
+    if(fault==='real') return original(file,args,{...options,env:{...options.env,GIT_CEILING_DIRECTORIES:root,LC_ALL:'C'}},done);
+    queueMicrotask(()=>done(fault ? Object.assign(new Error('fixture'),fault) : null,'',fault?.stderr ?? ''));
+    return {};
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{fake.mock.restore();syncBuiltinESMExports();});
+  const git=createProjectGit(config);
+  const h=recoveryFixture(id=>git.getStatus(id));
+  const stderr='fatal: not a git repository (or any of the parent directories): .git';
+  fault={code:128,stderr};
+  const good=await h.preview();
+  const ordinary=JSON.stringify(await git.getStatus('p'));
+  for(fault of [{code:'ETIMEDOUT'},{code:'ENOENT'},{code:1,stderr},{code:128,stderr:'fatal: access denied'},null]){
+    const status=await git.getStatus('p');
+    assert.equal(status.reason,'not_repo');
+    assert.equal(JSON.stringify(status),ordinary);
+    assert.equal(status.probeFailed,true);
+    await assert.rejects(h.preview(),{code:'RELAY_GIT_UNVERIFIED'});
+    await assert.rejects(h.send(good.fingerprint,'继续'),{code:'RELAY_GIT_UNVERIFIED'});
+  }
+  assert.equal(h.created.length,0);
+  fault='real';
+  const status=await git.getStatus('p');
+  assert.equal(status.reason,'not_repo');assert.ok(!status.probeFailed);
+  assert.ok((await h.preview()).fingerprint);
 });
