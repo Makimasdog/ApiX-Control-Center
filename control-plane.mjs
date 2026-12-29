@@ -68,6 +68,7 @@ import { createProjectGitHub } from './src/projects/project-github.mjs';
 import { createSessionHandoffService } from './dist/src/agents/session-handoff.js';
 import { createSshWorkspaceService } from './dist/src/projects/ssh-workspace.js';
 import { createProjectService } from './src/projects/project-service.mjs';
+import {registerTeamAutonomy} from './src/coordination/team/register.mjs';
 import {createTaskService} from './src/execution/task-service.mjs';
 import {createTaskRecoveryActions} from './src/coordination/task-recovery-actions.mjs';
 import { createDirectorService } from './src/coordination/director-service.mjs';
@@ -163,6 +164,7 @@ import {createGlobalStop} from './src/execution/global-stop.mjs';
 import {createLaunchPreview} from './src/execution/launch-preview.mjs';
 const store = { db, row, rows, now };
 export const globalStop=createGlobalStop(store,{
+  pauseTeams:()=>teamAutonomy.pauseAll(),
   stopRun:id=>stopRun(id),assistant:()=>assistant,chat:()=>directChat,recordTask:(...args)=>coordinator.recordTask(...args),pump:()=>pumpTasks(),
 });
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
@@ -1370,7 +1372,7 @@ async function askPiEmployee(prompt,consultation) {
     const prepared=agentProviders.prepare(consultation.employeeId,'pi',process.env,managerApiKeys());
     const env=piShellEnvironment(prepared.env);
     const child=spawn(command.executable,[...command.prefix,'--mode','rpc','--no-session','--no-extensions','--no-tools','--no-skills','--no-prompt-templates','--no-context-files',...(prepared.provider?prepared.args:consultation.model?['--model',consultation.model]:[])],{cwd:consultation.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
-    globalStop.watchChild(child);
+    (consultation.watchChild??globalStop.watchChild)(child);
     let raw='',answer='',stderr='',settled=false,failed=false,finished=false;const decoder=new TextDecoder();
     child.stderr.setEncoding('utf8');
     const timer=setTimeout(()=>{failed=true;child.kill();},90000);
@@ -1561,6 +1563,7 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   scopedEmployee,
   employees: availableAgentConnections,
   assertDirectExecution(task) {
+    teamAutonomy.assertTask(task);
     if (arenaService?.assertArenaExecution(task)) return true;
     if (!assertAgentSessionExecution(task) && !assertAcpDirectExecution(task)) return assertBotItemExecution(task) || assertFlowBuilderExecution(task);
     // 只有策略自动批准的会话带版本授权，人工审批仍走原有校验。
@@ -1601,7 +1604,7 @@ setInterval(() => {
     try { run(); } catch { process.stderr.write(`Agent ${name}失败，其余监督继续；请核对任务状态。\n`); }
   }
 }, supervisionTickMs).unref();
-setInterval(() => {if(globalStop.paused())return;void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
+setInterval(() => {if(globalStop.paused())return;teamAutonomy.tick();void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
 setInterval(() => {if(globalStop.paused())return;void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
 // 决策门：先投递到期提醒，再做过期回收与失联检测；任一步失败不影响其他监督器
 setInterval(() => {
@@ -2405,7 +2408,7 @@ async function relayContext(task, employeeId) {
   });
 }
 
-const taskRecoveryActions=createTaskRecoveryActions({
+const recoveryDeps={
   db,row,rows,now,permissions,runtimeController,scheduling,decisionGates,changeBus,
   isManagedActive:id=>!!id&&(running.has(id)||preparingRuns.has(id)||runtimeController.isActive(id)),
   createTask:(input,linkSource)=>linkSource
@@ -2418,7 +2421,23 @@ const taskRecoveryActions=createTaskRecoveryActions({
   appendMessageEvent:(...args)=>appendMessageEvent(...args),
   scheduleDependents:(id)=>scheduleDependents(id),
   pumpTasks:()=>pumpTasks(),
-});
+};
+const taskRecoveryActions=createTaskRecoveryActions(recoveryDeps);
+export const teamAutonomy=await registerTeamAutonomy({...store,executorPolicy,globalStop,permissions,launchPreview,projectGit,redact,decisionGates,coordinator,scheduling,
+  autonomy,taskService:{createAgentSessionTurn,resolveApproval,stopRun},recordTask:recoveryDeps.recordTask,taskRecoveryActions,
+  reviewModel:(id,runtime)=>agentProviders.prepare(id,runtime,process.env,managerApiKeys()).provider?.model||scheduling.profile(id).model||undefined,
+  async consultReviewer({employeeId,runtime,model,prompt},signal){
+    signal.throwIfAborted();globalStop.assertOpen();
+    const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});
+    const watchChild=child=>{
+      globalStop.watchChild(child);
+      const stop=()=>child.kill();signal.addEventListener('abort',stop,{once:true});
+      child.once('close',()=>signal.removeEventListener('abort',stop));
+    };
+    const answer=runtime==='pi'?await askPiEmployee(prompt,{employeeId,cwd,model,watchChild}):await consultClaude(commandFor(runtime),prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,runtime,process.env,managerApiKeys()),watchChild);
+    signal.throwIfAborted();return answer;
+  },
+  relayService:createTask=>createTaskRecoveryActions({...recoveryDeps,createTask})});
 export const taskRecoveryState=id=>taskRecoveryActions.getState(id);
 export const taskRecoveryAction=(id,input)=>taskRecoveryActions.perform(id,input);
 

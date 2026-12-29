@@ -101,6 +101,7 @@
 | 团队异常恢复 | beta | [自主异常恢复](自主异常恢复.md) | 构建后运行 `node --test --test-concurrency=1 test/team-recovery.test.mjs` | [异常恢复自审](../协作/审查/2026-12/2026-12-29-beta13异常恢复自审.md) | 双连接版本屏障与混合信号回归；领取须独立事务并显式确认原运行退出，执行前由编排层复核双版本、授权与预算 |
 | 自主协作进度与入口 | beta | [入口与计数口径](自主协作进度与入口.md) | `node --test test/team-autonomy-hub.test.mjs`、`node scripts/verification/verify-beta13-hub.mjs` | [beta.13 协作入口自审](../协作/审查/2026-12/2026-12-29-beta13协作入口自审.md) | 本地替身验证事件、慢项目隔离、筛选同步与退避。持续失败仍有浏览器网络提示，控制台落点待集成验证 |
 | 主动接力 | beta | [主动接力](主动接力.md) | `node --test test/team-relay.test.mjs` | [主动接力自审](../协作/审查/2026-12/2026-12-29-beta13主动接力自审.md) | 待集成挂载，敏感约束拒绝，认证或混合故障、预算余量或 Git 探测未核实须人工处理。Git 状态须传原对象 |
+| Beta.13 自主开发模式 | beta | [自主开发模式](自主开发模式.md) | `node scripts/verification/verify-beta13-autonomy.mjs --tests`、`node scripts/verification/verify-beta13-autonomy.mjs --regression`、`node scripts/verification/verify-beta13-autonomy.mjs` | [自主开发自审](../协作/审查/2026-12/2026-12-29-beta13自主开发自审.md) | 人工接力绑定交接预览，费用未知且设有金额上限时暂停。服务重启对账后停在待决定，需 `/resume` 核实恢复；自动接力已用真实恢复与接力模块在隔离夹具联调，四线整包联调待集成。 |
 
 ## 维护规则
 

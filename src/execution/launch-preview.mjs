@@ -5,8 +5,20 @@ import {realpathSync} from 'node:fs';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,executorPolicy,settings,commandFor,acpProviders,profile,provider,flowContext,assistantModel}) {
+  function reviseScope(body) {
+    const scope=body?.plan?.scope;
+    if(!scope||typeof scope!=='object'||Array.isArray(scope)||!Array.isArray(scope.employeeIds))throw Object.assign(new Error('请重新提交完整的团队计划参数'),{statusCode:400});
+    return scope;
+  }
   function targets(path,body) {
     const [, ,group,id,section,key,action] = path.split('/').map(decodeURIComponent);
+    if(group==='team-runs'){
+      const record=row('SELECT body FROM team_runs WHERE id=?',id);
+      if(!record)return [];
+      const run=JSON.parse(record.body),scope=section==='revise'?reviseScope(body):run.scope;
+      if(!Array.isArray(scope.employeeIds)||scope.employeeIds.some(employee=>typeof employee!=='string'||!employee.trim()))throw Object.assign(new Error('请重新提交完整的团队计划参数'),{statusCode:400});
+      return scope.employeeIds.map(employee_id=>({employee_id,project_id:run.projectId,team:run.fingerprint,revision:run.revision,phase:run.phase,budget:scope.budget}));
+    }
     if (group==='assistant') {
       const session=row('SELECT id,project_id,version,status,work_mode FROM assistant_sessions WHERE id=? AND archived_at IS NULL AND deleted_at IS NULL',section);
       return session?[{...session,assistant:true,review:key==='delivery-review'}]:[];
@@ -61,7 +73,8 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     const command = config.backend==='acp' ? acpProviders.get(agent) : commandFor(runtime);
     const route = provider(agent,runtime);
     const person = profile(agent);
-    const root = realpathSync.native(source.path);
+    let root;
+    try{root=realpathSync.native(source.path);}catch{throw Object.assign(new Error('项目目录不可用，请重新选择'),{statusCode:409});}
     const access = executorPolicy.describe(project,{id:agent,name:employee.name,runtime:employee.runtime});
     const authorized = access.authorized && access.available && runtime===employee.runtime && access.backend===config.backend;
     if (task.consultation) {
@@ -79,10 +92,13 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     const taskLimits = limits ?? (typeof stored==='string' ? JSON.parse(stored) : stored);
     const view = {authorized,taskSummary:task.approval_summary,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
       cost:task.estimate_minor != null ? `${task.estimate_minor} ${task.budget_currency}（最小货币单位，估算）` : '费用未知，可能按用量收费'};
+    if(task.budget)view.cost+=' · '+(task.budget.capMinor==null?'无硬金额上限':'上限 '+task.budget.capMinor+' '+task.budget.currency+'（最小单位）')+' · 最多 '+task.budget.maxCalls+' 次';
     if (flow?.costLimitMinor!=null) view.cost+=` · 节点费用上限（${flow.currency} 最小货币单位）${flow.costLimitMinor}`;
     return {view,signature:digest([task,employee,access,view,config,command,route,person,permissions.get(project),permissions.get(project,agent)])};
   }
-  return function preview(path,body) {
+  preview.identity=(project_id,employee_id)=>describe({project_id,employee_id},{}).signature;
+  return preview;
+  function preview(path,body) {
     brake.assertOpen();
     const list = targets(path,body).map(task=>describe(task,body));
     if (!list.length) throw new Error('找不到可预览的执行目标，请刷新');
