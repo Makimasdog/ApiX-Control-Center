@@ -74,7 +74,7 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     const route = provider(agent,runtime);
     const person = profile(agent);
     let root;
-    try{root=realpathSync.native(source.path);}catch{throw Object.assign(new Error('项目目录不可用，请重新选择'),{statusCode:409});}
+    try{root=realpathSync.native(source.path);}catch(error){throw Object.assign(new Error('项目目录不可用，请重新选择'),{statusCode:409,code:error?.code});}
     const access = executorPolicy.describe(project,{id:agent,name:employee.name,runtime:employee.runtime});
     const authorized = access.authorized && access.available && runtime===employee.runtime && access.backend===config.backend;
     if (task.consultation) {
