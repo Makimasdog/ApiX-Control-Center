@@ -47,6 +47,7 @@ export function createTaskScheduler({ db, row, rows, now, launch, paused=()=>fal
     const candidate=row('SELECT * FROM tasks WHERE id=?',id);
     // 只处理排队中或待审批状态的任务
     if(!candidate || !['queued','awaiting_approval'].includes(candidate.status))return;
+      if(row("SELECT 1 FROM sqlite_master WHERE name='team_steps'") && row("SELECT 1 FROM team_steps s JOIN team_runs t ON s.run_id=t.id WHERE s.task_id=? AND (t.revision<>s.revision OR t.phase<>'running')",id))return;
       // 查询当前任务的所有前置依赖任务
       const dependencies = rows("SELECT t.* FROM tasks t JOIN task_dependencies d ON d.depends_on_id=t.id WHERE d.task_id=?", candidate.id);
       // 前置依赖中存在不可恢复的终态（failed/cancelled/blocked/unknown/rejected/needs_revision）

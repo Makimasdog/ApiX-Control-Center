@@ -68,6 +68,7 @@ import { createProjectGitHub } from './src/projects/project-github.mjs';
 import { createSessionHandoffService } from './dist/src/agents/session-handoff.js';
 import { createSshWorkspaceService } from './dist/src/projects/ssh-workspace.js';
 import { createProjectService } from './src/projects/project-service.mjs';
+import {registerTeamAutonomy} from './src/coordination/team/register.mjs';
 import {createTaskService} from './src/execution/task-service.mjs';
 import {createTaskRecoveryActions} from './src/coordination/task-recovery-actions.mjs';
 import { createDirectorService } from './src/coordination/director-service.mjs';
@@ -163,6 +164,7 @@ import {createGlobalStop} from './src/execution/global-stop.mjs';
 import {createLaunchPreview} from './src/execution/launch-preview.mjs';
 const store = { db, row, rows, now };
 export const globalStop=createGlobalStop(store,{
+  pauseTeams:()=>teamAutonomy.pauseAll(),
   stopRun:id=>stopRun(id),assistant:()=>assistant,chat:()=>directChat,recordTask:(...args)=>coordinator.recordTask(...args),pump:()=>pumpTasks(),
 });
 // Bot 身份层：默认 Bot 在首次启动时引导，旧会话的 bot_id 空值归入默认 Bot。
@@ -945,6 +947,14 @@ export function snapshot(ifNoneMatch) {
   const etag='"'+snapshotEpoch+':'+row('SELECT total_changes() AS n').n+':'+row('PRAGMA data_version').data_version+':'+Math.floor(Date.now()/10000)+'"';
   if(ifNoneMatch===etag)return {etag,notModified:true};
   const waitingTasks = autonomy.waitingTaskIds();
+  const teamManagedTasks = new Set();
+  try {
+    for (const link of rows("SELECT s.task_id,s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE r.phase<>'stopped'")) {
+      const teamRun = JSON.parse(String(link.body));
+      const step = teamRun.steps?.find(step => step.id === link.step_id);
+      if (step?.taskId === link.task_id && step.passed !== true) teamManagedTasks.add(link.task_id);
+    }
+  } catch { teamManagedTasks.clear(); }
   // 快照每个域都设上限：此前 artifacts / sharedArtifacts / directorMessages 无 LIMIT，
   // 大字段随历史无限增长，而前端每 1.5 秒拉一次全量。完整内容仍可通过
   // taskDetails / 交付详情按 id 读取，这里只保留最近窗口。
@@ -965,7 +975,7 @@ export function snapshot(ifNoneMatch) {
     directorThreads: rows("SELECT * FROM director_threads ORDER BY updated_at DESC"),
     directorMessages: rows("SELECT * FROM (SELECT * FROM director_messages ORDER BY created_at DESC,id DESC LIMIT 500) ORDER BY created_at,id"),
     directorProposals: rows("SELECT * FROM director_proposals ORDER BY created_at DESC").map((item) => ({ ...item, steps: JSON.parse(item.steps_json) })),
-    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC").map(task => waitingTasks.has(task.id) ? {...task, automatic_wait: true} : task),
+    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC").map(task => ({...task, ...(waitingTasks.has(task.id) ? {automatic_wait: true} : {}), ...(teamManagedTasks.has(task.id) ? {team_managed: true} : {})})),
     // 导入会话只带出短标识供列表展示；完整会话 ID 仍由 taskDetails 按 id 读取。
     taskImports: rows("SELECT task_id,substr(native_session_id,1,8) AS session_hint,source_task_id FROM agent_acp_session_imports"),
     approvals: rows("SELECT * FROM approvals ORDER BY created_at DESC"),
@@ -1003,8 +1013,21 @@ export function taskDetails(id) {
   const runs = rows("SELECT * FROM runs WHERE task_id=? ORDER BY started_at DESC", id);
   // 已导入的 ACP 历史会话：只回显标识和目录，不回传历史内容。
   const imported = row("SELECT source_task_id,native_session_id,cwd,created_at FROM agent_acp_session_imports WHERE task_id=?", id);
+  let team = null;
+  try {
+    const link = row('SELECT s.run_id,s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=?', id);
+    if (link) {
+      const teamRun = JSON.parse(String(link.body));
+      const step = teamRun.steps?.find(step => step.id === link.step_id);
+      if (step?.taskId === id) {
+        const passed = step.passed === true;
+        team = {runId: link.run_id, stepId: link.step_id, phase: link.phase, passed, managed: link.phase !== 'stopped' && !(link.phase === 'awaiting_delivery' && passed)};
+      }
+    }
+  } catch { team = null; }
   return {
     task,
+    team,
     coordinationSessionId:task.plan_id?row('SELECT session_id FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id)?.session_id??null:null,
     verification:task.plan_id?(autonomy.details(task.plan_id)?.checks??[]).filter(check=>check.task_id===id):[],
     runs:runs.map(run=>({...run,runtimeInfo:runtimeController.details(run.id)})),
@@ -1089,6 +1112,21 @@ const { createTaskFromRequest, resolveApproval: baseResolveApproval, stopRun, ac
     decisionGates, event, admission, scheduleDependents, pumpTasks, launch, grantFlowApproval,
     assertExecution: task => coordinator.assertExecution(task),
     recordTask: (...args) => coordinator.recordTask(...args),
+    assertAcceptable: task => {
+      // 团队子任务必须走团队控制台的测试与交叉审查，不允许在看板单独通过验收绕过。
+      let link;
+      try { link = row('SELECT s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=?', task.id); } catch { return; }
+      if (!link || link.phase === 'stopped') return;
+      const run = JSON.parse(String(link.body));
+      const step = run.steps?.find(step => step.id === link.step_id);
+      if (!step || step.taskId !== task.id) return;
+      const passed = step.passed === true;
+      if (link.phase === 'awaiting_delivery' && passed) return;
+      const message = passed ? '团队整体尚未进入待交付，请在团队控制台查看与处理' : '该团队子任务尚未通过交叉审查，请在团队控制台处理';
+      const error = new Error(message);
+      error.statusCode = 409;
+      throw error;
+    },
   });
 /**
  * pruneFlowGrants - 清理工作流里已不可执行节点的残留执行授权（ISS-001）
@@ -1370,7 +1408,7 @@ async function askPiEmployee(prompt,consultation) {
     const prepared=agentProviders.prepare(consultation.employeeId,'pi',process.env,managerApiKeys());
     const env=piShellEnvironment(prepared.env);
     const child=spawn(command.executable,[...command.prefix,'--mode','rpc','--no-session','--no-extensions','--no-tools','--no-skills','--no-prompt-templates','--no-context-files',...(prepared.provider?prepared.args:consultation.model?['--model',consultation.model]:[])],{cwd:consultation.cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
-    globalStop.watchChild(child);
+    (consultation.watchChild??globalStop.watchChild)(child);
     let raw='',answer='',stderr='',settled=false,failed=false,finished=false;const decoder=new TextDecoder();
     child.stderr.setEncoding('utf8');
     const timer=setTimeout(()=>{failed=true;child.kill();},90000);
@@ -1561,6 +1599,7 @@ const coordinator = createCoordinator({ ...store,workerInteractions:runtimeContr
   scopedEmployee,
   employees: availableAgentConnections,
   assertDirectExecution(task) {
+    teamAutonomy.assertTask(task);
     if (arenaService?.assertArenaExecution(task)) return true;
     if (!assertAgentSessionExecution(task) && !assertAcpDirectExecution(task)) return assertBotItemExecution(task) || assertFlowBuilderExecution(task);
     // 只有策略自动批准的会话带版本授权，人工审批仍走原有校验。
@@ -1601,7 +1640,7 @@ setInterval(() => {
     try { run(); } catch { process.stderr.write(`Agent ${name}失败，其余监督继续；请核对任务状态。\n`); }
   }
 }, supervisionTickMs).unref();
-setInterval(() => {if(globalStop.paused())return;void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
+setInterval(() => {if(globalStop.paused())return;teamAutonomy.tick();void autonomy.tick().catch(()=>process.stderr.write('自主交付监督发生错误，请检查当前目标状态。\n'));},supervisionTickMs).unref();
 setInterval(() => {if(globalStop.paused())return;void workflowRecovery.tick().catch(()=>process.stderr.write('自动协作恢复发生错误，请检查任务记录。\n'));},supervisionTickMs).unref();
 // 决策门：先投递到期提醒，再做过期回收与失联检测；任一步失败不影响其他监督器
 setInterval(() => {
@@ -2405,7 +2444,7 @@ async function relayContext(task, employeeId) {
   });
 }
 
-const taskRecoveryActions=createTaskRecoveryActions({
+const recoveryDeps={
   db,row,rows,now,permissions,runtimeController,scheduling,decisionGates,changeBus,
   isManagedActive:id=>!!id&&(running.has(id)||preparingRuns.has(id)||runtimeController.isActive(id)),
   createTask:(input,linkSource)=>linkSource
@@ -2418,7 +2457,23 @@ const taskRecoveryActions=createTaskRecoveryActions({
   appendMessageEvent:(...args)=>appendMessageEvent(...args),
   scheduleDependents:(id)=>scheduleDependents(id),
   pumpTasks:()=>pumpTasks(),
-});
+};
+const taskRecoveryActions=createTaskRecoveryActions(recoveryDeps);
+export const teamAutonomy=await registerTeamAutonomy({...store,executorPolicy,globalStop,permissions,launchPreview,projectGit,redact,decisionGates,coordinator,scheduling,
+  autonomy,taskService:{createAgentSessionTurn,resolveApproval,stopRun},recordTask:recoveryDeps.recordTask,taskRecoveryActions,
+  reviewModel:(id,runtime)=>agentProviders.prepare(id,runtime,process.env,managerApiKeys()).provider?.model||scheduling.profile(id).model||undefined,
+  async consultReviewer({employeeId,runtime,model,prompt},signal){
+    signal.throwIfAborted();globalStop.assertOpen();
+    const cwd=join(dataDir,'consultations',randomUUID());mkdirSync(cwd,{recursive:true});
+    const watchChild=child=>{
+      globalStop.watchChild(child);
+      const stop=()=>child.kill();signal.addEventListener('abort',stop,{once:true});
+      child.once('close',()=>signal.removeEventListener('abort',stop));
+    };
+    const answer=runtime==='pi'?await askPiEmployee(prompt,{employeeId,cwd,model,watchChild}):await consultClaude(commandFor(runtime),prompt,cwd,model,managerApiKeys(),agentProviders.prepare(employeeId,runtime,process.env,managerApiKeys()),watchChild);
+    signal.throwIfAborted();return answer;
+  },
+  relayService:createTask=>createTaskRecoveryActions({...recoveryDeps,createTask})});
 export const taskRecoveryState=id=>taskRecoveryActions.getState(id);
 export const taskRecoveryAction=(id,input)=>taskRecoveryActions.perform(id,input);
 

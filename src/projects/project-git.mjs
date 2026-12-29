@@ -68,12 +68,14 @@ async function resolveRepo(projectPath, storage) {
   let output;
   try {
     output = await run(projectPath, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
-  } catch {
-    return { isRepo: false, reason: 'not_repo', error: '当前项目不是 Git 仓库' };
+  } catch (error) {
+    const notRepo = error?.code === 128 && !error.killed && !error.signal &&
+      /^fatal: not a git repository(?: \(or any of the parent directories\))?: \.git\s*$/i.test(error.stderr ?? '');
+    return { isRepo: false, reason: 'not_repo', error: '当前项目不是 Git 仓库', probeFailed: !notRepo };
   }
   const [root, common] = output.trimEnd().split(/\r?\n/);
   if (!root || !common) {
-    return { isRepo: false, reason: 'not_repo', error: '当前项目不是 Git 仓库' };
+    return { isRepo: false, reason: 'not_repo', error: '当前项目不是 Git 仓库', probeFailed: true };
   }
   if (relative(real(root), real(projectPath))) {
     return { isRepo: false, reason: 'parent_repo', error: '当前项目位于上级 Git 仓库子目录，已拒绝访问上级仓库' };
@@ -264,7 +266,10 @@ export function createProjectGit({ project, permissions, dataDir }) {
     const canWrite = permissions.get(id).mode === 'full_access';
     const repo = await resolveRepo(path, storage);
     if (!repo.isRepo) {
-      return { projectId: id, isRepo: false, reason: repo.reason, error: repo.error, canWrite };
+      const status = { projectId: id, isRepo: false, reason: repo.reason, error: repo.error, canWrite };
+      // 控制面直接转发此对象。仅供进程内接力判断，不改变既有 HTTP 响应。
+      if (repo.probeFailed) Object.defineProperty(status, 'probeFailed', { value: true });
+      return status;
     }
 
     const [branchRaw, headRaw, statusRaw, stagedRaw, branchesRaw, mergeAndStash] = await Promise.all([

@@ -1,0 +1,9 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>离线团队演练 · ApiX</title>
+<link rel="stylesheet" href="/team-autonomy.css"><script type="module" src="/dist/web/team-sandbox.js"></script></head>
+<body class="team-lab"><main class="team-ui"><nav><a href="/#quick-start">退出演练 · 快速开始</a><a href="/">返回工作区</a></nav>
+<header><small>APIX / TEAM LAB</small><h1>离线团队演练</h1><p>不连接模型 · 不启动外部 Agent · 不修改真实文件</p></header>
+<section><h2>购物车小计</h2><p>每件 12 元，数量为零或负数时小计应为零。选一个场景，查看作者和审查者如何处理。</p>
+<nav><button data-scene="ok">正常闭环</button><button data-scene="repair">作者漏边界触发返工</button><button data-scene="limit">模拟限流 429 接力</button><button data-scene="dispute">审查分歧转仲裁</button><button data-scene="stop">退避恢复中触发急停</button></nav></section>
+<section aria-live="polite"><small>当前阶段</small><h2 id="phase">draft</h2><div id="queue">队列为空</div><button hidden id="resume">解除急停并检查重放</button><ol id="log"></ol></section></main></body></html>

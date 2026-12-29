@@ -1,3 +1,4 @@
+import {openTeamAutonomy} from './team-autonomy-hub.js';
 import {html} from './html.js';
 import {
   PALETTE_SCOPES,
@@ -246,10 +247,11 @@ export function mountAgentNavigator(
     if(item.type==='action'){
       const spec=item.action;
       // 关闭弹窗后再执行动作，避免焦点恢复覆盖新打开的目标弹窗或页面。
-      const skipRestore = spec.kind==='click'||(spec.kind==='view'&&spec.view==='B');
+      const skipRestore = spec.kind==='team'||spec.kind==='click'||(spec.kind==='view'&&spec.view==='B');
       if(skipRestore) lastFocused=null;
       dialog.close();
-      if(spec.kind==='view') handlers.setView?.(spec.view);
+      if(spec.kind==='team') openTeamAutonomy(spec.tab,handlers.currentProjectId?.()??currentProjectFallback());
+      else if(spec.kind==='view') handlers.setView?.(spec.view);
       else if(spec.kind==='page') handlers.goPage?.(spec.page);
       else if(spec.kind==='panel') handlers.openPanel?.(spec.panel);
       else document.querySelector<HTMLElement>(spec.selector)?.click();

@@ -1,7 +1,12 @@
 import {confirmAction,toast} from './ui.js';
 import {needsLaunchPreview} from './launch-path.js';
 
-type Target = {taskSummary?:string;authorized?:boolean;taskLimits?:{files:'none'|'read'|'project';network:boolean;commands:boolean};name:string;agent:string;runtime:string;backend:string;model:string;cwd:string;root:string;decision:'allow'|'ask'|'deny'|'meeting'|'review';cost:string};
+export class LaunchCancelledError extends Error {
+  readonly launchCancelled=true;
+  constructor(){super('已取消启动');this.name='LaunchCancelledError';}
+}
+
+type Target = {taskSummary?:string;authorized?:boolean;taskLimits?:{files:'none'|'read'|'project';network:boolean;commands:boolean};name:string;agent:string;runtime:string;backend:string;model:string;cwd:string;root:string;decision:'allow'|'ask'|'deny'|'meeting'|'review';cost:string;capMinor?:number|null;unknownCostAccepted?:boolean};
 type State = {sessionsStopped:number;revision:number;paused:number;cancelled:number;requested:number;exited:number;unknown:number};
 async function control<T>(endpoint:string, body?:unknown):Promise<T> {
   const response = await fetch('/api/execution-control/'+endpoint,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -23,7 +28,12 @@ export async function launchFetch(path:string, init?:RequestInit, stillCurrent?:
   }
   const details = preview.targets.map(t=>`${t.name} (${t.agent}) · ${t.runtime} / ${t.backend} · ${t.model}\n目录 ${t.cwd}${t.cwd!==t.root?'\n来源 '+t.root:''}\n${t.authorized===undefined?'':t.authorized?'执行器已授权 · ':'执行器未授权或不可用 · '}${modes[t.decision]} · ${t.cost}\n${restrictions(t)}`).join('\n\n');
   const risk='内容可能发送给模型提供方，实际费用可能高于估算。';
-  if (path.startsWith('/api/approvals/')) {
+  if(path.startsWith('/api/team-runs/')){
+    // 确认前提前说明：费用未知时会在首次调用前停在待决定，避免确认后才发现需要重新规划。
+    const team=preview.targets[0],costUnknown=typeof team?.capMinor==='number'||team?.unknownCostAccepted===false;
+    const costNote=costUnknown?'\n注意：当前预算下费用未知，确认后可能在调用前停在「等你决定」（尚未调用模型）。届时可按提示「重新规划」'+(team!.capMinor!=null?'将「金额上限」留空':'勾选「我接受实际费用未知」')+'后再确认。':'';
+    if(document.querySelector('#confirm-dialog[open]')||!await confirmAction({title:'确认自主开发范围',confirmLabel:'确认范围',message:details+'\n'+risk+'\n边界：不会自动合并或推送，完成后停在待交付由你确认。'+costNote}))throw new LaunchCancelledError();
+  } else if (path.startsWith('/api/approvals/')) {
     const current=()=>!stillCurrent || stillCurrent();
     if (!current() || document.querySelector('#confirm-dialog[open]')) throw new Error('审批状态已变化，请重新查看');
     const confirmed=await confirmAction({
@@ -32,7 +42,7 @@ export async function launchFetch(path:string, init?:RequestInit, stillCurrent?:
     });
     if (!confirmed) throw new Error('已取消审批，未提交');
     if (!current()) throw new Error('审批目标已变化，请重新查看');
-  } else if (!window.confirm(`启动前确认\n\n${details}\n\n${risk}继续提交并按现有权限审批？`)) throw new Error('已取消启动');
+  } else if (!window.confirm(`启动前确认\n\n${details}\n\n${risk}继续提交并按现有权限审批？`)) throw new LaunchCancelledError();
   const headers = new Headers(init.headers);
   headers.set('X-ApiX-Launch',preview.fingerprint);
   return fetch(path,{...init,headers});

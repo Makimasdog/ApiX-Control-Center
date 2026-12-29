@@ -951,6 +951,8 @@ mountSessionTools({
 mountActivity(() => ({projects:data?.projects ?? [],selectedProjectId}), labels, openDestination, dismissNavigation);
 // 在 showModal 记录返回焦点前关闭抽屉，使关闭和 Esc 均返回可见入口。
 $('#agent-center-open').addEventListener('click', dismissNavigation, {capture: true});
+import {mountTeamAutonomy} from './dist/web/team-autonomy.js';
+mountTeamAutonomy(api,()=>selectedProjectId,selectProject,dismissNavigation);
 mountTeamRoles({api, refresh, state:()=>({project:project(),runtimes:data.runtimes})});
 mountExternalAgents({
   api, scanAgents, canStartSession,

@@ -293,6 +293,7 @@ export function createAutonomy(deps:Dependencies) {
         const policy=current(plan,projectId);if(!plan.started_at){plan.started_at=now();db.prepare("UPDATE autonomy_plans SET state='running',started_at=? WHERE plan_id=?").run(plan.started_at,plan.plan_id);}
         if(Date.now()-Date.parse(plan.started_at)>policy.maxMinutes*60000){for(const run of rows<{id:string}>("SELECT r.id FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.plan_id=? AND r.status='running'",plan.plan_id))deps.stop(run.id);throw new Error('自主交付达到目标时间上限，已请求停止员工');}
         for(const snapshot of tasks){
+          if(row("SELECT 1 FROM sqlite_master WHERE name='team_steps'")&&row('SELECT 1 FROM team_steps WHERE task_id=?',snapshot.id))continue;
           if(row<{state:string}>('SELECT state FROM autonomy_plans WHERE plan_id=?',plan.plan_id)?.state==='attention')break;
           const task=row<ManagedTask>('SELECT * FROM tasks WHERE id=?',snapshot.id)!;
           const binding=row<{module_id:string;last_checkpoint:string|null}>('SELECT * FROM autonomy_tasks WHERE task_id=?',task.id);if(!binding)throw new Error('计划包含未绑定架构契约的任务');
@@ -338,7 +339,7 @@ export function createAutonomy(deps:Dependencies) {
     const candidates = rows<ManagedTask>("SELECT t.* FROM tasks t JOIN autonomy_plans p ON p.plan_id=t.plan_id WHERE p.state='running' AND t.status IN ('blocked','needs_revision')");
     return new Set(candidates.filter(t => t.status === 'blocked' ? waitingDependency(t) : waitingRepair(t.id)).map(t => t.id));
   }
-  return {waitingTaskIds,settings,save,bindPlan,details,resumeFingerprint,resume,assertPlan,context,tick,waiting:(planId:string)=>rows<{id:string}>("SELECT id FROM tasks WHERE plan_id=? AND status='needs_revision'",planId).some(t=>waitingRepair(t.id))};
+  return {executeTeamCheck:execute,waitingTaskIds,settings,save,bindPlan,details,resumeFingerprint,resume,assertPlan,context,tick,waiting:(planId:string)=>rows<{id:string}>("SELECT id FROM tasks WHERE plan_id=? AND status='needs_revision'",planId).some(t=>waitingRepair(t.id))};
 }
 /** 自主交付引擎实例类型（用于类型引用） */
 export type Autonomy=ReturnType<typeof createAutonomy>;

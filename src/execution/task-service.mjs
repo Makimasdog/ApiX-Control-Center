@@ -5,7 +5,7 @@ import { isSubagent } from '../../dist/src/coordination/permissions.js';
 
 export function createTaskService({ db, row, rows, now }, {
   running, preparingRuns, permissions, executorPolicy, runtimeController, runBackendAvailable, codeHandoffs, globalStop,
-  decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask, grantFlowApproval,
+  decisionGates, event, admission, scheduleDependents, pumpTasks, launch, assertExecution, recordTask, grantFlowApproval, assertAcceptable,
 }) {
   // ===== 任务创建与审批 =====
   /**
@@ -183,6 +183,7 @@ export function createTaskService({ db, row, rows, now }, {
   }
   async function acceptTask(id, accepted, fingerprint, source='user') {
     const task = row("SELECT * FROM tasks WHERE id=?", id);
+    if (accepted && task && assertAcceptable) assertAcceptable(task);
     if (!task || task.status !== "completed") throw new Error("只有已完成的任务可以验收");
     const assertAllowed=()=>{if(permissions.get(task.project_id).mode==='read_only')throw new Error('只读模式不能冻结交付');if(source==='apix')assertExecution(task);};
     if(accepted && task.plan_id){assertAllowed();await codeHandoffs.freeze(task,fingerprint,assertAllowed);}

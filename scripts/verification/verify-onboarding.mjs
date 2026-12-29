@@ -37,7 +37,15 @@ try{
     assert.match(await page.locator('#source').innerText(),/price \+ count/);
     await page.locator('#next').click();await page.locator('#next').click();
     assert.match(await page.locator('#source').innerText(),/price \* count/);
-    await page.getByRole('link',{name:'退出试用，返回快速开始'}).click();
+    const exit=page.getByRole('link',{name:'退出试用，返回快速开始'});
+    if(round===0)await exit.click();
+    else {
+      const {x,y}=await exit.evaluate(a=>{
+        const r=a.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+        return {x,y,hit:document.elementFromPoint(x,y)===a};
+      }).then(point=>{assert(point.hit);return point;});
+      await page.mouse.click(x,y);
+    }
     await guide.waitFor();
     assert.equal(new URL(page.url()).hash,'');
   }
