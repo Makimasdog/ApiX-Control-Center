@@ -250,6 +250,24 @@ test('升级从旧账本恢复最高版本，重新初始化不降低空范围�
   assert.throws(() => reopened.evaluate(next, evidence), /版本已过期/);
 });
 
+test('旧版交替写入更高版本后，重新初始化提升已有屏障并拒绝迟到请求', t => {
+  const { db, state, service } = fixture(t);
+  service.evaluate(scope, evidence);
+  service.cancelScope({ ...scope, scopeRevision: 2 });
+  const barrier = () => db.prepare('SELECT max_revision FROM team_recovery_scopes').get().max_revision;
+  // 模拟旧版只写尝试账本，保留新版已写入的版本屏障。
+  db.exec(`INSERT INTO team_recovery_attempts(scope,scope_revision,stop_revision,status,scheduled_at,payload)
+    SELECT scope,4,stop_revision,'planned',scheduled_at,json_set(payload,'$.scopeRevision',4)
+    FROM team_recovery_attempts WHERE scope_revision=1`);
+  assert.equal(barrier(), 2);
+  const reopened = createTeamRecoveryService({ db, state });
+  assert.equal(barrier(), 4);
+  const stale = { ...scope, scopeRevision: 3 };
+  assert.throws(() => reopened.evaluate(stale, evidence), /版本已过期/);
+  assert.equal(reopened.claimDue(later, stale), null);
+  assert.equal(reopened.claimDue(later, { ...scope, scopeRevision: 4 }).scopeRevision, 4);
+});
+
 test('无计划时新版本领取同样推进屏障', t => {
   const { service } = fixture(t);
   assert.equal(service.claimDue(now, { ...scope, scopeRevision: 3 }), null);

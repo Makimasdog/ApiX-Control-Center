@@ -16,8 +16,9 @@ export function createAttemptLedger(db: DatabaseSync) {
   ); CREATE INDEX IF NOT EXISTS team_recovery_scope ON team_recovery_attempts(scope,status,id);
   CREATE UNIQUE INDEX IF NOT EXISTS team_recovery_pending ON team_recovery_attempts(scope) WHERE status='planned';
   CREATE TABLE IF NOT EXISTS team_recovery_scopes(scope TEXT PRIMARY KEY, max_revision INTEGER NOT NULL);
-  INSERT OR IGNORE INTO team_recovery_scopes(scope,max_revision)
-    SELECT scope, MAX(scope_revision) FROM team_recovery_attempts GROUP BY scope`);
+  INSERT INTO team_recovery_scopes(scope,max_revision)
+    SELECT scope, MAX(scope_revision) FROM team_recovery_attempts GROUP BY scope
+    ON CONFLICT(scope) DO UPDATE SET max_revision=MAX(team_recovery_scopes.max_revision, excluded.max_revision)`);
 
   function transaction<T>(work: () => T): T {
     const nested = db.isTransaction;
