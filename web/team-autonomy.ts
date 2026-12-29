@@ -74,6 +74,12 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
    document.dispatchEvent(new CustomEvent('apix:team-setup',{detail:'autonomy'}));return;
   }
   if(action==='revise')return open({projectId,tab:'create'},current);
+  if(action==='runtime-settings'){
+   dialog.close();
+   document.querySelector<HTMLButtonElement>('[data-page-target="settings"]')?.click();
+   document.dispatchEvent(new CustomEvent('apix:settings-section',{detail:'execution'}));
+   return;
+  }
   button.disabled=true;
   try{
    const employeeId=root.querySelector<HTMLSelectElement>('#team-candidate')?.value;

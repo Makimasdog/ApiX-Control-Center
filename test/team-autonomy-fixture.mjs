@@ -83,7 +83,8 @@ export async function restartFixture(t,settings={}){
  const {createTeamExecution}=await import('../src/coordination/team/execution-adapter.mjs');
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const row=(sql,...params)=>db.prepare(sql).get(...params),rows=(sql,...params)=>db.prepare(sql).all(...params);
- db.exec(`CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,project_id TEXT,queue_reason TEXT,updated_at TEXT,result TEXT);
+ db.exec(`CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,project_id TEXT,queue_reason TEXT,updated_at TEXT,result TEXT,runtime TEXT);
+  CREATE TABLE runtime_pauses(project_id TEXT NOT NULL,runtime TEXT NOT NULL,paused INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(project_id,runtime));
   CREATE TABLE runs(id TEXT PRIMARY KEY,task_id TEXT,status TEXT,stop_evidence TEXT,status_source TEXT,exit_code INTEGER,ended_at TEXT,runtime TEXT);
   CREATE TABLE approvals(task_id TEXT,status TEXT,resolved_at TEXT);CREATE TABLE apix_grants(task_id TEXT);
   CREATE TABLE events(id INTEGER PRIMARY KEY,run_id TEXT,source TEXT,kind TEXT,payload TEXT,created_at TEXT);
@@ -99,7 +100,8 @@ export async function restartFixture(t,settings={}){
  const execution={authorize:()=>'v1',status:(id,project)=>real.status(id,project),cancel:run=>real.cancel(run),
   async execute(run,step,a,bind){const index=executed.length,id='t'+index;bind(id);executed.push([a.stepId,a.kind]);
    const state=settings.taskStates?.[index]??settings.taskState??'queued';
-   db.prepare('INSERT INTO tasks(id,status,project_id,updated_at,result) VALUES(?,?,?,?,?)').run(id,state,run.projectId,new Date().toISOString(),'');
+   db.prepare('INSERT INTO tasks(id,status,project_id,updated_at,result,runtime) VALUES(?,?,?,?,?,?)').run(id,state,run.projectId,new Date().toISOString(),'','pi');
+   if(settings.runtimePause)db.prepare('INSERT OR REPLACE INTO runtime_pauses(project_id,runtime,paused,reason) VALUES(?,?,?,?)').run(run.projectId,'pi',1,settings.runtimePause);
    if(!['queued','awaiting_approval'].includes(state))db.prepare('INSERT INTO runs(id,task_id,status,exit_code,ended_at,runtime) VALUES(?,?,?,?,?,?)').run(id,id,state,state==='completed'?0:1,new Date().toISOString(),'pi');},
   reviewers:run=>run.scope.roles.map(lens=>({lens,id:lens,employeeId:lens})),reviewer:()=>async()=>'ok',
   async freeze(run,step){return {scope:run.scope,taskId:step.taskId,files:['cart.ts'],fingerprint:step.taskId,author:step.employeeId,diff:'+ '+step.taskId,checks:[{command:'node check',exitCode:0}]};}};

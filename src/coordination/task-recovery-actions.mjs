@@ -341,9 +341,10 @@ export function createTaskRecoveryActions(deps) {
       fail('请先解决 Git 冲突，再重新预览接力', 'RELAY_CONFLICT', 409);
     }
     const check = row('SELECT body FROM autonomy_checks WHERE task_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1', task.id, state.latestRun?.id ?? null);
+    const teamChecks = structured && Array.isArray(input.teamChecks) ? input.teamChecks.filter(c=>typeof c?.command==='string').map(c=>({id:c.command,exitCode:Number.isInteger(c.exitCode)?c.exitCode:null})) : [];
     const brief = task.plan_id && row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
     const mandatory = task.plan_id ? await deps.relayContext(task, employeeId) : '';
-    const preview = relayPreview({task, state, target, delivery, git, mandatory, structured, executorVersion:input.executorVersion, checks: parseJson(check?.body, null),
+    const preview = relayPreview({task, state, target, delivery, git, mandatory, structured, executorVersion:input.executorVersion, checks: teamChecks.length ? {tests:teamChecks} : parseJson(check?.body, null),
       requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : '', manual});
     if (structured) {
       const access = row('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', task.project_id, 'executor:' + employeeId);

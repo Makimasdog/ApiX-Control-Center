@@ -21,13 +21,14 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   return [...latest.values()];
  }
  function status(id,project){
-  const task=row('SELECT status,result FROM tasks WHERE id=? AND project_id=?',id,project);
+  const task=row('SELECT status,result,runtime FROM tasks WHERE id=? AND project_id=?',id,project);
   if(!task)conflict('任务不属于本项目');
   const active=row("SELECT status FROM runs WHERE task_id=? AND status IN ('starting','running','stopping','unknown') LIMIT 1",id);
   const info=taskRecoveryActions.getState(id);
   const settled=!active&&!info.managedActive&&!info.supersedingTaskId&&(info.latestRun?!!info.latestRun.endedAt&&info.definitelyExited:["cancelled","rejected"].includes(task.status));
   const failedTestCommands=checksFor(id).filter(c=>c.exitCode!==null&&c.exitCode!==0).map(c=>c.command);
-  return {state:active?.status??task.status,message:redact(task.result,false),settled,failedTestCommands,runId:info.latestRun?.id,exitCode:info.latestRun?.exitCode};
+  const pause=task.runtime?row('SELECT runtime,reason FROM runtime_pauses WHERE project_id=? AND paused=1 AND runtime=? LIMIT 1',project,task.runtime):null;
+  return {state:active?.status??task.status,message:redact(task.result,false),settled,failedTestCommands,runId:info.latestRun?.id,exitCode:info.latestRun?.exitCode,...(pause?{runtimePause:{runtime:pause.runtime,reason:pause.reason}}:{})};
  }
  async function execute(run,step,a,bind,signal){
   // 接力可能在建任务的同事务里经 linkSource 回调先绑定（真实恢复服务），也可能只返回新任务编号（替身或其它实现）；只绑定一次。
@@ -39,7 +40,8 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
    const {employeeId,executorVersion,fingerprint,draft,manual}=a.relay;
    const agent=executorPolicy.list(run.projectId).find(e=>e.id===a.employeeId);
    if(employeeId!==a.employeeId||!agent?.authorized||!agent.available||agent.version!==executorVersion)conflict('接力授权已变化');
-   created=await service.perform(step.taskId,{action:'relay',teamRelay:true,employeeId,executorVersion,fingerprint,draft,authorized:true,...(manual?{manual:true}:{})});
+   const teamChecks=typeof rows==='function'?checksFor(step.taskId):[];
+   created=await service.perform(step.taskId,{action:'relay',teamRelay:true,employeeId,executorVersion,fingerprint,draft,authorized:true,...(teamChecks.length?{teamChecks}:{}),...(manual?{manual:true}:{})});
    if(typeof created?.taskId!=='string'||!created.taskId)relayBlocked('接力未返回新任务编号，未批准启动新任务，请核对现场');
    if(bound!==undefined&&bound!==created.taskId)relayBlocked('接力绑定的任务与返回不一致，未批准启动新任务，请核对现场');
    if(bound===undefined){
@@ -93,7 +95,7 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
  async function manualRelayPreview(run,step,employeeId){
   const version=executorVersion(run.projectId,employeeId);
   if(version<0)conflict('接力目标不可用或未授权');
-  const result=await taskRecoveryActions.perform(step.taskId,{action:'relay-preview',teamRelay:true,employeeId,executorVersion:version,manual:true});
+  const result=await taskRecoveryActions.perform(step.taskId,{action:'relay-preview',teamRelay:true,employeeId,executorVersion:version,manual:true,teamChecks:checksFor(step.taskId)});
   return {kind:'relay',source:result.source,mandatory:result.mandatory,confirmReason:'由你主动发起接力（非自动故障触发），请核对交接内容后确认',employeeId,executorVersion:version,fingerprint:result.fingerprint,draft:result.draft,requiresConfirmation:true,manual:true};
  }
  function reviewer(run){return async ({reviewer:person,prompt,tools},signal)=>{

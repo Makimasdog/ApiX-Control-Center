@@ -319,8 +319,16 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const action=repo.pending(run.id)?.action;
   if(action)return dispatch(run,step,action,signal);
   if(!step.taskId)return;
-  const {state}=execution.status(step.taskId,run.projectId);
-  if(['running','queued','starting','awaiting_approval'].includes(state))return;
+  const status=execution.status(step.taskId,run.projectId),{state}=status;
+  if(['running','queued','starting','awaiting_approval'].includes(state)){
+   if(status.runtimePause){
+    const msg=`执行器运行时 ${status.runtimePause.runtime} 已被限流安全暂停，当前任务在排队等待、不会自动启动。请点击「前往恢复运行时」到设置页点「已检查额度，恢复新启动」，恢复后队列会自动继续执行。`;
+    if(run.reason!==msg){run.reason=msg;repo.save(run,'runtime-pause-wait',run.reason);}
+   }else if(run.reason.startsWith('执行器运行时 ')&&run.reason.includes('已检查额度，恢复新启动')){
+    run.reason='';repo.save(run,'runtime-resume','');
+   }
+   return;
+  }
   if(state==='failed')return recover(run,step,signal);
   if(!['completed','accepted'].includes(state)||!execution.status(step.taskId,run.projectId).settled)return ask(run,'请核实原任务状态 '+state);
   run.phase=transition(run.phase,'complete');repo.save(run,'check-start','执行结束，正在核对测试结果与准备交叉审查');await review(run,step,signal);

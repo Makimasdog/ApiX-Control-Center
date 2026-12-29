@@ -657,6 +657,19 @@ test('自主团队预览：默认分工不把审查步骤派给 pi/claude 审查
  assert.equal(allReviewers.steps.find(s=>s.id==='verify').employeeId,'runtime:pi');
  assert.equal(allReviewers.steps.find(s=>s.id==='finish').employeeId,'runtime:claude');
 });
+test('运行时级限流暂停：排队任务显示恢复指引且不刷事件，恢复后清空原因',async t=>{
+ const f=await restartFixture(t,{taskStates:['queued'],runtimePause:'429 供应商限流保护'});
+ let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+ assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,'t0');
+ assert.match(r.reason,/执行器运行时 pi 已被限流安全暂停/);assert.match(r.reason,/已检查额度，恢复新启动/);
+ const count=type=>f.row("SELECT COUNT(*) n FROM team_events WHERE run_id=? AND json_extract(body,'$.type')=?",r.id,type).n;
+ assert.equal(count('runtime-pause-wait'),1);
+ for(let i=0;i<3;i++)r=await f.tick(r);
+ assert.equal(r.phase,'running');assert.equal(count('runtime-pause-wait'),1);
+ f.db.prepare("UPDATE runtime_pauses SET paused=0 WHERE project_id='p' AND runtime='pi'").run();
+ r=await f.tick(r);assert.equal(r.reason,'');assert.equal(count('runtime-resume'),1);
+ r=await f.tick(r);assert.equal(r.reason,'');assert.equal(count('runtime-resume'),1);
+});
 test('控制台：时间线员工 UUID 显示姓名',async()=>{
  const {consoleView}=await import('../dist/web/team-autonomy-console.js');
  const uuid='11111111-1111-4111-8111-111111111111';
@@ -668,4 +681,15 @@ test('控制台：时间线员工 UUID 显示姓名',async()=>{
  const html=consoleView(run,report,{[uuid]:'审查-安全视角'});
  const timeline=html.slice(html.lastIndexOf('<ol>'));
  assert.match(timeline,/交叉审查 · 审查-安全视角/);assert.ok(!timeline.includes(uuid));
+});
+test('控制台：运行时暂停给出直达设置按钮',async()=>{
+ const {consoleView}=await import('../dist/web/team-autonomy-console.js');
+ const uuid='11111111-1111-4111-8111-111111111111';
+ const run={id:'r',projectId:'p',phase:'running',revision:2,stopRevision:0,createdAt:0,updatedAt:0,fingerprint:'f',warnings:[],mode:'local_rules',modelCost:false,
+  reason:'执行器运行时 codex 已被限流安全暂停，当前任务在排队等待、不会自动启动。请点击「前往恢复运行时」到设置页点「已检查额度，恢复新启动」，恢复后队列会自动继续执行。',counts:{calls:1,repairs:0,relays:0,recoveries:0},
+  scope:{projectId:'p',goal:'g',acceptance:['a'],employeeIds:[uuid],roles:['correctness','tests'],autoRelay:false,unknownCostAccepted:true,budget:{currency:'CNY',capMinor:null,maxCalls:20,maxRepairs:1,maxRecoveries:3,maxRelays:2,deadlineAt:null}},
+  steps:[{id:'1',title:'t',employeeId:uuid,dependsOn:[],reason:'',taskId:'t1'}],current:'1'};
+ const report={goal:'g',criteria:[],history:[],files:[],checks:[],reviews:[],events:[],costMinor:null,currency:'CNY',elapsedMs:0,risks:[],notice:''};
+ assert.match(consoleView(run,report),/data-action="runtime-settings">前往恢复运行时<\/button>/);
+ assert.doesNotMatch(consoleView({...run,reason:'任务正在执行，你可以随时请求停止本轮运行。'},report),/data-action="runtime-settings"/);
 });

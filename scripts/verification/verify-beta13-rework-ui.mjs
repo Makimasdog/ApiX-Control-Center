@@ -265,6 +265,31 @@ try {
   await page.locator('#confirm-accept').click();
   await page.locator('#global-stop-status').waitFor({state:'hidden'});
   assert.equal((await app.request('/api/execution-control/status')).paused,0);
+  {
+    const db=new DatabaseSync(join(app.dir,'data','apix.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+    try{
+      const repo=createTeamRepository(db);
+      const revision=db.prepare('SELECT revision FROM execution_brake WHERE id=1').get().revision;
+      const at2=Date.now(),iso2=new Date(at2).toISOString();
+      db.prepare('INSERT OR REPLACE INTO tasks(id,project_id,runtime,prompt,status,result,created_at,updated_at,employee_id) VALUES(?,?,?,?,?,?,?,?,?)').run('runtime-pause-task-1',app.projectId,'pi','排队等待恢复运行时','queued','',iso2,iso2,emp[0].id);
+      db.prepare('INSERT OR REPLACE INTO runtime_pauses(project_id,runtime,paused,reason,source_run_id,updated_at) VALUES(?,?,?,?,?,?)').run(app.projectId,'pi',1,'429 供应商限流保护',null,iso2);
+      repo.save({id:'run-runtime-pause',projectId:app.projectId,phase:'running',revision:1,stopRevision:revision,scope:scope('运行时限流暂停'),
+        steps:[{id:'work-1',title:'实现',role:'开发',prompt:'实现',acceptance:['验收通过'],dependsOn:[],employeeId:emp[0].id,reason:'手工',taskId:'runtime-pause-task-1'}],
+        fingerprint:'fp-run-runtime-pause',warnings:[],mode:'local_rules',modelCost:false,counts:{calls:1,repairs:0,recoveries:0,relays:0},
+        reason:'执行器运行时 pi 已被限流安全暂停，当前任务在排队等待、不会自动启动。请点击「前往恢复运行时」到设置页点「已检查额度，恢复新启动」，恢复后队列会自动继续执行。',createdAt:at2,updatedAt:at2,current:'work-1'},'seed');
+      db.prepare('INSERT OR REPLACE INTO team_steps(run_id,step_id,task_id,revision,employee_id,kind) VALUES(?,?,?,?,?,?)').run('run-runtime-pause','work-1','runtime-pause-task-1',1,emp[0].id,'dispatch');
+    }finally{db.close();}
+  }
+  await openRun('run-runtime-pause');
+  const runtimeButton=page.locator('#team-console [data-action="runtime-settings"]');
+  await runtimeButton.waitFor();
+  assert.equal(await runtimeButton.innerText(),'前往恢复运行时');
+  await runtimeButton.click();
+  await page.locator('#team-console[open]').waitFor({state:'hidden'});
+  await page.locator('#settings-panel-execution').waitFor({state:'visible'});
+  assert.equal(await page.locator('#settings-tab-execution').getAttribute('aria-selected'),'true');
+  await page.locator('#settings-panel-execution').getByText('执行限额与暂停').waitFor();
+  assert.match(await page.locator('#settings-panel-execution').innerText(),/执行限额与暂停/);
   assert.deepEqual(errors,[]);
   console.log('返修界面：标题/深色标签/390 无溢出、姓名映射、确认取消与停止文案、缺证据与 findings、团队子任务看板、全局急停恢复与费用文案通过');
 } finally {

@@ -550,6 +550,18 @@ test('真实默认端口：任务完成但检查失败且返工耗尽时，人�
   assert.notEqual(bound.steps[0].taskId,'rt0');
 });
 
+test('真实 createTeamExecution：人工接力预览带出真实失败的测试命令与退出码',async t=>{
+ const h=await relayAdapterHarness(t);
+ h.outcomes.push({status:'completed',failCheck:true});
+ let run=await h.send(await h.create({budget:{maxRepairs:0}}),'confirm');
+ run=await h.tick(run);run=await h.tick(run);
+ assert.equal(run.phase,'awaiting_decision');
+ const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+ const preview=await h.orchestrator.previewRelay(run.id,target);
+ assert.match(preview.draft,/node test\.cjs（退出码 1）/);
+ assert.doesNotMatch(preview.draft,/无本轮自动检查记录/);
+});
+
 test('真实恢复 perform：普通退出失败人工换人预览并真实创建新任务',async t=>{
   const h=await relayAdapterHarness(t);
   h.outcomes.push({status:'failed',message:'process exited with code 1'});

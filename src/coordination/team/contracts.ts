@@ -35,7 +35,7 @@ export interface RelayPreview {kind:"relay";source:string;mandatory:string;confi
 export interface RelayPort {recommendRelay(input:Source,deps:Context):Promise<{employeeId:string;requiresConfirmation:boolean}|null>;prepareRelay(input:Source & {employeeId:string},deps:Context):Promise<RelayPreview>}
 export interface Ports {plan:PlanPort;review:ReviewPort;recovery:RecoveryPort;relay:RelayPort}
 export interface ExecutionAdapter {
-  authorize(scope:TeamScope):string; status(taskId:string,projectId:string):{state:string;message:string;settled:boolean;failedTestCommands?:string[];runId?:string;exitCode?:number};
+  authorize(scope:TeamScope):string; status(taskId:string,projectId:string):{state:string;message:string;settled:boolean;failedTestCommands?:string[];runId?:string;exitCode?:number;runtimePause?:{runtime:string;reason:string}};
   execute(run:TeamSnapshot,step:TeamStep,action:Action,bind:(taskId:string)=>void,signal:AbortSignal):Promise<void>;
   reviewers(run:TeamSnapshot,author:string):Reviewer[];reviewer(run:TeamSnapshot):RunReviewer;
   verifyChecks?(run:TeamSnapshot,step:TeamStep,guard:()=>void):Promise<void>;

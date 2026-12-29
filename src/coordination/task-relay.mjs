@@ -33,7 +33,7 @@ export function relayPreview({task, state, target, delivery, git, checks, requir
   const run = state.latestRun;
   const files = delivery.inspection?.files ?? ['conflicts','staged','changes','untracked'].flatMap(group => (git?.[group] ?? []).map(item => item.path));
   const summary = task.workspace_path ? '任务工作区' : git?.isRepo ? '共享项目当前变更，归属待核对' : '没有可用的 Git 清单，请人工核对';
-  const tests = checks?.tests?.map(test => `${test.id} · 退出码 ${test.exitCode ?? '未知'}${test.timedOut ? ' · 超时' : ''}`).join('\n');
+  const tests = checks?.tests?.map(test => structured ? `${test.id}（退出码 ${test.exitCode ?? '未知'}${test.timedOut ? '，超时' : ''}）` : `${test.id} · 退出码 ${test.exitCode ?? '未知'}${test.timedOut ? ' · 超时' : ''}`).join('\n');
   if (structured && redactRelayText(mandatory).text !== mandatory) {
     throw Object.assign(new Error('强制约束含敏感信息，请清理后再接力'),{code:'RELAY_SENSITIVE_CONTEXT',statusCode:409});
   }
