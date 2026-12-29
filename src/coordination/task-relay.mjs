@@ -28,7 +28,7 @@ export function mandatoryRelayContext({requirements, policy, profile, instructio
   return mandatory;
 }
 
-export function relayPreview({task, state, target, delivery, git, checks, requirements, instruction, mandatory, structured = false, executorVersion}) {
+export function relayPreview({task, state, target, delivery, git, checks, requirements, instruction, mandatory, structured = false, executorVersion, manual = false}) {
   const originalGoal = [requirements.goal, task.prompt].filter(Boolean).join('\n当前步骤：');
   const run = state.latestRun;
   const files = delivery.inspection?.files ?? ['conflicts','staged','changes','untracked'].flatMap(group => (git?.[group] ?? []).map(item => item.path));
@@ -71,6 +71,7 @@ export function relayPreview({task, state, target, delivery, git, checks, requir
   if (structured) draft = mask(draft);
   const binding = [delivery.recoveryFingerprint, target.id, target.runtime, source, draft, mandatory];
   if (structured) binding.push(executorVersion);
+  if (manual) binding.push('manual');
   const fingerprint = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
   const maxLength = Math.min(task.plan_id ? 10000 : 20000, 30000 - mandatory.length - 2) - source.length - 2;
   if (maxLength < 1) throw new Error('强制约束过长，无法安全接力');

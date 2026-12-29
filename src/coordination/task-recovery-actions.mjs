@@ -309,16 +309,18 @@ export function createTaskRecoveryActions(deps) {
     }
   }
 
-  function assertRelayReady(task, state) {
+  function assertRelayReady(task, state, manual = false) {
     assertRelayStopped(task, state);
-    if (state.supersedingTaskId || !['failed','cancelled','needs_revision','blocked'].includes(task.status) ||
+    const allowed = manual ? ['failed', 'cancelled', 'needs_revision', 'blocked', 'completed'] : ['failed', 'cancelled', 'needs_revision', 'blocked'];
+    if (state.supersedingTaskId || !allowed.includes(task.status) ||
         (!state.canPlanRecover && !state.canDirectRetry) || isSubagent(task.employee_id)) {
       fail('任务已接续或不支持接力，请刷新看板', 'RELAY_UNAVAILABLE', 409);
     }
   }
 
   async function relay(task, input, state) {
-    assertRelayReady(task, state);
+    const manual = input.manual === true;
+    assertRelayReady(task, state, manual);
     const employeeId = input.employeeId;
     if (typeof employeeId !== 'string' || employeeId === task.employee_id || isSubagent(employeeId)) fail('请选择其他可接手的 Agent');
     const target = assertEmployeeAllowed(task.project_id, employeeId);
@@ -342,7 +344,7 @@ export function createTaskRecoveryActions(deps) {
     const brief = task.plan_id && row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
     const mandatory = task.plan_id ? await deps.relayContext(task, employeeId) : '';
     const preview = relayPreview({task, state, target, delivery, git, mandatory, structured, executorVersion:input.executorVersion, checks: parseJson(check?.body, null),
-      requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : ''});
+      requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : '', manual});
     if (structured) {
       const access = row('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', task.project_id, 'executor:' + employeeId);
       if ((access && access.mode !== 'full_access') || input.executorVersion !== (access?.version ?? 0)) {
@@ -351,21 +353,21 @@ export function createTaskRecoveryActions(deps) {
     }
     if (input.action === 'relay-preview') {
       const label = structured ? redactRelayText(target.name) : {text:target.name, count:0};
-      return {...preview, redactionCount:preview.redactionCount + label.count, target:label.text, plan:Boolean(task.plan_id)};
+      return {...preview, redactionCount:preview.redactionCount + label.count, target:label.text, plan:Boolean(task.plan_id), ...(manual ? {manual:true} : {})};
     }
     if (input.authorized !== true) fail('请明确授权目标 Agent 接手', 'CONFIRMATION_REQUIRED');
     const current = getState(task.id);
-    assertRelayReady(getTask(task.id), current);
+    assertRelayReady(getTask(task.id), current, manual);
     if (input.fingerprint !== preview.fingerprint || current.updatedAt !== state.updatedAt || current.latestRun?.id !== state.latestRun?.id) fail('来源、目标或工作区已变化，请重新预览', 'RELAY_STALE', 409);
     const draft = typeof input.draft === 'string' ? (structured ? redactRelayText : redactHandoffText)(input.draft.trim()).text : '';
     if (!draft || draft.length > preview.maxLength) fail('请核对接力内容及长度');
     const prompt = preview.source + '\n\n' + draft;
-    return doRetry(task, {employeeId}, current, {prompt, delivery, digest: relayDigest(employeeId, prompt, mandatory)});
+    return doRetry(task, {employeeId}, current, {prompt, delivery, digest: relayDigest(employeeId, prompt, mandatory), manual});
   }
 
   async function doRetry(task, input, state, relayData) {
     if (state.managedActive) fail('原进程仍在本服务运行，请先停止原运行再重试，避免两个进程同时修改项目', 'PROCESS_STILL_ACTIVE', 409);
-    if (!RETRYABLE.has(task.status)) fail('当前任务状态不支持重试，请先核实任务状态');
+    if (!RETRYABLE.has(task.status) && !(relayData?.manual === true && task.status === 'completed')) fail('当前任务状态不支持重试，请先核实任务状态');
     if (isSubagent(task.employee_id)) fail('子代理任务请通过主助手重新委派，不能直接重试');
     assertWritable(task.project_id);
     const employeeId = typeof input.employeeId === 'string' && input.employeeId.trim() ? input.employeeId.trim() : task.employee_id;

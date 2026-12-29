@@ -407,10 +407,11 @@ async function relayAdapterHarness(t,{relayService}={}){
       launched.push({taskId:task.id,employeeId:task.employee_id});
       const outcome=outcomes.shift()??{status:'completed'};
       const runId='run-'+task.id;
-      db.prepare('UPDATE tasks SET status=?,result=? WHERE id=?').run(outcome.status,outcome.message??'',task.id);
+      db.prepare('UPDATE tasks SET status=?,result=? WHERE id=?').run(outcome.taskStatus??outcome.status,outcome.message??'',task.id);
       db.prepare('INSERT INTO runs(id,task_id,runtime,status,status_source,pid,started_at,ended_at,exit_code,stop_requested_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
         .run(runId,task.id,'pi',outcome.status,'exit',null,now(),now(),outcome.status==='completed'?0:1,null);
       if(outcome.status==='failed')db.prepare('INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,?,?,?,?)').run(runId,'runtime','error',JSON.stringify({message:outcome.message}),now());
+      if(outcome.failCheck)db.prepare('INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,?,?,?,?)').run(runId,'apix','check.result',JSON.stringify({command:'node test.cjs',exitCode:1}),now());
       return runId;
     },
     stopRun(runId){stoppedRuns.push(runId);},
@@ -547,4 +548,144 @@ test('真实默认端口：任务完成但检查失败且返工耗尽时，人�
   assert.equal(bound.phase,'running');assert.equal(bound.steps[0].employeeId,target);assert.equal(bound.counts.relays,1);
   assert.equal(h.launches.at(-1).kind,'relay');assert.equal(h.launches.at(-1).employeeId,target);
   assert.notEqual(bound.steps[0].taskId,'rt0');
+});
+
+test('真实恢复 perform：普通退出失败人工换人预览并真实创建新任务',async t=>{
+  const h=await relayAdapterHarness(t);
+  h.outcomes.push({status:'failed',message:'process exited with code 1'});
+  let run=await h.send(await h.create(),'confirm');
+  run=await h.tick(run);assert.equal(run.phase,'running');
+  run=await h.tick(run);assert.equal(run.phase,'awaiting_decision');
+  const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+  const preview=await h.orchestrator.previewRelay(run.id,target);
+  assert.match(preview.confirmReason,/由你主动发起/);
+  h.outcomes.push({status:'completed'});
+  run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval:preview.relayApproval});
+  assert.equal(run.phase,'recovering');
+  run=await h.tick(run);
+  const bound=h.repository.get(run.id);
+  assert.equal(bound.phase,'running');
+  assert.notEqual(bound.steps[0].taskId,'task-1');
+  assert.equal(bound.steps[0].employeeId,target);
+  assert.equal(bound.counts.relays,1);
+  assert.ok(h.launched.some(x=>x.taskId===bound.steps[0].taskId&&x.employeeId===target));
+  assert.equal(h.row('SELECT kind FROM team_steps WHERE run_id=? AND task_id=?',run.id,bound.steps[0].taskId).kind,'relay');
+});
+
+test('真实恢复 perform：agent 退出 0 完成但检查失败时人工换人走合法新任务',async t=>{
+  const h=await relayAdapterHarness(t);
+  h.outcomes.push({status:'completed',failCheck:true});
+  let run=await h.send(await h.create({budget:{maxRepairs:0}}),'confirm');
+  run=await h.tick(run);run=await h.tick(run);
+  assert.equal(run.phase,'awaiting_decision');
+  assert.equal(h.row('SELECT status FROM tasks WHERE id=?','task-1').status,'completed');
+  const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+  const preview=await h.orchestrator.previewRelay(run.id,target);
+  assert.match(preview.confirmReason,/由你主动发起/);
+  h.outcomes.push({status:'completed'});
+  run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval:preview.relayApproval});
+  run=await h.tick(run);
+  const bound=h.repository.get(run.id);
+  assert.equal(bound.phase,'running');
+  assert.notEqual(bound.steps[0].taskId,'task-1');
+  assert.equal(bound.steps[0].employeeId,target);
+  assert.equal(bound.counts.relays,1);
+  assert.ok(h.launched.some(x=>x.taskId===bound.steps[0].taskId&&x.employeeId===target));
+});
+
+test('真实恢复 perform：needs_revision 状态人工换人预览并真实创建新任务',async t=>{
+  const h=await relayAdapterHarness(t);
+  h.outcomes.push({status:'failed',taskStatus:'needs_revision',message:'tests failed'});
+  let run=await h.send(await h.create(),'confirm');
+  run=await h.tick(run);run=await h.tick(run);
+  assert.equal(run.phase,'awaiting_decision');
+  assert.equal(h.row('SELECT status FROM tasks WHERE id=?','task-1').status,'needs_revision');
+  const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+  const preview=await h.orchestrator.previewRelay(run.id,target);
+  assert.match(preview.confirmReason,/由你主动发起/);
+  h.outcomes.push({status:'completed'});
+  run=await h.send(run,'decide',{action:'relay',employeeId:target,relayApproval:preview.relayApproval});
+  run=await h.tick(run);
+  const bound=h.repository.get(run.id);
+  assert.equal(bound.phase,'running');
+  assert.notEqual(bound.steps[0].taskId,'task-1');
+  assert.equal(bound.steps[0].employeeId,target);
+  assert.equal(bound.counts.relays,1);
+  assert.ok(h.launched.some(x=>x.taskId===bound.steps[0].taskId&&x.employeeId===target));
+});
+
+test('真实恢复 perform：运行中、停止中或未知任务拒绝人工接力且零新任务',async t=>{
+  for(const status of ['running','stopping','unknown']){
+    const h=await relayAdapterHarness(t);
+    h.outcomes.push({status,message:'仍在运行'});
+    let run=await h.send(await h.create(),'confirm');
+    run=await h.tick(run);
+    const saved=h.repository.get(run.id);saved.phase='awaiting_decision';h.repository.save(saved,'seed');
+    const target=run.scope.employeeIds.find(id=>id!==run.steps[0].employeeId);
+    await assert.rejects(h.orchestrator.previewRelay(run.id,target),/原运行尚未确认结束/);
+    assert.equal(h.launched.length,1);
+    assert.equal(h.launched[0].taskId,'task-1');
+  }
+});
+
+test('真实恢复 perform：同负责人重派校验预览指纹并遵守恢复上限',async t=>{
+  {
+    const h=await relayAdapterHarness(t);
+    h.outcomes.push({status:'failed',message:'HTTP 429'});
+    let run=await h.send(await h.create(),'confirm');run=await h.tick(run);
+    seedExhaustedRetries(h,run,'task-1');run=await h.tick(run);
+    assert.equal(run.phase,'awaiting_decision');
+    const author=run.steps[0].employeeId,before=h.launched.length;
+    run=await h.send(run,'decide',{action:'relay',employeeId:author,relayApproval:'a'.repeat(64)});
+    run=await h.tick(run);
+    assert.equal(run.phase,'awaiting_decision');
+    assert.match(run.reason,/接力内容或授权已变化/);
+    assert.equal(h.launched.length,before);
+    assert.equal(h.repository.get(run.id).counts.recoveries,0);
+  }
+  {
+    const h=await relayAdapterHarness(t);
+    h.outcomes.push({status:'failed',message:'HTTP 429'});
+    let run=await h.send(await h.create(),'confirm');run=await h.tick(run);
+    seedExhaustedRetries(h,run,'task-1');run=await h.tick(run);
+    const author=run.steps[0].employeeId;
+    const saved=h.repository.get(run.id);saved.counts.recoveries=saved.scope.budget.maxRecoveries;h.repository.save(saved,'seed');
+    await assert.rejects(h.orchestrator.previewRelay(run.id,author),/恢复次数已用完/);
+    await assert.rejects(h.send(saved,'decide',{action:'relay',employeeId:author,relayApproval:'b'.repeat(64)}),/恢复次数已用完/);
+    assert.equal(h.launched.length,1);
+  }
+  {
+    const h=await relayAdapterHarness(t);
+    h.outcomes.push({status:'failed',message:'HTTP 429'});
+    let run=await h.send(await h.create(),'confirm');run=await h.tick(run);
+    seedExhaustedRetries(h,run,'task-1');run=await h.tick(run);
+    const author=run.steps[0].employeeId;
+    const preview=await h.orchestrator.previewRelay(run.id,author);
+    assert.match(preview.confirmReason,/重新派给当前负责人再试一次/);
+    h.outcomes.push({status:'completed'});
+    run=await h.send(run,'decide',{action:'relay',employeeId:author,relayApproval:preview.relayApproval});
+    run=await h.tick(run);
+    const bound=h.repository.get(run.id);
+    assert.equal(bound.phase,'running');
+    assert.notEqual(bound.steps[0].taskId,'task-1');
+    assert.equal(bound.steps[0].employeeId,author);
+    assert.equal(bound.counts.recoveries,1);
+    assert.equal(h.launched.at(-1).employeeId,author);
+  }
+});
+
+test('审查预检按作者模型与重复模型过滤并保留模型为空的员工',async()=>{
+  const {eligibleReviewers}=await import('../src/coordination/team/reviewers.mjs');
+  const agents=[
+    {id:'author',runtime:'pi',authorized:true,available:true,backend:'cli'},
+    {id:'a',runtime:'pi',authorized:true,available:true,backend:'cli'},
+    {id:'b',runtime:'claude',authorized:true,available:true,backend:'cli'},
+    {id:'c',runtime:'pi',authorized:true,available:true,backend:'cli'},
+  ];
+  const models={author:'mock-author',a:'mock-review-a',b:'mock-review-b',c:'mock-review-a'};
+  const modelOf=agent=>models[agent.id];
+  assert.deepEqual(eligibleReviewers(agents,'author',Infinity,{authorModel:'mock-author',modelOf}).map(a=>a.id),['a','b']);
+  const sameAsAuthor={...models,a:'mock-author',c:'mock-review-b'};
+  assert.deepEqual(eligibleReviewers(agents,'author',Infinity,{authorModel:'mock-author',modelOf:agent=>sameAsAuthor[agent.id]}).map(a=>a.id),['b']);
+  assert.deepEqual(eligibleReviewers(agents,'author',Infinity,{modelOf:()=>''}).map(a=>a.id),['a','b','c']);
 });

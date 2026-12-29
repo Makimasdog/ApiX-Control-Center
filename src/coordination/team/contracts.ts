@@ -4,7 +4,7 @@ export interface TeamScope {projectId:string;goal:string;acceptance:string[];emp
 export interface TeamStep {id:string;title:string;moduleId?:string;reasons?:string[];historySamples?:number;role?:string;prompt?:string;acceptance?:string[];employeeId:string;dependsOn:string[];reason:string;taskId?:string;passed?:boolean;lastEvidence?:string}
 export interface TeamPlan {scope:TeamScope;steps:TeamStep[];fingerprint:string;warnings:string[];mode:'local_rules';modelCost:false}
 export type Kind='dispatch'|'repair'|'relay'|'retry'|'narrow';
-export interface Action {relayApproval?:string;relayAuto?:boolean;attemptId?:number;relay?:RelayPreview;kind:Kind;stepId:string;employeeId:string;dueAt:number;instruction:string;revision:number;stopRevision:number}
+export interface Action {relayApproval?:string;relayAuto?:boolean;manualRetry?:boolean;attemptId?:number;relay?:RelayPreview;kind:Kind;stepId:string;employeeId:string;dueAt:number;instruction:string;revision:number;stopRevision:number}
 export interface WorkspaceChanges {count:number;files:string[];truncated:boolean}
 export interface TeamEvent {type:string;at:number;phase:TeamPhase;note:string}
 export interface TeamSnapshot extends TeamPlan {id:string;projectId:string;phase:TeamPhase;revision:number;stopRevision:number;createdAt:number;updatedAt:number;reason:string;candidate?:string;current?:string;restartHold?:boolean;counts:{calls:number;repairs:number;relays:number;recoveries:number}}
@@ -31,7 +31,7 @@ export interface ReviewPort {
 export interface RecoveryScope {projectId:string;teamRunId:string;taskId:string;scopeRevision:number;originalRunSettled:boolean}
 export interface Attempt {id:number;stopRevision:number;scopeRevision:number;scheduledAt:string;incident:{category:string};decision:{kind:'manual'|'stop'|'retry'|'narrow'|'relay';scope?:string[];reason:string}}
 export interface RecoveryPort {service:{evaluate(scope:RecoveryScope,evidence:Context,policy:Context):Attempt;claimDue(now:string,scope:RecoveryScope):Attempt|null;cancelScope(scope:RecoveryScope,reason:string):unknown}}
-export interface RelayPreview {kind:"relay";source:string;mandatory:string;confirmReason:string;employeeId:string;executorVersion:number;fingerprint:string;draft:string;requiresConfirmation:boolean}
+export interface RelayPreview {kind:"relay";source:string;mandatory:string;confirmReason:string;employeeId:string;executorVersion:number;fingerprint:string;draft:string;requiresConfirmation:boolean;manual?:boolean}
 export interface RelayPort {recommendRelay(input:Source,deps:Context):Promise<{employeeId:string;requiresConfirmation:boolean}|null>;prepareRelay(input:Source & {employeeId:string},deps:Context):Promise<RelayPreview>}
 export interface Ports {plan:PlanPort;review:ReviewPort;recovery:RecoveryPort;relay:RelayPort}
 export interface ExecutionAdapter {
@@ -41,5 +41,6 @@ export interface ExecutionAdapter {
   verifyChecks?(run:TeamSnapshot,step:TeamStep,guard:()=>void):Promise<void>;
   cancel(run:TeamSnapshot):void;freeze(run:TeamSnapshot,step:TeamStep):Promise<Evidence>;
   executorVersion?(projectId:string,employeeId:string):number;
+  manualRelayPreview?(run:TeamSnapshot,step:TeamStep,employeeId:string):Promise<RelayPreview>;
 }
 export interface DeliveryReport {goal:string;criteria:{item:string;status:string}[];history:unknown[];files:string[];checks:Check[];reviews:unknown[];events:TeamEvent[];costMinor:number|null;currency:string;elapsedMs:number;risks:string[];notice:string}
