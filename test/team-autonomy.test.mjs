@@ -61,9 +61,9 @@ test('团队内暂停保持已暂停，恢复只重新派工当前步骤一次',
  let r=await f.tick(await f.start());
  assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,'t0');assert.equal(f.launches.length,1);
  r=await f.send(r,'pause');
- assert.equal(r.phase,'paused');assert.equal(r.reason,'用户中止');assert.equal(r.current,'1');
+ assert.equal(r.phase,'paused');assert.equal(r.reason,'用户暂停');assert.equal(r.current,'1');
  for(let i=0;i<3;i++)r=await f.o.advance(r.id,{type:'tick'});
- assert.equal(r.phase,'paused');assert.equal(r.reason,'用户中止');assert.equal(f.launches.length,1);
+ assert.equal(r.phase,'paused');assert.equal(r.reason,'用户暂停');assert.equal(f.launches.length,1);
  r=await f.send(r,'resume');
  assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,undefined);assert.equal(r.reason,'');
  r=await f.tick(r);
@@ -627,6 +627,45 @@ test('取消启动确认是可识别的取消而非红色报错；接力候选�
  const {consoleView}=await import('../dist/web/team-autonomy-console.js');
  const run={id:'r',projectId:'p',phase:'awaiting_decision',revision:2,stopRevision:0,createdAt:0,updatedAt:0,fingerprint:'f',warnings:[],mode:'local_rules',modelCost:false,reason:'待决定',counts:{calls:1,repairs:0,relays:0,recoveries:0},scope:{projectId:'p',goal:'g',acceptance:['a'],employeeIds:['runtime:pi','runtime:claude'],roles:['correctness','tests'],autoRelay:false,unknownCostAccepted:true,budget:{currency:'CNY',capMinor:null,maxCalls:20,maxRepairs:1,maxRecoveries:3,maxRelays:2,deadlineAt:null}},steps:[{id:'1',title:'t',employeeId:'runtime:pi',dependsOn:[],reason:'',taskId:'t1'}],current:'1'};
  const html=consoleView(run,{goal:'g',criteria:[],history:[],files:[],checks:[],reviews:[],events:[],costMinor:null,currency:'CNY',elapsedMs:0,risks:[],notice:''},{'runtime:pi':'Pi 作者','runtime:claude':'Claude 审'});
- assert.match(html,/<option value="runtime:pi"[^>]*>Pi 作者（当前负责人）<\/option>/);
+ assert.match(html,/<option value="runtime:pi" selected>Pi 作者（当前负责人）<\/option>/);
  assert.match(html,/<option value="runtime:claude"[^>]*>Claude 审<\/option>/);
+});
+test('自主团队预览：默认分工不把审查步骤派给 pi/claude 审查员，手动改派仍保留',async t=>{
+ const members=[
+  {id:'runtime:codex',name:'作者-实现',runtime:'codex'},
+  {id:'runtime:pi',name:'审查-安全视角',runtime:'pi'},
+  {id:'runtime:claude',name:'审查-正确性',runtime:'claude'},
+ ];
+ const steps=[
+  {id:'work-1',title:'实现',role:'开发',prompt:'实现',acceptance:['验收'],dependsOn:[],employeeId:'runtime:codex',reasons:['作者'],reason:'作者'},
+  {id:'verify',title:'验证',role:'测试',prompt:'验证',acceptance:['验收'],dependsOn:['work-1'],employeeId:'runtime:pi',reasons:['审查员'],reason:'审查员'},
+  {id:'finish',title:'交付检查',role:'审查',prompt:'检查',acceptance:['验收'],dependsOn:['verify'],employeeId:'runtime:claude',reasons:['审查员'],reason:'审查员'},
+ ];
+ const f=await fixture(t);
+ f.ports.plan.createTeamPlan=async()=>({mode:'local_rules',warnings:[],members,steps:structuredClone(steps)});
+ const plan=await f.o.preview('p',{...scope,employeeIds:members.map(m=>m.id)});
+ for(const step of plan.steps)assert.equal(step.employeeId,'runtime:codex');
+ for(const step of plan.steps.filter(s=>s.id!=='work-1')){assert.deepEqual(step.reasons,['默认由开发负责人执行，独立审查员留给交叉审查']);assert.equal(step.reason,'默认由开发负责人执行，独立审查员留给交叉审查');}
+ assert.deepEqual(plan.steps.find(s=>s.id==='work-1').reasons,['作者']);
+ const created=f.o.create('p',plan);
+ const revised=await f.send(created,'reassign',{stepId:'finish',employeeId:'runtime:claude'});
+ assert.equal(revised.steps.find(s=>s.id==='finish').employeeId,'runtime:claude');
+ assert.equal(revised.steps.find(s=>s.id==='verify').employeeId,'runtime:codex');
+ // 圈选里全是 claude/pi 时保持原分配，不改写。
+ f.ports.plan.createTeamPlan=async()=>({mode:'local_rules',warnings:[],members:members.slice(1),steps:structuredClone(steps.map(s=>({...s,employeeId:s.id==='work-1'?'runtime:pi':s.employeeId})))});
+ const allReviewers=await f.o.preview('p',{...scope,employeeIds:['runtime:pi','runtime:claude']});
+ assert.equal(allReviewers.steps.find(s=>s.id==='verify').employeeId,'runtime:pi');
+ assert.equal(allReviewers.steps.find(s=>s.id==='finish').employeeId,'runtime:claude');
+});
+test('控制台：时间线员工 UUID 显示姓名',async()=>{
+ const {consoleView}=await import('../dist/web/team-autonomy-console.js');
+ const uuid='11111111-1111-4111-8111-111111111111';
+ const run={id:'r',projectId:'p',phase:'running',revision:2,stopRevision:0,createdAt:0,updatedAt:0,fingerprint:'f',warnings:[],mode:'local_rules',modelCost:false,
+  reason:'任务正在执行，你可以随时请求停止本轮运行。',counts:{calls:1,repairs:0,relays:0,recoveries:0},
+  scope:{projectId:'p',goal:'g',acceptance:['a'],employeeIds:[uuid],roles:['correctness','tests'],autoRelay:false,unknownCostAccepted:true,budget:{currency:'CNY',capMinor:null,maxCalls:20,maxRepairs:1,maxRecoveries:3,maxRelays:2,deadlineAt:null}},
+  steps:[{id:'1',title:'t',employeeId:uuid,dependsOn:[],reason:'',taskId:'t1'}],current:'1'};
+ const report={goal:'g',criteria:[],history:[],files:[],checks:[],reviews:[],events:[{type:'relay',at:0,phase:'running',note:'交叉审查 · '+uuid}],costMinor:null,currency:'CNY',elapsedMs:0,risks:[],notice:''};
+ const html=consoleView(run,report,{[uuid]:'审查-安全视角'});
+ const timeline=html.slice(html.lastIndexOf('<ol>'));
+ assert.match(timeline,/交叉审查 · 审查-安全视角/);assert.ok(!timeline.includes(uuid));
 });

@@ -204,6 +204,7 @@ try {
   await page.locator('[data-wv-action="open-team-run"]').waitFor();
   await page.locator('[data-wv-action="select-task"][data-task-id="team-task-3"]').click();
   await page.getByText('团队子任务',{exact:true}).first().waitFor();
+  await page.locator('[data-wv-reason]').getByText('团队子任务由「自主开发」控制台统一推进与验收；下方提示说明当前是否可操作。').waitFor();
   assert.equal(await page.getByText('团队整体尚未进入待交付，请在「自主开发」控制台查看与处理。').count(),0);
   assert.equal(await page.getByText('该团队子任务尚未通过交叉审查，请在「自主开发」控制台处理。').count(),0);
   assert.equal(await page.locator('[data-wv-action="open-team-run"]').count(),0);
@@ -211,6 +212,7 @@ try {
   assert.equal(await page.locator('[data-wv-action="review-accept"]').isDisabled(),false);
   await page.locator('[data-wv-action="select-task"][data-task-id="normal-task-1"]').click();
   await page.getByText('独立任务',{exact:true}).first().waitFor();
+  await page.locator('[data-wv-reason]').getByText('运行已结束并产出交付结果，等待你核对交付与代码变更后通过验收或要求修改。').waitFor();
   assert.equal(await page.locator('[data-wv-action="open-team-run"]').count(),0);
   assert.equal(await page.getByText('该团队子任务尚未通过交叉审查，请在「自主开发」控制台处理。').count(),0);
   const normalAccept=page.locator('[data-wv-action="review-accept"]');

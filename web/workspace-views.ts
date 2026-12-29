@@ -774,7 +774,8 @@ function boardDockHtml(selected: Task | null): string {
       </li>`).join('')
     : '';
 
-  const reason = boardReasonText(selected, latestRun, supersededSet());
+  const baseReason = boardReasonText(selected, latestRun, supersededSet());
+  const reason = team && baseReason === '运行已结束并产出交付结果，等待你核对交付与代码变更后通过验收或要求修改。' ? '团队子任务由「自主开发」控制台统一推进与验收；下方提示说明当前是否可操作。' : baseReason;
   return `<section class="wv-dock" aria-label="当前任务">
     <div class="wv-dock-col">
       <div class="wv-dock-head">

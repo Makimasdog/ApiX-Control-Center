@@ -17,7 +17,7 @@ export interface Incident {kind:string;message:string}
 export interface Recovery {action:'retry'|'relay'|'narrow'|'ask'|'stop';delayMs?:number;instruction?:string}
 export type Context=Record<string,unknown>;
 export type Source={projectId:string;teamRunId:string;stepId:string;scope:TeamScope;step:TeamStep;taskId:string;message:string};
-export interface PlanPort {createTeamPlan(input:TeamScope & {mode:'local_rules'},deps:Context,signal:AbortSignal):Promise<Pick<TeamPlan,'steps'|'warnings'|'mode'>>; validateTeamPlan(plan:TeamPlan,scope:TeamScope):void|boolean}
+export interface PlanPort {createTeamPlan(input:TeamScope & {mode:'local_rules'},deps:Context,signal:AbortSignal):Promise<Pick<TeamPlan,'steps'|'warnings'|'mode'>&{members?:{id:string;name?:string;runtime?:string}[]}>; validateTeamPlan(plan:TeamPlan,scope:TeamScope):void|boolean}
 export interface Reviewer {id:string;label:string;lens:string;employeeId:string;model?:string}
 export interface Frozen {projectId:string;taskId:string;changedFiles:string[];diffText:string;deliveryFingerprint:string;authorIdentity:{employeeId:string;runtime?:string;model?:string};testResults:{command:string;passed:boolean;exitCode:number;summary:string}[];capturedAt:string}
 export interface Policy {reviewers:Reviewer[];currentEvidenceFingerprint:string;currentContextFingerprint:string;callBudget:number;maxRepairs:number;repairRound:number;minReviews:number}

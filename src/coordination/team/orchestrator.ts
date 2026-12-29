@@ -15,6 +15,23 @@ function errorSummary(err:unknown,known:Record<string,string>){
  return message.length>120?message.slice(0,120)+'…':message;
 }
 function strings(v:string[],min=1){if(!Array.isArray(v)||v.length<min||new Set(v.map(text)).size!==v.length)conflict('请检查清单数量与重复项');return v.map(text);}
+const reviewerRuntime=new Set(['pi','claude']);
+const reviewerName=/审查|复核|review/i;
+// 默认分工把审查步骤派给 pi/claude 审查员时，团队交叉审查会因排除作者而少一名审查者；仅在预览层改派给非 pi/claude 开发成员，create/revise 的用户选择不受影响。
+function preferDeveloperAuthors(scope:TeamScope,steps:TeamStep[],members:{id:string;name?:string;runtime?:string}[]){
+ const inScope=members.filter(m=>scope.employeeIds.includes(m.id));
+ const developers=inScope.filter(m=>!reviewerRuntime.has(m.runtime??''));
+ if(!developers.length)return steps;
+ const preferred=developers.find(m=>/开发|实现|工程|developer|engineer|implementation/i.test(m.name??''))??developers[0];
+ if(!preferred)return steps;
+ const runtime=new Map(inScope.map(m=>[m.id,m.runtime??'']));
+ const names=new Map(inScope.map(m=>[m.id,m.name??'']));
+ const reason='默认由开发负责人执行，独立审查员留给交叉审查';
+ return steps.map(step=>{
+  const isReviewer=runtime.has(step.employeeId)&&reviewerRuntime.has(runtime.get(step.employeeId)!)&&(reviewerName.test(names.get(step.employeeId)!)||reviewerName.test(step.role??''));
+  return isReviewer&&step.employeeId!==preferred.id?{...step,employeeId:preferred.id,reasons:[reason],reason}:step;
+ });
+}
 function scopeOf(projectId:string,s:TeamScope):TeamScope {
  const b=s.budget??{};
  const budget={currency:b.currency??'CNY',capMinor:b.capMinor??null,maxCalls:b.maxCalls??20,maxRepairs:b.maxRepairs??1,maxRecoveries:b.maxRecoveries??3,maxRelays:b.maxRelays??2,deadlineAt:b.deadlineAt??null};
@@ -47,7 +64,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const scope=scopeOf(projectId,input);execution.authorize(scope);
   const result=await ports.plan.createTeamPlan({...structuredClone(scope),mode:'local_rules'},context,globalStop.signal());
   if(result.mode!=='local_rules')conflict('仅允许本地规则预览');
-  return compile(scope,result.steps,result.warnings);
+  return compile(scope,preferDeveloperAuthors(scope,result.steps,result.members??[]),result.warnings);
  }
  function create(projectId:string,input:TeamPlan){
   globalStop.assertOpen();const plan=compile(scopeOf(projectId,input.scope),input.steps);
@@ -221,7 +238,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   }
   const reviewers=execution.reviewers(run,step.employeeId);
   // 前置人数预检：审查者不足或视角多于可用审查者时直接停在待决定，不派发空审查也不烧调用预算。
-  if(reviewers.length<2)return ask(run,`独立审查者不足（当前圈选执行器中，排除作者后仅有 ${reviewers.length} 名可用的 claude/pi 已授权成员，交叉审查至少需要 2 名且模型与作者不同）。请点「重新规划」在「已授权的执行器」中连同作者一起勾选至少 3 名成员（含 2 名审查成员）后重新确认`);
+  if(reviewers.length<2)return ask(run,`独立审查者不足（当前圈选执行器中，排除作者后仅有 ${reviewers.length} 名可用的 claude/pi 已授权成员，交叉审查至少需要 2 名且模型与作者不同）。请点「重新规划」在「已授权的执行器」中连同作者一起勾选至少 3 名成员（含 2 名审查成员）后重新确认；若步骤已保存，也可直接在下方「接力执行者」选其他成员后点「确认接力 / 换人」改换当前步骤负责人`);
   if(reviewers.length<run.scope.roles.length)return ask(run,`审查视角（${run.scope.roles.length} 项）多于可用审查者（${reviewers.length} 名），请减少视角或增加执行器勾选后重新确认`);
   const policy={reviewers,currentEvidenceFingerprint:fp,currentContextFingerprint:contextFp,callBudget:run.scope.budget.maxCalls-run.counts.calls,maxRepairs:run.scope.budget.maxRepairs,repairRound:run.counts.repairs,minReviews:2};
   const end=globalStop.trackReview(run.id);
@@ -310,7 +327,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
  }
  function interrupt(run:TeamSnapshot,type:string,reason?:string){
   if(run.phase==='paused'&&type==='pause')return;
-  run.phase=transition(run.phase,type);invalidate(run);run.reason=reason??(globalStop.state().revision!==run.stopRevision?'全局急停':'用户中止');run.restartHold=false;
+  run.phase=transition(run.phase,type);invalidate(run);run.reason=reason??(globalStop.state().revision!==run.stopRevision?'全局急停':type==='pause'?'用户暂停':'用户中止');run.restartHold=false;
   busy.get(run.id)?.abort();repo.save(run,type,run.reason);execution.cancel(run);
  }
  function reassigned(run:TeamSnapshot,stepId:string|undefined,employeeId:string|undefined){

@@ -27,6 +27,11 @@ function reviewSummary(entry:ReviewEntry,names:Record<string,string>){
  });
  return `<div><p>裁决：${e(reason||'未裁决')}</p><ul>${rows.join('')}</ul></div>`;
 }
+function namedNote(text:string,names:Record<string,string>){
+ let out=text;
+ for(const [id,name] of Object.entries(names))if(id.length>=16&&name)out=out.split(id).join(name);
+ return out;
+}
 export function consoleView(run:TeamSnapshot,report:DeliveryReport,names:Record<string,string>={}){
  const phase=run.phase,waiting=phase==='awaiting_decision',active=['running','reviewing','recovering','repairing'].includes(phase),restore=waiting&&run.restartHold===true;
  const action=(key:string,label:string,extra='')=>`<button data-action="${key}"${extra}>${label}</button>`;
@@ -40,7 +45,7 @@ export function consoleView(run:TeamSnapshot,report:DeliveryReport,names:Record<
  <p>调用 ${run.counts.calls} / ${budget.maxCalls} · 返工 ${run.counts.repairs} / ${budget.maxRepairs} · 恢复 ${run.counts.recoveries} / ${budget.maxRecoveries} · 接力 ${run.counts.relays} / ${budget.maxRelays}</p>
  <p>${e(cost(report.costMinor,report.currency))} · ${Math.floor(report.elapsedMs/1000)} 秒</p>
  <ol>${run.steps.map(s=>`<li>${s.passed?'✓ ':''}${e(s.id)} · ${e(s.title)} → <span title="${e(s.employeeId)}">${e(names[s.employeeId]??s.employeeId)}</span><br>依赖 ${e(s.dependsOn.join(', ')||'无')} ${s.taskId?`<button data-task="${e(s.taskId)}">查看原运行</button>`:''}</li>`).join('')}</ol>
- ${waiting?`<label>指定修复方向<input id="team-direction" placeholder="填写修复方向（额外授权修复前必填）"></label><label>接力执行者<select id="team-candidate">${run.scope.employeeIds.map(id=>`<option value="${e(id)}" ${id===run.candidate?'selected':''}>${e(names[id]??id)}${id===run.steps.find(s=>s.id===run.current)?.employeeId?'（当前负责人）':''}</option>`).join('')}</select></label><p><small>点击「额外授权一轮修复」前请先在上方填写修复方向。</small></p>`:''}
+ ${waiting?`<label>指定修复方向<input id="team-direction" placeholder="填写修复方向（额外授权修复前必填）"></label><label>接力执行者<select id="team-candidate">${run.scope.employeeIds.map(id=>`<option value="${e(id)}" ${id===(run.candidate??run.steps.find(s=>s.id===run.current)?.employeeId)?'selected':''}>${e(names[id]??id)}${id===run.steps.find(s=>s.id===run.current)?.employeeId?'（当前负责人）':''}</option>`).join('')}</select></label><p><small>点击「额外授权一轮修复」前请先在上方填写修复方向。</small></p>`:''}
  ${noEvidence?'<p role="alert">当前缺少可识别的测试退出码：请先在「自主交付与验收命令」补充验收命令，或让执行者补充可识别的测试命令后再审查。重新发起交叉审查在此状态下不会产生新结论。</p>':''}
  <nav>${phase==='awaiting_confirmation'?action('confirm','确认计划'):''}${active?action('pause','暂停'):''}${phase==='paused'?action('resume','恢复并核对现场'):''}${restore?action('resume','核实后恢复'):''}
  ${waiting?action('repair','额外授权一轮修复')+action('preview-relay','重新生成接力预览')+action('git','前往 Git 面板核查')+action('reassign','确认接力 / 换人')+reviewButton+acceptButton+(noEvidence?action('autonomy-config','查看验收命令配置'):''):''}
@@ -50,5 +55,5 @@ export function consoleView(run:TeamSnapshot,report:DeliveryReport,names:Record<
  <p>${e(report.risks.join(' · '))}</p><p>变更文件 · ${e(report.files.join('、')||'尚无证据')}</p>
  ${report.checks.map(c=>`<p>${e(c.command)} · 退出码 ${e(c.exitCode??'未知')}</p>`).join('')}
  <details><summary>执行、接力与审查明细</summary><pre>${e(JSON.stringify({执行:report.history,交叉审查:report.reviews},null,2))}</pre></details>
- <ol>${report.events.map(v=>`<li>${e(new Date(v.at).toLocaleTimeString())} · ${e(labels[v.phase])} · ${e(v.note||eventLabels[v.type]||v.type)}</li>`).join('')}</ol></section>`;
+ <ol>${report.events.map(v=>`<li>${e(new Date(v.at).toLocaleTimeString())} · ${e(labels[v.phase])} · ${e(namedNote(v.note||eventLabels[v.type]||v.type,names))}</li>`).join('')}</ol></section>`;
 }

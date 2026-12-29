@@ -35,7 +35,7 @@ export async function loadDefaultPorts(deps={}){
   plan:{async createTeamPlan(input,context,signal){
    const result=await plan.createTeamPlan({...input,allowedEmployeeIds:input.employeeIds,maxSteps:12,useModel:false},planDeps,signal);
    const steps=result.steps.map(({id,title,role,prompt,acceptance,dependsOn,employeeId,moduleId,reasons=[],historySamples=0})=>({id,title:title||role,role,prompt,acceptance,dependsOn,employeeId,moduleId,reasons,reason:reasons.join('；'),historySamples}));
-   return {warnings:result.warnings,mode:'local_rules',steps};
+   return {warnings:result.warnings,mode:'local_rules',steps,members:executorPolicy.list(input.projectId).filter(a=>input.employeeIds.includes(a.id)).map(a=>({id:a.id,name:a.name,runtime:a.runtime}))};
   },validateTeamPlan(value,scope){
    const ids=executorPolicy.list(scope.projectId).filter(a=>a.available&&a.authorized&&scope.employeeIds.includes(a.id)).map(a=>a.id);
    const steps=value.steps.map(({id,title,role,prompt,acceptance,dependsOn,employeeId,moduleId,reasons,reason,historySamples})=>({
