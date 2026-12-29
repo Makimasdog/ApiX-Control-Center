@@ -71,7 +71,7 @@ test('真实 HTTP、项目校验、撤权、一次确认、队列急停与恢复
  const teamTask=db.prepare('SELECT task_id FROM team_steps WHERE run_id=? ORDER BY rowid DESC LIMIT 1').get(next.id).task_id;
  const denied=await post('/api/tasks/'+teamTask+'/review',{accepted:true});
  assert.equal(denied.status,409);
- assert.match((await denied.json()).error,/进行中的团队步骤/);
+ assert.match((await denied.json()).error,/该团队子任务尚未通过交叉审查，请在团队控制台处理/);
  assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(teamTask).status,'completed');
  const details=await request('/api/tasks/'+teamTask+'/details');
  assert.equal(details.team.managed,true);assert.equal(details.team.runId,next.id);assert.equal(details.team.passed,false);
