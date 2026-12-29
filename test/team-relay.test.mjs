@@ -1,5 +1,7 @@
 import test from 'node:test';
+import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
+import {createTaskRecoveryActions} from '../src/coordination/task-recovery-actions.mjs';
 import {relayPreview} from '../src/coordination/task-relay.mjs';
 import {classifySignal} from '../dist/src/coordination/team-relay/signals.js';
 import {recommendRelay,prepareRelay} from '../dist/src/coordination/team-relay/service.js';
@@ -11,7 +13,7 @@ import {fetch} from './local-fetch.mjs';
 const request = {projectId:'p',taskId:'t',exclusionEmployeeIds:['excluded']};
 function fixture() {
   const state = {projectId:'p',taskId:'t',employeeId:'source',status:'failed',canDirectRetry:true,managedActive:false,
-    conflicts:[],definitelyExited:true,latestRun:{id:'run',status:'failed',exitCode:1}};
+    conflicts:[],definitelyExited:true,latestRun:{id:'run',status:'failed',exitCode:1,endedAt:'2026-12-29'}};
   const policy = {autoRelay:true,relays:0,maxRelays:2,confirmedEmployeeIds:['target'],remainingBudget:10};
   const cost = {newPayment:false,estimate:4};
   const evidence = {runId:'run',attempts:2,error:'HTTP 429 token=fixtureSecret',completed:'已查配置',remaining:'补测',policy,costs:{target:cost}};
@@ -84,6 +86,7 @@ test('原运行未结束、Git 冲突、已接续或伪造信号均不触发预�
   }
   const {evidence,deps}=fixture(); evidence.error='普通失败';
   assert.equal((await recommendRelay({...request,signal:'rate_limit'},deps)).kind,'not_recommended');
+  assert.equal((await recommendRelay({...request,signal:'stalled'},deps)).kind,'manual_required');
 });
 
 test('自动接力须满足确认名单、费用、权限与次数，硬预算未知转人工',async()=>{
@@ -102,6 +105,7 @@ test('自动接力须满足确认名单、费用、权限与次数，硬预算�
   assert.equal((await recommendRelay(request,deps)).requiresConfirmation,true);
   evidence.error='quota exceeded';
   assert.equal((await recommendRelay(request,deps)).kind,'manual_required');
+  evidence.error='';
   evidence.health='stalled';
   assert.equal((await recommendRelay(request,deps)).requiresConfirmation,true);
 });
@@ -123,7 +127,7 @@ test('两个 POST 声明强制 owner 和归属校验，不接受客户端策略'
 });
 
 test('真实恢复入口拒绝预览后撤权和重授权的旧版本，重新预览后仅接续一次',async t=>{
-  const app=await startDeliveryFixture({startupMs:60000,requestMs:30000});
+  const app=await startDeliveryFixture({startupMs:60000,requestMs:30000,setup:project=>execFileSync('git',['init','-q'],{cwd:project})});
   t.after(()=>app.close());
   const employeeId=await seedRelay(app);
   const base='/api/projects/'+app.projectId;
@@ -147,10 +151,128 @@ test('真实恢复入口拒绝预览后撤权和重授权的旧版本，重新�
   assert.equal((await send(old,(await launch(old)).fingerprint)).status,409);
   assert.equal((await state()).supersedingTaskId,null);
   const body=await preview(restored.version);
+  assert.notEqual(body.fingerprint,old.fingerprint);
+  const replay={...body,fingerprint:old.fingerprint};
+  const rejected=await send(replay,(await launch(replay)).fingerprint);
+  assert.equal(rejected.status,409);
+  assert.equal((await rejected.json()).code,'RELAY_STALE');
   const signature=(await launch(body)).fingerprint;
   const created=await send(body,signature);
   assert.equal(created.status,200);
   assert.equal((await created.json()).status,'awaiting_approval');
   assert.ok((await state()).supersedingTaskId);
   assert.equal((await send(body,signature)).status,409);
+});
+
+const secrets = [
+  'MY_SECRET_TOKEN=demoToken','CUSTOM_KEY=demoKey','PRIVATE_SECRET=demoSecret','FOO=demoEnv',
+  '密码：demoPwd','口令:demoPass','密钥 demoKey','令牌：demoToken','凭据 demoCred',
+  'C:\\Users\\demoUser\\.ssh\\id_ed25519','/home/demoUser/.ssh/id_rsa','/home/demoUser/.aws/credentials',
+  '/home/demoUser/.config/gcloud/auth.db','/home/demoUser/.kube/config','/home/demoUser/.npmrc','/home/demoUser/.netrc',
+  'Bearer demoBearer','Cookie: demoCookie','password=demoPwd','sk-demoFixtureOnly',
+];
+const sensitive=/demo(?:User|Pwd|Pass|Cred|Key|Token|Secret|Env|Bearer|Cookie|FixtureOnly)/i;
+
+function recoveryFixture(gitStatus=async()=>({isRepo:false,reason:'not_repo'})) {
+  const task={id:'t',employee_id:'source',project_id:'p',status:'failed',conversation_id:'chat',prompt:'继续任务',runtime:'pi'};
+  const created=[];
+  const actions=createTaskRecoveryActions({
+    row(sql){
+      if(sql.includes('FROM tasks t')) return task;
+      if(sql.includes('FROM runs')) return {id:'run',status:'failed',exit_code:1,ended_at:'2026-12-29'};
+      if(sql.includes('FROM employees')) return {id:'target',name:'目标',enabled:1,runtime:'pi'};
+      if(sql.includes('FROM coordination_plan_briefs')) return {session_id:'s'};
+    },rows:()=>[],isManagedActive:()=>false,gitStatus,
+    inspectTaskDelivery:async()=>({recoveryFingerprint:'stable'}),
+    permissions:{get:()=>({mode:'full_access'}),decision:()=> 'allow'},
+    relayContext:async()=>task.mandatory ?? '',createTask:input=>{created.push(input);return {taskId:'new'};},
+    now:()=>'',db:{prepare:()=>({run(){}})},changeBus:{emit(){}},
+  });
+  const input={teamRelay:true,employeeId:'target',executorVersion:0,action:'relay-preview'};
+  return {task,created,preview:()=>actions.perform('t',input),
+    send:(fingerprint,draft)=>actions.perform('t',{...input,action:'relay',authorized:true,draft,fingerprint})};
+}
+
+test('结构包、预览和用户编辑后落库均清洗凭据，并按实际命中计数',async()=>{
+  const h=recoveryFixture();
+  h.task.prompt=secrets.join('\n');
+  const p=await h.preview();
+  assert.equal(sensitive.test(JSON.stringify(p)),false);
+  assert.equal(p.redactionCount,secrets.length);
+  assert.equal(p.draft.split('[凭据路径已隐藏]').length-1,7);
+  await h.send(p.fingerprint,'继续任务\n'+secrets.join('\n'));
+  assert.equal(h.created.length,1);
+  assert.equal(sensitive.test(h.created[0].prompt),false);
+  assert.match(h.created[0].prompt,/继续任务/);
+  const {deps,evidence}=fixture();
+  evidence.completed='密码：demoPwd';evidence.remaining='口令 demoPass';
+  const plan=await prepareRelay(request,deps);
+  assert.equal(plan.redactionCount,5);
+  assert.equal(sensitive.test(JSON.stringify(plan)),false);
+});
+
+test('结构包文件、测试、冲突及指令均脱敏，仅主动接力指纹绑定版本',()=>{
+  const source={task:{id:'t',prompt:'继续'},state:{conflicts:['密码：demoPwd']},target:{id:'e'},
+    delivery:{inspection:{files:['/home/demoUser/.netrc']}},requirements:{acceptance:'CUSTOM_ENV=demoEnv'},
+    instruction:'口令 demoPass',mandatory:''};
+  const preview=(structured,executorVersion)=>relayPreview({...source,structured,executorVersion});
+  const first=preview(true,1);
+  assert.equal(sensitive.test(JSON.stringify(first)),false);
+  assert.equal(first.redactionCount,4);
+  assert.notEqual(first.fingerprint,preview(true,2).fingerprint);
+  assert.equal(preview(false,1).fingerprint,preview(false,2).fingerprint);
+});
+
+test('强制约束含敏感值时预览和提交一致拒绝',async()=>{
+  const h=recoveryFixture();h.task.plan_id='plan';
+  const good=await h.preview();
+  for(const value of secrets){
+    h.task.mandatory=value;
+    await assert.rejects(h.preview(),{code:'RELAY_SENSITIVE_CONTEXT'});
+    await assert.rejects(h.send(good.fingerprint,'继续'),{code:'RELAY_SENSITIVE_CONTEXT'});
+  }
+  assert.equal(h.created.length,0);
+});
+
+test('混合 429 与尚未结算的运行不能免确认，纯 429 对照可自动',async()=>{
+  const {deps,evidence,state}=fixture();
+  for(const error of ['tool_loop HTTP 429','test_failure HTTP 429','HTTP 429: billing limit exceeded','HTTP 429 额度不足','余额不足 HTTP 429','HTTP 429 quota exceeded','HTTP 429 insufficient_quota','HTTP 429 HTTP 503']){
+    evidence.error=error;
+    assert.equal((await prepareRelay(request,deps)).kind,'manual_required',error);
+  }
+  evidence.error='HTTP 429';
+  for(const extra of [{signal:'tool_loop'},{failedTestCommands:['unit']},{signal:'test_failure'}]){
+    assert.equal((await prepareRelay(request,{...deps,readEvidence:()=>({...evidence,...extra})})).kind,'manual_required');
+    assert.equal((await prepareRelay({...request,...extra},deps)).kind,'manual_required');
+  }
+  assert.equal((await prepareRelay(request,deps)).requiresConfirmation,false);
+  state.latestRun.endedAt=null;
+  assert.equal((await prepareRelay(request,deps)).kind,'manual_required');
+  evidence.health='stalled';
+  assert.equal((await prepareRelay(request,deps)).kind,'manual_required');
+});
+
+test('硬预算缺少支出不能推定可用，显式余量与上限取更小值',async()=>{
+  const {deps,policy}=fixture();
+  for(const [capMinor,spentMinor,remainingBudget,expected] of [
+    [1,undefined,undefined,'manual_required'],[-1,0,10,'manual_required'],[Infinity,0,10,'manual_required'],
+    [10,7,undefined,'not_recommended'],[10,7,9,'not_recommended'],[10,0,3,'not_recommended'],
+    [1,undefined,10,'not_recommended'],[10,6,undefined,'relay'],[10,undefined,4,'relay'],
+  ]){
+    Object.assign(policy,{capMinor,spentMinor,remainingBudget});
+    const result=await recommendRelay(request,deps);
+    assert.equal(result.kind,expected);
+    if(expected==='relay') assert.equal(result.requiresConfirmation,false);
+  }
+});
+
+test('Git 读取失败、空结果、截断及上级仓库不可交接，明确非仓库可预览',async()=>{
+  let status={isRepo:false,reason:'not_repo'};
+  const h=recoveryFixture(async()=>{if(status instanceof Error)throw status;return status;});
+  const good=await h.preview();
+  for(status of [new Error('git'),null,{isRepo:true,truncated:true,conflicts:[]},{isRepo:false,reason:'parent_repo'}]){
+    await assert.rejects(h.preview(),{code:'RELAY_GIT_UNVERIFIED'});
+    await assert.rejects(h.send(good.fingerprint,'继续'),{code:'RELAY_GIT_UNVERIFIED'});
+  }
+  assert.equal(h.created.length,0);
 });

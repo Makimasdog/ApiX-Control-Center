@@ -4,6 +4,7 @@ export interface RelayRequest {
   teamRunId?: string;
   stepId?: string;
   signal?: string;
+  failedTestCommands?: string[];
   exclusionEmployeeIds?: string[];
   maxSuggestions?: number;
   employeeId?: string;
@@ -13,15 +14,15 @@ export interface RecoveryState {
   taskId: string; projectId: string; employeeId: string | null; status: string; updatedAt: string;
   prompt?: string; managedActive: boolean; definitelyExited: boolean; processMayExist: boolean | null;
   supersedingTaskId: string | null; conflicts: string[]; canPlanRecover: boolean; canDirectRetry: boolean;
-  latestRun: {id: string; status: string; exitCode: number | null; stopEvidence?: string | null} | null;
+  latestRun: {id: string; status: string; exitCode: number | null; endedAt?: string | null; stopEvidence?: string | null} | null;
 }
 export interface RelayPolicy {
   autoRelay: boolean; maxRelays: number; relays: number; confirmedEmployeeIds: string[];
-  remainingBudget?: number;
+  remainingBudget?: number; capMinor?: number; spentMinor?: number;
 }
 export interface Cost { estimate: number | null; newPayment: boolean }
 export interface RelayEvidence {
-  runId: string; attempts: number; error: string; previousError?: string; health?: string;
+  runId: string; attempts: number; error: string; previousError?: string; health?: string; signal?: string; failedTestCommands?: string[];
   goal?: string; progress?: string; files?: string[]; gitStatus?: string; tests?: string;
   completed?: string; remaining?: string; policy?: RelayPolicy; costs?: Record<string, Cost>;
 }
