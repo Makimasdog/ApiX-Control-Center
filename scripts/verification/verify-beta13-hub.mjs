@@ -43,6 +43,7 @@ try {
     await exits(page);
     await checkHub(page);
     await checkToast(page);
+    await checkIndependentProjects(page);
     assert.deepEqual(errors, []);
   }
 } finally {
@@ -50,6 +51,102 @@ try {
   await app?.close();
   ports.deregister();
   await rm(home,{recursive:true,force:true,maxRetries:10});
+}
+
+async function checkIndependentProjects(page) {
+  await page.goto(app.origin+'/sandbox.html');
+  const {projects:[{id:a}]} = await app.request('/api/snapshot');
+  const path = join(app.dir,'second');
+  await mkdir(path);
+  const {id:b} = await app.request('/api/projects',{name:'慢项目',path});
+  const data = await app.request('/api/snapshot');
+  data.employees = data.agentConnections;
+  await page.route('**/api/snapshot',route=>route.fulfill({json:data}));
+  const url = id=>`${app.origin}/api/projects/${id}/team-runs`;
+  let slow = true, code = 200, fastReads = 0, slowReads = 0, started;
+  await page.route(url(a),route=>{
+    started ??= Date.now();
+    fastReads++;
+    return route.fulfill({status:code,json:[{id:'fast',projectId:a,status:'awaiting_delivery',goal:'快项目交付'}]});
+  });
+  await page.route(url(b),route=>{
+    slowReads++;
+    if (slow) return;
+    return route.fulfill({json:[{id:'slow',projectId:b,status:'awaiting_confirmation',goal:'慢项目恢复'}]});
+  });
+  const snapshot = () => page.evaluate(detail=>document.dispatchEvent(new CustomEvent('apix:snapshot',{detail})),
+    {projectId:data.projects.some(p=>p.id===a)?a:b,data});
+  const notify = projectId=>page.evaluate(id=>window.dispatchEvent(new CustomEvent('apix:team-runs-changed',{detail:{projectId:id}})),projectId);
+  const overview = page.locator('[data-team-overview]');
+  const fast = overview.getByText('快项目交付');
+  const timeout = page.waitForEvent('requestfailed',{predicate:r=>r.url()===url(b),timeout:14000});
+  await page.goto(app.origin);
+  await fast.waitFor({state:'attached',timeout:5000});
+  const latency = Date.now()-started;
+  assert(latency<5000);
+  await timeout;
+  await page.waitForTimeout(8000);
+  await snapshot();
+  await page.waitForTimeout(2000);
+  assert.match(await overview.textContent(),/待交付 1/);
+  assert(fastReads>=2);
+  assert.equal(slowReads,1);
+  console.log('fast ms, elapsed ms, reads A/B',latency,Date.now()-started,fastReads,slowReads);
+  slow = false;
+  await notify(b);
+  const center = page.locator('[data-team-center]');
+  await center.filter({hasText:'待确认 1'}).waitFor({state:'attached'});
+  assert.equal(slowReads,2);
+
+  // 只推进 Date.now，网络、通知防抖和 8 秒超时仍使用真实时间。
+  const base = Date.now();
+  const tick = async seconds=>{
+    await page.clock.setFixedTime(new Date(base+seconds*1000));
+    await snapshot();
+    await page.waitForTimeout(250);
+  };
+  const before = fastReads;
+  code = 404;
+  for (const [seconds,expected] of [[16,1],[32,1],[47,2],[63,2],[108,3],[124,3],[140,3],[156,3],[227,3]]) {
+    await tick(seconds);
+    assert.equal(fastReads-before,expected,`404 at ${seconds}s`);
+  }
+  code = 200;
+  await notify(a);
+  await fast.waitFor({state:'attached'});
+  assert.equal(fastReads-before,4);
+  await tick(243);
+  assert.equal(fastReads-before,5);
+  code = 500;
+  await tick(259);
+  await fast.waitFor({state:'detached'});
+  code = 200;
+  await overview.getByText('打开自主开发').evaluate(button=>button.click());
+  await fast.waitFor({state:'attached'});
+  assert.equal(fastReads-before,7);
+  const previousB = slowReads;
+  const both = Promise.all([page.waitForResponse(url(a)),page.waitForResponse(url(b))]);
+  await notify();
+  await both;
+  assert.equal(fastReads-before,8);
+  assert.equal(slowReads,previousB+1);
+  console.log('404 requests at 16/47/108s, none through 227s; notify, normal cadence, click retry and global refresh OK');
+
+  await page.evaluate(()=>document.querySelector('#agent-center-open').click());
+  const filter = page.locator('[data-center-project]');
+  await filter.selectOption(a);
+  assert.match(await center.innerText(),/待确认 0.*待交付 1/);
+  slow = true;
+  const pending = page.waitForRequest(url(b));
+  await notify(b);
+  await pending;
+  data.projects = data.projects.filter(p=>p.id!==a);
+  await snapshot();
+  assert.equal(await filter.inputValue(),'');
+  assert.match(await center.innerText(),/待确认 1.*待交付 0/);
+  await center.click();
+  assert.deepEqual(await page.evaluate(()=>window.opened.at(-1)),{tab:'runs'});
+  console.log('removed filter during pending B: all projects, confirmation 1, delivery 0, detail {tab:runs}');
 }
 
 async function checkHub(page) {

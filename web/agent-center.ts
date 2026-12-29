@@ -1,4 +1,4 @@
-import {mountTeamAutonomyHub} from './team-autonomy-hub.js';
+import {mountTeamAutonomyHub,renderTeamCenter} from './team-autonomy-hub.js';
 import {buildSupersededSet, isTaskNeedsMine, taskStatusLabel} from './task-recovery-model.js';
 import {html} from './html.js';
 
@@ -141,6 +141,7 @@ export function mountAgentCenter(labels:Record<string,string>,refresh:()=>Promis
     }
     if(projectFilter&&!projects.has(projectFilter))projectFilter='';
     if(projectSelect.value!==projectFilter)projectSelect.value=projectFilter;
+    renderTeamCenter();
     const tabs=[running?`运行状态 · 执行中 ${running}`:'运行状态',pending?`审批与待办 ${pending}`:'审批与待办',unread?`消息 · 未读 ${unread}`:'消息'].map((label,i)=>html`<button class="${tab===i?'primary-button':'outline-button'}" aria-pressed="${tab===i}" data-tab="${i}" data-count="${[running,pending,unread][i]}">${label}</button>`).join('');
     if(nav.innerHTML!==tabs){
       const focused=nav.contains(document.activeElement);

@@ -10,10 +10,10 @@ export function openTeamAutonomy(tab:'runs'|'create'|'run', projectId = '', team
     ...(projectId && {projectId}), ...(teamRunId && {teamRunId})}}));
 }
 
-async function readRuns(projectId:string, signal:AbortSignal):Promise<TeamRun[]> {
+async function readRuns(projectId:string, signal:AbortSignal):Promise<TeamRun[] | null> {
   try {
     const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/team-runs`, {signal});
-    if (!response.ok) return [];
+    if (!response.ok) return null;
     const payload = await response.json();
     const rows = Array.isArray(payload) ? payload : payload?.runs ?? payload?.teamRuns;
     if (!Array.isArray(rows)) return [];
@@ -26,7 +26,7 @@ async function readRuns(projectId:string, signal:AbortSignal):Promise<TeamRun[]>
         steps:Array.isArray(row.steps) ? row.steps.filter(Boolean) : [],
         taskIds:Array.isArray(row.taskIds) ? row.taskIds : []}];
     });
-  } catch { return []; }
+  } catch { return null; }
 }
 
 function renderOverview() {
@@ -108,21 +108,22 @@ export function renderTeamBoard() {
   }
 }
 
-function renderCenter() {
+export function renderTeamCenter() {
   const entry = document.querySelector<HTMLButtonElement>('[data-team-center]');
   if (!entry) return;
   const project = document.querySelector<HTMLSelectElement>('[data-center-project]')!.value;
   const {counts:c,selected} = summarizeTeamRuns(runs,project);
   entry.textContent = selected.length ? `自主任务 · 待确认 ${c.confirmation} · 待仲裁 ${c.decision} · 待交付 ${c.delivery}` : '自主任务';
   entry.onclick = () => {
+    const selectedId = document.querySelector<HTMLSelectElement>('[data-center-project]')?.value;
     entry.closest('dialog')?.close();
-    openTeamAutonomy('runs',project);
+    openTeamAutonomy('runs',selectedId);
   };
 }
 
 function render() {
   renderOverview();
-  renderCenter();
+  renderTeamCenter();
   renderTeamRoles();
   renderTeamBoard();
 }
@@ -131,44 +132,77 @@ export function mountTeamAutonomyHub() {
   if (unmount) return unmount;
   const events = new AbortController();
   const options = {signal:events.signal};
-  let projects:string[] = [];
-  let last = 0;
-  let timer = 0;
-  let request:AbortController | undefined;
-  async function refresh() {
-    request?.abort();
-    const {signal} = request = new AbortController();
-    last = Date.now();
-    const lists = await Promise.all(projects.map(id => readRuns(id,signal)));
-    if (signal.aborted) return;
-    runs = lists.flat();
+  type ProjectState = {request?: AbortController; next: number; delay: number; timer: number};
+  const projects = new Map<string,ProjectState>();
+  function remove(id:string, state:ProjectState) {
+    state.request?.abort();
+    clearTimeout(state.timer);
+    projects.delete(id);
+  }
+  async function refresh(id:string, state:ProjectState) {
+    state.request?.abort();
+    const request = state.request = new AbortController();
+    const signal = AbortSignal.any([request.signal,AbortSignal.timeout(8000)]);
+    const rows = await readRuns(id,signal);
+    // 被替换或已移除的请求不参与退避，只有实际超时算读取失败。
+    if (request.signal.aborted) return;
+    delete state.request;
+    state.delay = rows === null ? Math.min(120000,(state.delay || 15000)*2) : 0;
+    state.next = Date.now() + (state.delay || 15000);
+    runs = runs.filter(run=>run.projectId!==id).concat(rows ?? []);
     render();
   }
   document.addEventListener('apix:snapshot', event => {
     const {projectId,data} = (event as CustomEvent<{projectId:string;data:{projects:{id:string}[]}}>).detail;
-    const ids = data.projects.map(p=>p.id);
-    const changed = JSON.stringify(ids) !== JSON.stringify(projects);
-    if (changed || current !== projectId) {
-      current = projectId;
-      projects = ids;
-      runs = runs.filter(run=>ids.includes(run.projectId));
+    const ids = new Set(data.projects.map(p=>p.id));
+    let changed = current !== projectId;
+    current = projectId;
+    for (const [id,state] of projects) {
+      if (!ids.has(id)) {
+        remove(id,state);
+        changed = true;
+      }
+    }
+    if (changed) {
+      runs = runs.filter(run=>ids.has(run.projectId));
       render();
     }
-    if (changed || Date.now()-last > 15000) void refresh();
+    for (const id of ids) {
+      const state:ProjectState = projects.get(id) ?? {next:0,delay:0,timer:0};
+      projects.set(id,state);
+      if (!state.request && !state.timer && Date.now() >= state.next) void refresh(id,state);
+    }
   },options);
   document.addEventListener('apix:snapshot-error', () => {
-    request?.abort();
-    projects = []; runs = []; current = '';
+    for (const [id,state] of projects) remove(id,state);
+    runs = []; current = '';
     render();
   },options);
-  window.addEventListener('apix:team-runs-changed', () => {
-    clearTimeout(timer);
-    timer = window.setTimeout(refresh,300);
+  window.addEventListener('apix:team-runs-changed', event => {
+    const projectId = (event as CustomEvent<{projectId?:string}>).detail?.projectId;
+    for (const [id,state] of projects) {
+      if (projectId && projectId!==id) continue;
+      clearTimeout(state.timer);
+      state.timer = window.setTimeout(()=>{
+        state.timer = 0;
+        void refresh(id,state);
+      },300);
+    }
   },options);
-  document.querySelector('[data-center-project]')?.addEventListener('change',renderCenter,options);
+  window.addEventListener('apix:open-team-autonomy', event => {
+    const projectId = (event as CustomEvent<{projectId?:string}>).detail?.projectId;
+    for (const [id,state] of projects) {
+      if ((!projectId || projectId===id) && state.delay && !state.request) {
+        clearTimeout(state.timer);
+        state.timer = 0;
+        void refresh(id,state);
+      }
+    }
+  },options);
   render();
   unmount = () => {
-    events.abort(); request?.abort(); clearTimeout(timer);
+    events.abort();
+    for (const [id,state] of projects) remove(id,state);
     runs = []; current = ''; unmount = undefined;
     document.querySelector('[data-team-overview]')?.replaceChildren();
     overviewSignature = '';
