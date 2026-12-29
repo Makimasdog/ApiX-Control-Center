@@ -12,11 +12,11 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   return hash([identities,autonomy.settings(scope.projectId).version]);
  }
  function checksFor(id){
-  const checks=[];
+  const latest=new Map();
   for(const e of rows("SELECT e.kind,e.payload FROM events e JOIN runs r ON e.run_id=r.id WHERE r.task_id=? AND e.kind IN ('test.result','check.result','command.finished','item.completed') ORDER BY e.id",id)){
-   const check=readTeamCheck(e,redact);if(check)checks.push(check);
+   const check=readTeamCheck(e,redact);if(check)latest.set(check.command,check);
   }
-  return checks;
+  return [...latest.values()];
  }
  function status(id,project){
   const task=row('SELECT status,result FROM tasks WHERE id=? AND project_id=?',id,project);

@@ -83,6 +83,20 @@ async function verify(){
    await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('apix:open-team-autonomy',{detail})),{projectId:app.projectId,teamRunId,tab:'run'});
    await page.waitForSelector('#team-console [data-action=confirm]');
    await page.reload();await page.waitForSelector('#team-console[open]');
+   const {DatabaseSync}=await import('node:sqlite');
+   const db=new DatabaseSync(join(app.dir,'data','apix.sqlite'));db.exec('PRAGMA busy_timeout=5000');
+   const saved=JSON.parse(String(db.prepare('SELECT body FROM team_runs WHERE id=?').get(teamRunId).body));
+   const setRun=patch=>db.prepare('UPDATE team_runs SET phase=?,body=? WHERE id=?').run(patch.phase,JSON.stringify({...saved,...patch}),teamRunId);
+   const deep=()=>app.origin+'/?team='+encodeURIComponent(JSON.stringify({projectId:app.projectId,teamRunId,tab:'run'}));
+   setRun({phase:'awaiting_decision',restartHold:true,reason:'服务已重启，已暂停旧恢复计划，请核实现场后点击恢复继续'});
+   await page.goto(deep());await page.waitForSelector('#team-console[open]');
+   await page.waitForSelector('#team-console [data-action=resume]');
+   assert.equal(await page.innerText('#team-console [data-action=resume]'),'核实后恢复');
+   setRun({phase:'awaiting_decision',restartHold:false,reason:'存在未解决的审查意见'});
+   await page.goto(deep());await page.waitForSelector('#team-console[open]');
+   await page.waitForSelector('#team-console [data-action=revise]');
+   assert.equal(await page.locator('#team-console [data-action=resume]').count(),0);
+   db.close();
    await page.click('#team-console a[href="/team-sandbox.html"]');await page.waitForURL('**/team-sandbox.html');
    assert.equal(await page.textContent('#phase'),'draft');
    await page.goto(app.origin+'/?team='+encodeURIComponent(JSON.stringify({projectId:app.projectId,teamRunId,tab:'run'}))+'#quick-start');
@@ -91,7 +105,7 @@ async function verify(){
    await page.keyboard.press('Escape');
    await page.waitForSelector('#team-console[open]',{state:'hidden'});
    assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll('dialog[open]')].map(item=>item.id)),[]);
-   console.log(width,'五场景、零重放、简洁入口、刷新、退出、深链单弹窗及工作区提示通过');
+   console.log(width,'五场景、零重放、简洁入口、刷新、退出、深链单弹窗、工作区提示及重启恢复按钮通过');
   }
   assert.deepEqual(violations,[]);
  }finally{await browser?.close();await app.close();}

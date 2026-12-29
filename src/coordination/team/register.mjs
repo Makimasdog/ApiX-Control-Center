@@ -32,7 +32,7 @@ export async function registerTeamAutonomy(deps){
  }
  return {routes,repository,orchestrator,tick,pauseAll,assertTask,assertUnmanaged};
 }
-const sensitivePath=/(^|\/)(\.env(?:\.|$)|id_rsa|.*\.(?:key|pem|pfx)$)/i;
+const sensitivePath=/(^|[\\/])(?:\.env(?:\.|rc|$)|id_(?:rsa|ed25519|ecdsa|dsa)(?:$|[.])|.*\.(?:key|pem|pfx)$)/i;
 // 只展示项目内相对路径，敏感文件不进入提示清单。
 async function workspaceChanges(deps,projectId){
  if(!deps.projectGit)return null;
@@ -40,6 +40,6 @@ async function workspaceChanges(deps,projectId){
  try{git=await deps.projectGit.getStatus(projectId);}catch{return null;}
  if(!git?.isRepo||git.probeFailed)return null;
  const paths=[...new Set([...(git.staged??[]),...(git.changes??[]),...(git.untracked??[])].map(item=>item?.path))]
-  .filter(path=>typeof path==='string'&&path&&!path.startsWith('/')&&!/^[A-Za-z]:/.test(path)&&!sensitivePath.test(path));
+  .filter(path=>typeof path==='string'&&path&&!path.startsWith('/')&&!path.startsWith('\\')&&!/^[A-Za-z]:/.test(path)&&!sensitivePath.test(path));
  return {count:paths.length,files:paths.slice(0,50),truncated:paths.length>50||!!git.truncated};
 }
