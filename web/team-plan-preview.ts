@@ -56,7 +56,18 @@ export function mountTeamPlanPreview(container: HTMLElement, options: PreviewOpt
     field('角色',step.role,v=>step.role=v);
     field('任务提示',step.prompt,v=>step.prompt=v,undefined,true);
     field('验收要求（每行一项）',step.acceptance.join('\n'),v=>step.acceptance=v.split('\n'),undefined,true);
-    field('依赖步骤 ID（逗号分隔）',step.dependsOn.join(', '),v=>step.dependsOn=v.split(/[,，]/).map(s=>s.trim()).filter(Boolean));
+    const problem = document.createElement('small');
+    problem.setAttribute('role','alert');
+    const validId = (id:string) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id);
+    const ambiguous = !step.dependsOn.every(validId);
+    if (ambiguous || !validId(step.id)) problem.textContent = '步骤 ID 无效，请重新生成计划';
+    field('依赖步骤 ID（逗号分隔）',step.dependsOn.join(', '),v=>{
+      if (ambiguous || !validId(step.id)) return;
+      const dependencies = v.split(/[,，]/).map(s=>s.trim()).filter(Boolean);
+      problem.textContent = dependencies.every(validId) ? '' : '依赖 ID 无效，请用英文或中文逗号分隔，ID 内不能有空格、顿号或换行';
+      step.dependsOn = dependencies;
+    },undefined,true);
+    card.append(problem);
     field('执行员工',step.employeeId,v=>step.employeeId=v,options.employees.map(m=>[m.id,[m.name,m.role].filter(Boolean).join(' · ')]));
     card.append(evidence);
     root.append(card);

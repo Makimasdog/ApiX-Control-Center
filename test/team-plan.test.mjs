@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {createHttpHandler} from '../src/infrastructure/http-handler.mjs';
+import {createPlanStore} from '../src/coordination/plan-store.mjs';
 import {resolve} from 'node:path';
 import {createExecutorPolicy} from '../src/coordination/executor-policy.mjs';
 import {createLaunchPreview} from '../src/execution/launch-preview.mjs';
@@ -121,4 +125,93 @@ test('所有者路由重查成员和授权，拒绝伪造证据与失效员工',
   assert.notEqual(checked.fingerprint,plan.fingerprint);
   deps.db.exec("INSERT INTO apix_policies VALUES('p','executor:b','read_only',1,NULL)");
   assert.equal((await call(validate,{plan})).fingerprint,null);
+});
+
+test('步骤标识和引用禁止分隔符、空白和超长字符串，计划和步骤拒绝额外键',async t=>{
+  const deps=fixture(t);
+  const plan=await createTeamPlan(input,deps,signal);
+  const scope={projectId:'p',employeeIds:['a','b','c']};
+  for(const id of ['a,b','a，b','a、b',' a','a ','a b','a\nb','a'.repeat(65)]) {
+    const edited=structuredClone(plan);
+    edited.steps[0].id=id;
+    edited.steps[2].dependsOn[0]=id;
+    assert.equal(validateTeamPlan(edited,scope).valid,false,id);
+  }
+  for(const key of ['__proto__','constructor','extra']) for(const top of [true,false]) {
+    const edited=structuredClone(plan);
+    Object.defineProperty(top?edited:edited.steps[0],key,{value:{},enumerable:true});
+    const result=validateTeamPlan(JSON.parse(JSON.stringify(edited)),scope);
+    assert.equal(result.valid,false);
+    assert.match(result.errors.join(),/非法字段/);
+  }
+  const model={...input,useModel:true,modelEmployeeId:'a'};
+  model.launchFingerprint=deps.launchPreview('/api/tasks',modelPreviewBody(model)).fingerprint;
+  const draft={role:'开发',prompt:'导出',acceptance:['通过'],dependsOn:[]};
+  deps.decompose=async()=>[{...draft,id:'a,b'},{...draft,id:'end',dependsOn:['a,b']}];
+  assert.match((await createTeamPlan(model,deps,signal)).warnings.join(),/回退/);
+});
+
+test('模型拒绝、急停、未知错误原样上抛，只有可恢复错误回退并提示计费',async t=>{
+  const deps=fixture(t);
+  const model={...input,useModel:true,modelEmployeeId:'a'};
+  model.launchFingerprint=deps.launchPreview('/api/tasks',modelPreviewBody(model)).fingerprint;
+  for(const fields of [{},{code:'PERMISSION_DENIED'},{status:401,code:'ETIMEDOUT'},{statusCode:403},{executorPolicyViolation:true,code:'ECONNRESET'},{name:'AbortError',code:'ETIMEDOUT'}]) {
+    const error=Object.assign(new Error('执行器未授权'),fields);
+    deps.decompose=async()=>{throw error};
+    await assert.rejects(createTeamPlan(model,deps,signal),e=>e===error);
+  }
+  const controller=new AbortController();
+  deps.decompose=async()=>{controller.abort();return 'invalid'};
+  await assert.rejects(createTeamPlan(model,deps,controller.signal),{name:'AbortError'});
+  for(const fn of [async()=>'{',async()=>{throw Object.assign(new Error(),{code:'ETIMEDOUT'})}]) {
+    deps.decompose=fn;
+    assert.match((await createTeamPlan(model,deps,signal)).warnings.join(),/已尝试.*费用.*回退/);
+  }
+});
+
+test('倒序 12 步链经协作入口完整入库，逐项保留验收和依赖',async t=>{
+  const deps=fixture(t), {db}=deps;
+  const [base]=(await createTeamPlan(input,deps,signal)).steps;
+  const steps=Array.from({length:12},(_,i)=>({...base,id:'s'+i,acceptance:['验收标记-'+i],dependsOn:i?['s'+(i-1)]:[]})).reverse();
+  const converted=toCollaborativePlanInput({steps,warnings:[],fingerprint:planFingerprint(steps)},
+    {projectId:'p',goal:input.goal,employeeIds:[base.employeeId],maxSteps:12});
+  db.exec(`CREATE TABLE plans(id,project_id,goal,status,created_at,updated_at,pack_id,pack_version,mode);
+    CREATE TABLE approvals(id,task_id,action,status,created_at,target_path,prompt_hash);
+    CREATE TABLE task_dependencies(task_id,depends_on_id);`);
+  for(const column of ['runtime','prompt','created_at','updated_at','employee_id','plan_id','repository_id','department_id']) db.exec('ALTER TABLE tasks ADD COLUMN '+column);
+  const store=createPlanStore({db,row:(sql,...args)=>db.prepare(sql).get(...args),now:()=>new Date().toISOString(),runtimes:()=>[{id:'fake',available:true}]});
+  const {id,taskIds}=store.createCollaborativePlan(converted);
+  const rows=db.prepare('SELECT id,prompt,status FROM tasks WHERE plan_id=? ORDER BY rowid').all(id);
+  assert.equal(rows.length,12);
+  for(const [i,row] of rows.entries()) {
+    assert.equal(row.prompt.split('\n').at(-1),'验收标记-'+i);
+    assert.equal(row.status,'awaiting_approval');
+    assert.deepEqual(converted.steps[i].dependsOn,i?[i-1]:[]);
+    const parents=db.prepare('SELECT depends_on_id FROM task_dependencies WHERE task_id=?').all(row.id);
+    assert.deepEqual(parents.map(p=>p.depends_on_id),i?[taskIds[i-1]]:[]);
+  }
+});
+
+test('真实 HTTP 出口拒绝非所有者，失效目录仅返回固定 400 文案',async t=>{
+  const deps=fixture(t);
+  deps.db.prepare('UPDATE projects SET path=?').run(resolve('missing-b13-team-plan-root'));
+  deps.decompose=async()=>assert.fail('失效路径不应调用模型');
+  const server=createServer();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const {port}=server.address();
+  let verified=false;
+  server.on('request',createHttpHandler({port,ownerAccess:{authorized:()=>true,verified:()=>verified},apiRoutes:createTeamPlanRoutes(deps)}));
+  const request=()=>fetch('http://127.0.0.1:'+port+'/api/projects/p/team-plan/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...input,useModel:true,modelEmployeeId:'a'})});
+  assert.equal((await request()).status,401);
+  verified=true;
+  for(const code of [null,'ENOTDIR','EACCES','EPERM']) {
+    if(code) deps.launchPreview=()=>{throw Object.assign(new Error('Z:/no-b13'),{code})};
+    const response=await request();
+    assert.equal(response.status,400);
+    const body=await response.text();
+    assert.doesNotMatch(body,/[a-z]:[\\/]|missing-b13|realpath|ENOENT/i);
+    assert.deepEqual(JSON.parse(body),{error:'项目工作目录不存在或不可访问，请重新检查项目路径'});
+  }
 });

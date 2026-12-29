@@ -13,7 +13,15 @@ export function createTeamPlanRoutes(deps: PlanningDeps & {projectExists(id: str
       const projectId = m[1];
       if (!projectId || !deps.projectExists(projectId) || !body || (body.projectId !== undefined && projectId !== body.projectId)) throw new Error('项目不存在或不匹配');
       const input = {...body,projectId};
-      if (action === 'preview') return previewTeamPlan(input,deps,signal ?? AbortSignal.timeout(60000));
+      if (action === 'preview') {
+        try {
+          return await previewTeamPlan(input,deps,signal ?? AbortSignal.timeout(60000));
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (!code || !['ENOENT','ENOTDIR','EACCES','EPERM','ELOOP','ENAMETOOLONG'].includes(code)) throw error;
+          throw Object.assign(new Error('项目工作目录不存在或不可访问，请重新检查项目路径',{cause:error}),{statusCode:400});
+        }
+      }
       const maxSteps = checkLimits(input);
       const {members,warnings} = candidates(input,deps);
       const result = validateTeamPlan(body.plan,{projectId,maxSteps,employeeIds:members.map(m=>m.id)});

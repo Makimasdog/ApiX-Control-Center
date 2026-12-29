@@ -32,12 +32,26 @@ try {
   });
   assert.match(await page.locator('main').innerText(),/本地规则拆解.*历史样本 2 次.*匹配开发角色/s);
   const card=page.locator('article').last();
+  const dependencies=card.getByLabel('依赖步骤');
+  await dependencies.fill('one、two');
+  assert.match(await card.getByRole('alert').innerText(),/依赖 ID 无效/);
+  await dependencies.fill(' one ,  ');
+  assert.deepEqual(await page.evaluate(()=>window.edited.steps[1].dependsOn),['one']);
+  assert.equal(await card.getByRole('alert').innerText(),'');
   for(const [name,value] of [['标题','改稿'],['角色','测试'],['任务提示','回归'],['验收要求','可下载\n无报错'],['依赖步骤','']]) await card.getByLabel(name).fill(value);
   await card.getByLabel('执行员工').selectOption('b');
   const edited=await page.evaluate(()=>window.edited);
   assert.equal(edited.fingerprint,'');
   assert.deepEqual(edited.steps[1],{id:'two',title:'改稿',role:'测试',prompt:'回归',acceptance:['可下载','无报错'],dependsOn:[],employeeId:'b',historySamples:0,reasons:[]});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
+  await page.evaluate(async()=>{
+    const {mountTeamPlanPreview}=await import('/dist/web/team-plan-preview.js');
+    const steps=['a','b','a,b','end'].map(id=>({...window.edited.steps[0],id,dependsOn:id==='end'?['a,b']:[]}));
+    window.preview=mountTeamPlanPreview(document.querySelector('main'),{plan:{...window.edited,steps},employees:[{id:'a',name:'甲'}]});
+  });
+  await dependencies.fill('a,b ');
+  assert.match(await card.getByRole('alert').innerText(),/步骤 ID 无效/);
+  assert.deepEqual(await page.evaluate(()=>window.preview.getPlan().steps[3].dependsOn),['a,b']);
   assert.deepEqual(errors,[]);
   await page.evaluate(()=>window.preview.destroy());
   assert.equal(await page.locator('article').count(),0);

@@ -19,12 +19,19 @@ export async function previewTeamPlan(input: PlanRequest, deps: PlanningDeps, si
     deps.executorPolicy.assertEmployee(input.projectId, body.employeeId);
     const preview = deps.launchPreview('/api/tasks', body);
     if (!input.launchFingerprint || preview.fingerprint !== input.launchFingerprint || preview.targets.length !== 1 || !preview.targets.some(t => t.agent === body.employeeId && t.authorized === true)) throw new Error('请重新预览并确认模型拆解');
+    let output: unknown;
     try {
-      drafts = parseDrafts(await deps.decompose(body,signal), maxSteps, input);
-    } catch {
-      warnings.push('模型拆解失败或输出无效，已回退本地规则');
+      output = await deps.decompose(body,signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!recoverableModelError(error)) throw error;
     }
     signal.throwIfAborted();
+    try {
+      drafts = parseDrafts(output, maxSteps, input);
+    } catch {
+      warnings.push('已尝试模型拆解但未成功，可能已产生调用次数或费用，已回退本地规则');
+    }
     pool = candidates(input,deps);
   }
   if (!drafts) {
@@ -39,10 +46,19 @@ export async function previewTeamPlan(input: PlanRequest, deps: PlanningDeps, si
   return {plan, employees:pool.members.map(({id,name,role}) => ({id,name,role}))};
 }
 
+// 宿主策略拒绝也可能是无 code 的普通 Error，未知错误一律向上抛。
+function recoverableModelError(error: unknown) {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as {name?:string; status?:number; statusCode?:number; code?:string; executorPolicyViolation?:boolean};
+  if (e.name === 'AbortError' || e.executorPolicyViolation === true || [e.status,e.statusCode].some(s => s === 401 || s === 403)) return false;
+  return ['MODEL_UNAVAILABLE','MODEL_INVALID_OUTPUT','ECONNRESET','ETIMEDOUT','ECONNREFUSED','EAI_AGAIN'].includes(e.code ?? '') ||
+    (!e.code && (error instanceof SyntaxError || [429,502,503,504].includes(e.status ?? e.statusCode ?? 0)));
+}
+
 export function modelPreviewBody(input: PlanRequest) {
   const maxSteps = checkRequest(input);
   if (!input.modelEmployeeId) throw new Error('请指定模型拆解员工');
-  const prompt = '仅规划，不执行。返回 JSON 数组，2 至 ' + maxSteps + ' 步。每项仅含 id、role、prompt（字符串）、acceptance、dependsOn（字符串数组），可选 title、moduleId（字符串）。依赖为步骤 ID，无环。\n' + JSON.stringify({goal:input.goal,acceptance:input.acceptance,contextSummary:input.contextSummary});
+  const prompt = '仅规划，不执行。返回 JSON 数组，2 至 ' + maxSteps + ' 步。步骤 ID 以英文字母或数字开头，仅限英文、数字、下划线和短横线，最长 64 位。每项仅含 id、role、prompt（字符串）、acceptance、dependsOn（字符串数组），可选 title、moduleId（字符串）。依赖为步骤 ID，无环。\n' + JSON.stringify({goal:input.goal,acceptance:input.acceptance,contextSummary:input.contextSummary});
   return {projectId:input.projectId,employeeId:input.modelEmployeeId,prompt};
 }
 
