@@ -1,7 +1,7 @@
 export interface IncidentEvidence {
   projectId: string; taskId?: string; runId?: string; teamRunId?: string; stepId?: string;
   errorText?: string; exitCode?: number | null; runStatus?: string; lastProgressAt?: string; now?: string;
-  repeatedActionSignature?: string; repeatedActionCount?: number; failedTestCommands?: string[];
+  repeatedActionSignature?: string; repeatedActionCount?: number; failedTestCommands?: string[]; testFailure?: boolean;
   budgetUsedRatio?: number; stopPaused?: boolean; costUnknown?: boolean;
 }
 export interface TeamIncident {
@@ -26,7 +26,7 @@ export type RecoveryDecision =
 
 export interface RecoveryScope {
   projectId: string; teamRunId?: string; taskId?: string; scopeRevision: number;
-  originalRunSettled?: boolean; retryAfterMs?: number;
+  originalRunSettled: boolean; retryAfterMs?: number;
 }
 export interface Assessment {
   incident: TeamIncident; counters: RecoveryCounters; policy: RecoveryPolicy; decision: RecoveryDecision;

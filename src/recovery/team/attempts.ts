@@ -14,7 +14,10 @@ export function createAttemptLedger(db: DatabaseSync) {
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, scope_revision INTEGER NOT NULL, stop_revision INTEGER NOT NULL,
     status TEXT NOT NULL, scheduled_at TEXT NOT NULL, payload TEXT NOT NULL
   ); CREATE INDEX IF NOT EXISTS team_recovery_scope ON team_recovery_attempts(scope,status,id);
-  CREATE UNIQUE INDEX IF NOT EXISTS team_recovery_pending ON team_recovery_attempts(scope) WHERE status='planned'`);
+  CREATE UNIQUE INDEX IF NOT EXISTS team_recovery_pending ON team_recovery_attempts(scope) WHERE status='planned';
+  CREATE TABLE IF NOT EXISTS team_recovery_scopes(scope TEXT PRIMARY KEY, max_revision INTEGER NOT NULL);
+  INSERT OR IGNORE INTO team_recovery_scopes(scope,max_revision)
+    SELECT scope, MAX(scope_revision) FROM team_recovery_attempts GROUP BY scope`);
 
   function transaction<T>(work: () => T): T {
     const nested = db.isTransaction;
@@ -27,6 +30,14 @@ export function createAttemptLedger(db: DatabaseSync) {
       db.exec(nested ? 'ROLLBACK TO team_recovery; RELEASE team_recovery' : 'ROLLBACK');
       throw error;
     }
+  }
+
+  // 空范围的暂停也必须留下版本，避免迟到的评估重新生成计划。
+  function acceptRevision(scope: RecoveryScope) {
+    const result = db.prepare(`INSERT INTO team_recovery_scopes(scope,max_revision) VALUES(?,?)
+      ON CONFLICT(scope) DO UPDATE SET max_revision=excluded.max_revision
+      WHERE excluded.max_revision >= team_recovery_scopes.max_revision`).run(key(scope), scope.scopeRevision);
+    return result.changes === 1;
   }
 
   function history(scope: RecoveryScope): Assessment[] {
@@ -73,5 +84,5 @@ export function createAttemptLedger(db: DatabaseSync) {
       AND (scope_revision<? OR stop_revision<?) RETURNING id,payload`).get(key(scope), scope.scopeRevision, stopRevision);
     return transition(row, 'cancelled', at, '版本已变化，旧计划作废');
   }
-  return { transaction, history, pending, record, claim, cancelPending, markStaleBefore, timeline: timeline.list };
+  return { transaction, acceptRevision, history, pending, record, claim, cancelPending, markStaleBefore, timeline: timeline.list };
 }

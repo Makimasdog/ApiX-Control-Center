@@ -16,11 +16,11 @@ export function createTeamRecoveryService({ db, state, now = () => new Date().to
     if (scope.projectId !== evidence.projectId || (evidence.taskId && evidence.taskId !== scope.taskId) ||
         (evidence.teamRunId && evidence.teamRunId !== scope.teamRunId)) throw new Error('异常与恢复范围不匹配');
     return ledger.transaction(() => {
+      if (!ledger.acceptRevision(scope)) throw new Error('恢复版本已过期');
       const brake = state();
       const at = new Date(evidence.now ?? now()).toISOString();
       ledger.markStaleBefore(scope, brake.revision, at);
       const pending = ledger.pending(scope);
-      if (pending && pending.scopeRevision > scope.scopeRevision) throw new Error('恢复版本已过期');
       const assessment = assess({ ...evidence, now: at, stopPaused: !!brake.paused || evidence.stopPaused },
         policy, ledger.history(scope), scope.originalRunSettled, scope.retryAfterMs);
       const { decision, incident } = assessment;
@@ -41,11 +41,13 @@ export function createTeamRecoveryService({ db, state, now = () => new Date().to
   }
 
   function claimDue(now: string, scope: RecoveryScope): Attempt | null {
+    if (db.isTransaction) throw new Error('claimDue 必须在外层事务之外调用');
     return ledger.transaction(() => {
+      if (!ledger.acceptRevision(scope)) return null;
       const at = new Date(now).toISOString();
       const brake = state();
       ledger.markStaleBefore(scope, brake.revision, at);
-      if (brake.paused || scope.originalRunSettled === false) {
+      if (brake.paused || scope.originalRunSettled !== true) {
         ledger.cancelPending(scope, at, brake.paused ? '急停撤销待执行计划' : '原运行未确认退出，撤销待执行计划');
         return null;
       }
@@ -54,7 +56,10 @@ export function createTeamRecoveryService({ db, state, now = () => new Date().to
   }
 
   function cancelScope(scope: RecoveryScope, reason = '暂停或人工介入，撤销待执行计划') {
-    return ledger.transaction(() => ledger.cancelPending(scope, now(), reason));
+    return ledger.transaction(() => {
+      if (!ledger.acceptRevision(scope)) return null;
+      return ledger.cancelPending(scope, now(), reason);
+    });
   }
   return { evaluate, claimDue, cancelScope, timeline: ledger.timeline };
 }

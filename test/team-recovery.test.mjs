@@ -206,3 +206,104 @@ test('项目隔离、游标分页、所有者路由和无副作用预览', t => 
   ctx.query.set('before', latest[0].id);
   assert.equal(get.handler(ctx)[0].attempt.status, 'planned');
 });
+
+for (const pending of [true, false]) {
+  test('双连接取消屏障阻止迟到评估与领取，已有计划=' + pending, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'recovery-revision-'));
+    try {
+      const path = join(dir, 'shared.db');
+      const a = new DatabaseSync(path);
+      const b = new DatabaseSync(path);
+      try {
+        const make = db => createTeamRecoveryService({ db, state: () => ({ paused: false, revision: 0 }), now: () => now });
+        const first = make(a), second = make(b);
+        const next = { ...scope, scopeRevision: 2 };
+        if (pending) first.evaluate(scope, evidence);
+        assert.equal(second.cancelScope(next)?.status ?? null, pending ? 'cancelled' : null);
+        assert.equal(first.claimDue(later, scope), null);
+        assert.throws(() => first.evaluate(scope, evidence), /版本已过期/);
+        assert.equal(first.claimDue(later, scope), null);
+        assert.equal(first.timeline(scope).length, pending ? 2 : 0);
+        const plan = second.evaluate(next, evidence);
+        assert.equal(first.cancelScope(scope), null);
+        assert.equal(first.claimDue(later, next).id, plan.id);
+        assert.throws(() => first.evaluate(scope, evidence), /版本已过期/);
+      } finally {
+        a.close(); b.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+}
+
+test('升级从旧账本恢复最高版本，重新初始化不降低空范围的取消版本', t => {
+  const { db, state, service } = fixture(t);
+  const next = { ...scope, scopeRevision: 2 };
+  service.evaluate(next, evidence);
+  service.claimDue(later, next);
+  db.exec('DROP TABLE team_recovery_scopes');
+  const migrated = createTeamRecoveryService({ db, state });
+  assert.throws(() => migrated.evaluate(scope, evidence), /版本已过期/);
+  migrated.cancelScope({ ...next, scopeRevision: 3 });
+  const reopened = createTeamRecoveryService({ db, state });
+  assert.throws(() => reopened.evaluate(next, evidence), /版本已过期/);
+});
+
+test('无计划时新版本领取同样推进屏障', t => {
+  const { service } = fixture(t);
+  assert.equal(service.claimDue(now, { ...scope, scopeRevision: 3 }), null);
+  assert.throws(() => service.evaluate(scope, evidence), /版本已过期/);
+});
+
+for (const input of [{ errorText: '429' }, { lastProgressAt: '2026-12-29T00:55:00Z' }, { testFailure: true, errorText: '429' }]) {
+  test('结构化失败优先收窄 ' + JSON.stringify(input), () => {
+    const mixed = { projectId: 'p', now, ...input, failedTestCommands: input.testFailure ? [] : ['test'] };
+    assert.deepEqual([classifyTeamIncident(mixed).category, decide(mixed).kind], ['test_failure', 'narrow']);
+    assert.equal(decide(mixed, { narrowUsed: 1 }, { allowRelay: true }).kind, 'relay');
+    assert.equal(decide(mixed, { narrowUsed: 1 }).kind, 'manual');
+    assert.equal(classifyTeamIncident({ ...mixed, ...loop }).category, 'tool_loop');
+    assert.equal(classifyTeamIncident({ ...mixed, ...loop, errorText: 'quota' }).category, 'quota_exceeded');
+  });
+}
+
+test('五项计数均须非负安全整数，异常时禁止自动执行', () => {
+  for (const key of ['recoveriesUsed','retriesUsed','relaysUsed','narrowUsed','consecutiveSameFault']) {
+    for (const value of [-1, NaN, -Infinity, Infinity, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const result = decide(evidence, { [key]: value }, { maxRecoveries: key === 'recoveriesUsed' ? 0 : 3 });
+      assert.equal(result.kind, 'manual');
+      assert.match(result.reason, /计数异常/);
+    }
+  }
+});
+
+test('带空白的主动停止与取消覆盖限流及超时', () => {
+  for (const runStatus of ['stopped ', ' CANCELLED ', ' canceled\t']) {
+    for (const errorText of ['429', 'timeout']) assert.equal(decide({ runStatus, errorText }).kind, 'stop');
+  }
+});
+
+test('领取拒绝外层事务，回滚后只可独立领取一次', t => {
+  const { service, db } = fixture(t);
+  const plan = service.evaluate(scope, evidence);
+  db.exec('BEGIN');
+  try {
+    assert.throws(() => service.claimDue(later, scope), /外层事务/);
+    assert.equal(service.timeline(scope).length, 1);
+  } finally {
+    db.exec('ROLLBACK');
+  }
+  assert.equal(service.claimDue(later, scope).id, plan.id);
+  assert.equal(service.claimDue(later, scope), null);
+});
+
+test('评估及领取均须明确原运行已退出', t => {
+  const { service } = fixture(t);
+  const missing = { ...scope, originalRunSettled: undefined };
+  for (const input of [evidence, { ...evidence, ...loop }, { ...evidence, errorText: 'quota' }]) {
+    assert.equal(service.evaluate(missing, input, { allowRelay: true }).decision.kind, 'manual');
+    service.evaluate(scope, input, { allowRelay: true });
+    assert.equal(service.claimDue(later, missing), null);
+    assert.equal(service.claimDue(later, scope), null);
+  }
+});

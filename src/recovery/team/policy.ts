@@ -20,6 +20,8 @@ export function decideRecovery(incident: TeamIncident, counters: RecoveryCounter
   const manual = (reason: string): RecoveryDecision => ({ kind: 'manual', reason });
   const category = incident.category;
   if (category === 'cancelled_or_stopped') return { kind: 'stop', reason: '已停止或取消，禁止重放' };
+  const counts = [counters.retriesUsed, counters.recoveriesUsed, counters.relaysUsed, counters.narrowUsed, counters.consecutiveSameFault];
+  if (counts.some(value => !Number.isSafeInteger(value) || value < 0)) return manual('恢复计数异常，需人工核查');
   if (counters.recoveriesUsed >= p.maxRecoveries) return { kind: 'stop', reason: '恢复次数耗尽，需显式调整上限后重启' };
   if (p.budgetHardLimit && p.budgetRemainingRatio <= 0) return { kind: 'stop', reason: '硬预算耗尽，需显式调整预算后重启' };
   if (p.budgetHardLimit && counters.costUnknown) return manual('费用未知，请先核实硬预算');

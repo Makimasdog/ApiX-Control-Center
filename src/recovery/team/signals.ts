@@ -8,28 +8,29 @@ export function classifyTeamIncident(input: IncidentEvidence): TeamIncident {
 
 export function classifyWithThreshold(input: IncidentEvidence, stallThresholdMs: number): TeamIncident {
   const text = input.errorText ?? '';
+  const status = input.runStatus?.trim() ?? '';
   const count = input.repeatedActionCount ?? 0;
   const idle = Date.parse(input.now ?? '') - Date.parse(input.lastProgressAt ?? '');
   const fault = (category: TeamIncident['category'], summary: string, evidence: string,
     retryable = false, severity: TeamIncident['severity'] = 'high'): TeamIncident =>
     ({ category, summary, evidence: [evidence], retryable, severity });
 
-  // \u4EC5\u4FDD\u7559\u89C4\u5219\u547D\u4E2D\u6458\u8981\uFF0C\u547D\u4EE4\u548C\u4F9B\u5E94\u5546\u539F\u6587\u53EF\u80FD\u542B\u51ED\u8BC1\u3002
-  if (input.stopPaused || /^(cancelled|canceled|stopped)$/i.test(input.runStatus ?? ''))
-    return fault('cancelled_or_stopped', '\u5DF2\u53D6\u6D88\u6216\u505C\u6B62', input.stopPaused ? '\u5168\u5C40\u6025\u505C' : '\u8FD0\u884C\u88AB\u4E3B\u52A8\u7EC8\u6B62');
-  if (/quota|insufficient[_ -]?(balance|credits?)|\u989D\u5EA6\u8017\u5C3D|\u4F59\u989D\u4E0D\u8DB3|\u914D\u989D\u4E0D\u8DB3/i.test(text))
-    return fault('quota_exceeded', '\u4F9B\u5E94\u5546\u989D\u5EA6\u4E0D\u8DB3', '\u547D\u4E2D\u914D\u989D\u6216\u4F59\u989D\u9519\u8BEF');
+  // 仅保留规则命中摘要，命令和供应商原文可能含凭证。
+  if (input.stopPaused || /^(cancelled|canceled|stopped)$/i.test(status))
+    return fault('cancelled_or_stopped', '已取消或停止', input.stopPaused ? '全局急停' : '运行被主动终止');
+  if (/quota|insufficient[_ -]?(balance|credits?)|额度耗尽|余额不足|配额不足/i.test(text))
+    return fault('quota_exceeded', '供应商额度不足', '命中配额或余额错误');
   if (input.repeatedActionSignature?.trim() && count >= 3)
-    return { ...fault('tool_loop', '\u5DE5\u5177\u91CD\u590D\u6267\u884C', '\u540C\u4E00\u52A8\u4F5C\u8FDE\u7EED\u51FA\u73B0 ' + count + ' \u6B21'), scopeHint: ['\u4EC5\u68C0\u67E5\u91CD\u590D\u52A8\u4F5C\u7684\u8F93\u5165\u4E0E\u9000\u51FA\u6761\u4EF6'] };
-  if (idle >= stallThresholdMs || /^(stalled|timed_out|timeout)$/i.test(input.runStatus ?? ''))
-    return fault('stalled', '\u8FD0\u884C\u505C\u6EDE', idle >= stallThresholdMs ? '\u65E0\u8FDB\u5C55 ' + Math.floor(idle / 1000) + ' \u79D2' : '\u8FD0\u884C\u8D85\u65F6', true);
-  if (/\b429\b|rate[_ -]?limit|too many requests|\u9650\u6D41/i.test(text))
-    return fault('rate_limit', '\u4F9B\u5E94\u5546\u9650\u6D41', '\u547D\u4E2D 429 \u6216\u9650\u6D41\u63D0\u793A', true, 'medium');
-  if (input.failedTestCommands?.length || /tests? (failed|failure)|\u6D4B\u8BD5\u5931\u8D25/i.test(text))
-    return { ...fault('test_failure', '\u6D4B\u8BD5\u5931\u8D25', input.failedTestCommands?.length ? '\u5931\u8D25\u547D\u4EE4 ' + input.failedTestCommands.length + ' \u6761' : '\u6D4B\u8BD5\u62A5\u544A\u5931\u8D25', false, 'medium'), scopeHint: ['\u4EC5\u68C0\u67E5\u9996\u4E2A\u5931\u8D25\u7528\u4F8B\u53CA\u5BF9\u5E94\u51FD\u6570'] };
-  if (/\b5(?:\d\d|xx)\b|timed?\s*out|ECONNRESET|ETIMEDOUT|fetch failed|network error|model.error|\u7F51\u7EDC\u8D85\u65F6|\u6A21\u578B\u9519\u8BEF/i.test(text))
-    return fault('model_error', '\u6A21\u578B\u6216\u7F51\u7EDC\u5F02\u5E38', '\u547D\u4E2D\u670D\u52A1\u7AEF\u9519\u8BEF\u6216\u7F51\u7EDC\u6545\u969C', true, 'medium');
+    return { ...fault('tool_loop', '工具重复执行', '同一动作连续出现 ' + count + ' 次'), scopeHint: ['仅检查重复动作的输入与退出条件'] };
+  if (input.failedTestCommands?.length || input.testFailure === true || /tests? (failed|failure)|测试失败/i.test(text))
+    return { ...fault('test_failure', '测试失败', input.failedTestCommands?.length ? '失败命令 ' + input.failedTestCommands.length + ' 条' : '测试报告失败', false, 'medium'), scopeHint: ['仅检查首个失败用例及对应函数'] };
+  if (/\b429\b|rate[_ -]?limit|too many requests|限流/i.test(text))
+    return fault('rate_limit', '供应商限流', '命中 429 或限流提示', true, 'medium');
+  if (idle >= stallThresholdMs || /^(stalled|timed_out|timeout)$/i.test(status))
+    return fault('stalled', '运行停滞', idle >= stallThresholdMs ? '无进展 ' + Math.floor(idle / 1000) + ' 秒' : '运行超时', true);
+  if (/\b5(?:\d\d|xx)\b|timed?\s*out|ECONNRESET|ETIMEDOUT|fetch failed|network error|model.error|网络超时|模型错误/i.test(text))
+    return fault('model_error', '模型或网络异常', '命中服务端错误或网络故障', true, 'medium');
   if ((input.budgetUsedRatio ?? 0) >= 0.85)
-    return fault('budget_pressure', '\u9884\u7B97\u903C\u8FD1\u4E0A\u9650', '\u9884\u7B97\u5DF2\u4F7F\u7528 ' + ((input.budgetUsedRatio ?? 0) * 100).toFixed(1) + '%');
-  return fault('unknown', '\u5F02\u5E38\u539F\u56E0\u5F85\u786E\u8BA4', input.exitCode == null ? '\u6CA1\u6709\u5339\u914D\u7684\u6545\u969C\u7279\u5F81' : '\u9000\u51FA\u7801 ' + input.exitCode, false, 'low');
+    return fault('budget_pressure', '预算逼近上限', '预算已使用 ' + ((input.budgetUsedRatio ?? 0) * 100).toFixed(1) + '%');
+  return fault('unknown', '异常原因待确认', input.exitCode == null ? '没有匹配的故障特征' : '退出码 ' + input.exitCode, false, 'low');
 }
