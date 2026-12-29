@@ -6,6 +6,11 @@ interface PreviewOptions {
   onChange?(plan:TeamPlan): void;
 }
 
+export function manualAssigneeReasons(name:string, previous:string[]){
+  const original=previous[0]?.trim();
+  return [original?`用户手动指定为「${name}」（原推荐：${original}）`:`用户手动指定为「${name}」`];
+}
+
 export function mountTeamPlanPreview(container: HTMLElement, options: PreviewOptions) {
   const plan = structuredClone(options.plan);
   const root = document.createElement('section');
@@ -42,13 +47,13 @@ export function mountTeamPlanPreview(container: HTMLElement, options: PreviewOpt
       evidence.textContent = '已修改，请重新校验以更新推荐依据';
       options.onChange?.(snapshot());
     };
-    function field(name:string, value:string, update:(v:string)=>void, choices?:[string,string][], multiline=false) {
+    function field(name:string, value:string, update:(v:string)=>void, choices?:[string,string][], multiline=false, apply:()=>void=changed) {
       const label = document.createElement('label');
       label.textContent = name;
       const control = choices ? document.createElement('select') : multiline ? document.createElement('textarea') : document.createElement('input');
       if (choices) for (const [id,title] of choices) control.append(new Option(title,id));
       control.value = value;
-      control.addEventListener(choices?'change':'input',()=>{update(control.value); changed();});
+      control.addEventListener(choices?'change':'input',()=>{update(control.value); apply();});
       label.append(control);
       card.append(label);
     }
@@ -68,7 +73,16 @@ export function mountTeamPlanPreview(container: HTMLElement, options: PreviewOpt
       step.dependsOn = dependencies;
     },undefined,true);
     card.append(problem);
-    field('执行员工',step.employeeId,v=>step.employeeId=v,options.employees.map(m=>[m.id,[m.name,m.role].filter(Boolean).join(' · ')]));
+    const employeeName = (id:string) => options.employees.find(m=>m.id===id)?.name ?? id;
+    field('执行员工',step.employeeId,v=>{
+      const previous=step.reasons.slice();
+      plan.fingerprint='';
+      step.employeeId=v;
+      step.historySamples=0;
+      step.reasons=manualAssigneeReasons(employeeName(v),previous);
+      evidence.textContent=['历史样本 0 次',...step.reasons].join('\n');
+      options.onChange?.(snapshot());
+    },options.employees.map(m=>[m.id,[m.name,m.role].filter(Boolean).join(' · ')]),false,()=>{});
     card.append(evidence);
     root.append(card);
   });

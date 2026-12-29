@@ -947,6 +947,13 @@ export function snapshot(ifNoneMatch) {
   const etag='"'+snapshotEpoch+':'+row('SELECT total_changes() AS n').n+':'+row('PRAGMA data_version').data_version+':'+Math.floor(Date.now()/10000)+'"';
   if(ifNoneMatch===etag)return {etag,notModified:true};
   const waitingTasks = autonomy.waitingTaskIds();
+  const teamManagedTasks = new Set();
+  try {
+    for (const link of rows("SELECT s.task_id,s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE r.phase<>'stopped'")) {
+      const teamRun = JSON.parse(String(link.body));
+      if (teamRun.steps?.find(step => step.id === link.step_id)?.passed !== true) teamManagedTasks.add(link.task_id);
+    }
+  } catch { teamManagedTasks.clear(); }
   // 快照每个域都设上限：此前 artifacts / sharedArtifacts / directorMessages 无 LIMIT，
   // 大字段随历史无限增长，而前端每 1.5 秒拉一次全量。完整内容仍可通过
   // taskDetails / 交付详情按 id 读取，这里只保留最近窗口。
@@ -967,7 +974,7 @@ export function snapshot(ifNoneMatch) {
     directorThreads: rows("SELECT * FROM director_threads ORDER BY updated_at DESC"),
     directorMessages: rows("SELECT * FROM (SELECT * FROM director_messages ORDER BY created_at DESC,id DESC LIMIT 500) ORDER BY created_at,id"),
     directorProposals: rows("SELECT * FROM director_proposals ORDER BY created_at DESC").map((item) => ({ ...item, steps: JSON.parse(item.steps_json) })),
-    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC").map(task => waitingTasks.has(task.id) ? {...task, automatic_wait: true} : task),
+    tasks: rows("SELECT t.*, p.name AS project_name, e.name AS employee_name FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN employees e ON e.id=t.employee_id ORDER BY t.created_at DESC,t.rowid DESC").map(task => ({...task, ...(waitingTasks.has(task.id) ? {automatic_wait: true} : {}), ...(teamManagedTasks.has(task.id) ? {team_managed: true} : {})})),
     // 导入会话只带出短标识供列表展示；完整会话 ID 仍由 taskDetails 按 id 读取。
     taskImports: rows("SELECT task_id,substr(native_session_id,1,8) AS session_hint,source_task_id FROM agent_acp_session_imports"),
     approvals: rows("SELECT * FROM approvals ORDER BY created_at DESC"),
@@ -1005,8 +1012,18 @@ export function taskDetails(id) {
   const runs = rows("SELECT * FROM runs WHERE task_id=? ORDER BY started_at DESC", id);
   // 已导入的 ACP 历史会话：只回显标识和目录，不回传历史内容。
   const imported = row("SELECT source_task_id,native_session_id,cwd,created_at FROM agent_acp_session_imports WHERE task_id=?", id);
+  let team = null;
+  try {
+    const link = row('SELECT s.run_id,s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=?', id);
+    if (link) {
+      const teamRun = JSON.parse(String(link.body));
+      const passed = teamRun.steps?.find(step => step.id === link.step_id)?.passed === true;
+      team = {runId: link.run_id, stepId: link.step_id, phase: link.phase, passed, managed: link.phase !== 'stopped' && !passed};
+    }
+  } catch { team = null; }
   return {
     task,
+    team,
     coordinationSessionId:task.plan_id?row('SELECT session_id FROM coordination_plan_briefs WHERE plan_id=?',task.plan_id)?.session_id??null:null,
     verification:task.plan_id?(autonomy.details(task.plan_id)?.checks??[]).filter(check=>check.task_id===id):[],
     runs:runs.map(run=>({...run,runtimeInfo:runtimeController.details(run.id)})),
@@ -1091,6 +1108,17 @@ const { createTaskFromRequest, resolveApproval: baseResolveApproval, stopRun, ac
     decisionGates, event, admission, scheduleDependents, pumpTasks, launch, grantFlowApproval,
     assertExecution: task => coordinator.assertExecution(task),
     recordTask: (...args) => coordinator.recordTask(...args),
+    assertAcceptable: task => {
+      // 团队子任务必须走团队控制台的测试与交叉审查，不允许在看板单独通过验收绕过。
+      let link;
+      try { link = row('SELECT s.step_id,r.phase,r.body FROM team_steps s JOIN team_runs r ON r.id=s.run_id WHERE s.task_id=?', task.id); } catch { return; }
+      if (!link || link.phase === 'stopped') return;
+      const run = JSON.parse(String(link.body));
+      if (run.steps?.find(step => step.id === link.step_id)?.passed === true) return;
+      const error = new Error('该任务属于进行中的团队步骤，测试与交叉审查尚未通过，请到「自主开发」控制台统一处理；如需单独验收请先在团队中停止该运行');
+      error.statusCode = 409;
+      throw error;
+    },
   });
 /**
  * pruneFlowGrants - 清理工作流里已不可执行节点的残留执行授权（ISS-001）

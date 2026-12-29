@@ -56,9 +56,9 @@ export async function fixture(t,settings={}){
    if(settings.real){db.prepare('UPDATE tasks SET result=? WHERE id=?').run(settings.incident,id);db.prepare("INSERT INTO runs(id,task_id,status,exit_code) VALUES(?,?,'failed',1)").run(id,id);
     if(settings.failedTestCommands?.length)db.prepare("INSERT INTO events(run_id,kind,payload) VALUES(?,'check.result',?)").run(id,JSON.stringify({command:settings.failedTestCommands[0],exitCode:1}));}},
   cancel(){db.exec("UPDATE tasks SET status='cancelled' WHERE status='queued'");},
-  reviewers:run=>run.scope.roles.map(lens=>({lens,id:lens,employeeId:lens})),reviewer:()=>async()=>"ok",
+  reviewers:settings.reviewers??(run=>run.scope.roles.map(lens=>({lens,id:lens,employeeId:lens}))),reviewer:()=>async()=>"ok",
   async freeze(run,step){return {scope:run.scope,taskId:step.taskId,files:['cart.ts'],fingerprint:settings.fixed?'same':step.taskId,author:step.employeeId,diff:settings.fixed?'same':'+ '+step.taskId,checks:[{command:'node check',exitCode:settings.repair&&(settings.keepFailing||step.taskId==='t0')?1:0}]};}};
- const ports={plan:{createTeamPlan,validateTeamPlan:()=>true},review:{computeEvidenceFingerprint,computeContextFingerprint,reviewDelivery:settings.review??reviewDelivery,adjudicateReviews},relay:{recommendRelay:async()=>({employeeId:"runtime:codex",requiresConfirmation:false}),prepareRelay:settings.prepareRelay??prepareRelay},recovery:{service:createTeamRecoveryService({db,state:globalStop.state,delay:settings.delay})}};
+ const ports={plan:{createTeamPlan,validateTeamPlan:()=>true},review:{computeEvidenceFingerprint,computeContextFingerprint,reviewDelivery:settings.review??reviewDelivery,adjudicateReviews:settings.adjudicate??adjudicateReviews},relay:{recommendRelay:async()=>({employeeId:"runtime:codex",requiresConfirmation:false}),prepareRelay:settings.prepareRelay??prepareRelay},recovery:{service:createTeamRecoveryService({db,state:globalStop.state,delay:settings.delay})}};
  if(settings.real)Object.assign(ports,await realFailurePorts({db,row,rows,globalStop},settings));
  if(settings.realReview)Object.assign(ports.review,await realReviewPorts({db,row,rows,globalStop}));
  const restart=async()=>{team=await registerTeamAutonomy({db,row,globalStop,execution,ports,...(settings.projectGit?{projectGit:settings.projectGit}:{})});return team.orchestrator;};

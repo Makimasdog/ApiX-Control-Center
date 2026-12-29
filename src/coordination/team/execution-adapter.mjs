@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {conflict} from '../../../dist/src/coordination/team/repository.js';
+import {eligibleReviewers} from './reviewers.mjs';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function relayBlocked(message){throw Object.assign(new Error(message),{statusCode:409,teamReason:message});}
 export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,launchPreview,taskService,relayService,projectGit,redact,recordTask,decisionGates,taskRecoveryActions,consultReviewer,reviewModel,autonomy}){
  function authorize(scope){
   const agents=executorPolicy.list(scope.projectId);
@@ -28,7 +30,9 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   return {state:active?.status??task.status,message:redact(task.result,false),settled,failedTestCommands,runId:info.latestRun?.id,exitCode:info.latestRun?.exitCode};
  }
  async function execute(run,step,a,bind,signal){
-  const create=(input,link)=>taskService.createAgentSessionTurn({projectId:run.projectId,agentId:a.employeeId,prompt:input.prompt},id=>{signal.throwIfAborted();bind(id);link?.(id);});
+  // 接力可能在建任务的同事务里经 linkSource 回调先绑定（真实恢复服务），也可能只返回新任务编号（替身或其它实现）；只绑定一次。
+  let bound;
+  const create=(input,link)=>taskService.createAgentSessionTurn({projectId:run.projectId,agentId:a.employeeId,prompt:input.prompt},id=>{signal.throwIfAborted();bound=id;bind(id);link?.(id);});
   let created;
   if(a.kind==='relay'){
    const service=relayService(create);
@@ -36,10 +40,17 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
    const agent=executorPolicy.list(run.projectId).find(e=>e.id===a.employeeId);
    if(employeeId!==a.employeeId||!agent?.authorized||!agent.available||agent.version!==executorVersion)conflict('接力授权已变化');
    created=await service.perform(step.taskId,{action:'relay',teamRelay:true,employeeId,executorVersion,fingerprint,draft,authorized:true});
+   if(typeof created?.taskId!=='string'||!created.taskId)relayBlocked('接力未返回新任务编号，未批准启动新任务，请核对现场');
+   if(bound!==undefined&&bound!==created.taskId)relayBlocked('接力绑定的任务与返回不一致，未批准启动新任务，请核对现场');
+   if(bound===undefined){
+    try{bind(created.taskId);}
+    catch{relayBlocked('接力绑定新任务失败，未批准启动新任务，请核对现场');}
+   }
   }else{
    created=create({prompt:[run.scope.goal,step.title,step.prompt,...step.acceptance,...run.scope.acceptance,a.instruction,'只完成本步骤。不要提交、合并、推送、发布或打标签。'].join('\n')});
   }
   signal.throwIfAborted();
+  if(typeof created?.approvalId!=='string'||!created.approvalId)relayBlocked('未返回审批编号，无法批准启动，请核对现场');
   await taskService.resolveApproval(created.approvalId,true);
  }
  function cancel(run){
@@ -71,8 +82,10 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   return {runtime:author?.runtime,model,taskId:step.taskId,scope:structuredClone(run.scope),author:step.employeeId,files,checks,diff:redact(parts.join('\n'),false),fingerprint:hash([git.head,files,parts,checks])};
  }
  function reviewers(run,author){
-  return executorPolicy.list(run.projectId).filter(a=>run.scope.employeeIds.includes(a.id)&&a.id!==author&&a.authorized&&a.available&&a.backend==='cli'&&['pi','claude'].includes(a.runtime)).slice(0,run.scope.roles.length).map((a,i)=>({id:a.id,label:a.name,lens:run.scope.roles[i],employeeId:a.id,model:reviewModel(a.id,a.runtime)}));
+  const agents=executorPolicy.list(run.projectId).filter(a=>run.scope.employeeIds.includes(a.id));
+  return eligibleReviewers(agents,author,run.scope.roles.length).map((a,i)=>({id:a.id,label:a.name,lens:run.scope.roles[i],employeeId:a.id,model:reviewModel(a.id,a.runtime)}));
  }
+ function executorVersion(projectId,employeeId){const agent=executorPolicy.list(projectId).find(a=>a.id===employeeId);return agent?agent.version:-1;}
  function reviewer(run){return async ({reviewer:person,prompt,tools},signal)=>{
   const employeeId=person.employeeId,author=run.steps.find(s=>s.id===run.current)?.employeeId;
   if(tools.length||!reviewers(run,author).some(r=>r.employeeId===employeeId&&r.model===person.model))conflict('无可用独立审查者');
@@ -93,7 +106,7 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
    db.prepare("INSERT INTO events(run_id,source,kind,payload,created_at) VALUES(?,'apix','check.result',?,?)").run(latest.id,JSON.stringify(payload),now());
   }
  }
- return {authorize,execute,status,cancel,freeze,reviewers,reviewer,verifyChecks};
+ return {authorize,execute,status,cancel,freeze,reviewers,reviewer,verifyChecks,executorVersion};
 }
 
 export function readTeamCheck(e,redact){

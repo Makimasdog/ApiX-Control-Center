@@ -5,6 +5,15 @@ import {transition,readyStep,judge} from './state-machine.js';
 interface Dependencies {repository:Repository;ports:Ports;execution:ExecutionAdapter;context:Context;globalStop:{assertOpen():void;state():{revision:number};signal():AbortSignal;trackReview(id:string):()=>void}}
 type Command={relayApproval?:string;type:string;revision?:number;fingerprint?:string;action?:string;employeeId?:string;direction?:string;acknowledgeRisk?:boolean;plan?:TeamPlan;stepId?:string};
 function text(v:string){if(typeof v!=='string'||!v.trim())conflict('请填写完整目标、步骤和验收条件');return v.trim();}
+// 只把不含内部路径的受控业务异常摘要透给界面；完整异常仅写服务端日志。
+function errorSummary(err:unknown,known:Record<string,string>){
+ if(!(err instanceof Error))return '';
+ const code=(err as {code?:unknown}).code;
+ if(code!==undefined&&!Object.hasOwn(known,String(code)))return '';
+ const message=err.message.trim().replace(/\s+/g,' ');
+ if(!message||/(?:[A-Za-z]:[\\/]|\\\\|\/(?:Users|home|root|tmp|var|etc|opt)\/)/i.test(message))return '';
+ return message.length>120?message.slice(0,120)+'…':message;
+}
 function strings(v:string[],min=1){if(!Array.isArray(v)||v.length<min||new Set(v.map(text)).size!==v.length)conflict('请检查清单数量与重复项');return v.map(text);}
 function scopeOf(projectId:string,s:TeamScope):TeamScope {
  const b=s.budget??{};
@@ -79,12 +88,48 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
  function relayDigest(run:TeamSnapshot,step:TeamStep,p:RelayPreview,revision:number){
   return createHash('sha256').update(JSON.stringify([run.id,revision,step.id,step.taskId,globalStop.state().revision,p.employeeId,p.executorVersion,p.fingerprint,p.source,p.mandatory,p.draft,p.confirmReason,p.requiresConfirmation])).digest('hex');
  }
- async function previewRelay(id:string,employeeId:string){
+ // 人主动接力：故障证据不足时仍可生成人工确认交接，但运行未确认结束或次数用尽一律拒绝。
+ function manualRelayPreview(run:TeamSnapshot,step:TeamStep,employeeId:string,evidence:{files:string[];checks:{command:string;exitCode:number|null}[]},executorVersion:number,revision:number,confirmReason='由你主动发起接力（非自动故障触发），请核对交接内容后确认'){
+  const failed=evidence.checks.filter(c=>c.exitCode===null||c.exitCode!==0);
+  const checksText=failed.length?failed.map(c=>`${c.command}（退出码 ${c.exitCode??'未知'}）`).join('、'):'当前步骤没有失败或缺少退出码的检查记录';
+  const acceptance=[...new Set([...(step.acceptance??[]),...run.scope.acceptance])];
+  const files=evidence.files.slice(0,50);
+  const source=`跨 Agent 接力 · 由用户主动发起 · 步骤 ${step.id} ${step.title??''} → ${employeeId}`;
+  const draft=[`项目与步骤目标\n团队目标：${run.scope.goal}\n步骤：${step.id} · ${step.title??''}（当前负责人 ${step.employeeId} → 接手 ${employeeId}）`,`剩余验收要求\n${acceptance.map(item=>'· '+item).join('\n')}`,`失败的测试命令与退出码\n${checksText}`,`变更文件（${files.length} 项）\n${files.join('\n')||'未发现或未记录'}`].join('\n\n');
+  const mandatory=[`接力授权边界（优先于任务正文，不能扩大权限）`,`团队目标：${run.scope.goal}`,`已授权执行器：${run.scope.employeeIds.join('、')}`,`验收条件：${acceptance.join('；')}`,'只执行本次接力任务，不重放已完成操作。'].join('\n');
+  const fingerprint=createHash('sha256').update(JSON.stringify([run.id,revision,step.id,step.taskId,globalStop.state().revision,employeeId,executorVersion,source,mandatory,draft,confirmReason,true])).digest('hex');
+  return {kind:'relay',source,mandatory,confirmReason,employeeId,executorVersion,fingerprint,draft,requiresConfirmation:true} as RelayPreview;
+ }
+ async function prepareRelayFor(run:TeamSnapshot,step:TeamStep,employeeId:string,signal:AbortSignal,revision:number){
+  try{return await ports.relay.prepareRelay({...source(run,step),employeeId},{...context,signal});}
+  catch(error){
+   if(signal.aborted)throw error;
+   const teamReason=String((error as {teamReason?:string})?.teamReason??'');
+   if(!teamReason)throw error;
+   const status=execution.status(step.taskId!,run.projectId);
+   if(!['failed','cancelled','completed','accepted','rejected','needs_revision'].includes(status.state)||!status.settled)conflict('原任务进程尚未确认结束，请先停止原任务或确认退出后再接力');
+   if(run.counts.relays>=run.scope.budget.maxRelays)conflict('已达到接力次数上限');
+   if(/请先停止并核实原运行已结束|请先解决 Git 冲突|已达到接力次数上限|没有符合条件的其他已授权执行器|任务已接续或不支持接力/.test(teamReason))throw error;
+   const version=execution.executorVersion?execution.executorVersion(run.projectId,employeeId):0;
+   if(version<0)conflict('接力目标不可用或未授权');
+   const evidence=await execution.freeze(run,step);signal.throwIfAborted();
+   return manualRelayPreview(run,step,employeeId,evidence,version,revision);
+  }
+ }
+ async function previewRelay(id:string,employeeId:string,stepId?:string){
   const run=repo.get(id),step=readyStep(run.steps);
-  if(run.phase!=='awaiting_decision'||!step?.taskId||step.employeeId===employeeId||!run.scope.employeeIds.includes(employeeId))conflict('请先选择可接力的目标员工');
+  if(run.phase!=='awaiting_decision'||!step?.taskId||!run.scope.employeeIds.includes(employeeId))conflict('请先选择可接力的目标员工');
+  if(stepId!==undefined&&stepId!==step.id)conflict('步骤不存在或不是当前步骤');
   verify(run);inactive(run);
   const signal=globalStop.signal();
-  const preview=await ports.relay.prepareRelay({...source(run,step),employeeId},{...context,signal});
+  let preview:RelayPreview;
+  if(employeeId===step.employeeId){
+   if(run.counts.recoveries>=run.scope.budget.maxRecoveries)conflict('恢复次数已用完');
+   const version=execution.executorVersion?execution.executorVersion(run.projectId,employeeId):0;
+   if(version<0)conflict('接力目标不可用或未授权');
+   const evidence=await execution.freeze(run,step);signal.throwIfAborted();
+   preview=manualRelayPreview(run,step,employeeId,evidence,version,run.revision,'由你主动发起：重新派给当前负责人再试一次，请核对交接内容后确认');
+  }else preview=await prepareRelayFor(run,step,employeeId,signal,run.revision);
   signal.throwIfAborted();
   if(preview.kind!=='relay'||preview.employeeId!==employeeId||repo.get(id).revision!==run.revision)conflict('接力预览已变化');
   const {source:origin,mandatory,draft,confirmReason}=preview;
@@ -105,7 +150,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   }
   recheck();
   if(a.kind==='relay'){
-   const prepared=await ports.relay.prepareRelay({...source(run,step),employeeId:a.employeeId},{...context,signal});
+   const prepared=await prepareRelayFor(run,step,a.employeeId,signal,a.revision-1);
    recheck();
    if(prepared.kind!=='relay'||prepared.employeeId!==a.employeeId||run.counts.relays>=run.scope.budget.maxRelays)return ask(run,'接力目标或次数已变化');
    if(a.attemptId!==undefined||a.relayAuto===true){
@@ -144,7 +189,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   // 真实 reviewDelivery 对未通过的检查直接返回空报告；在调用前先给出可读原因并做有限返工。
   const failed=evidence.checks.filter(c=>c.exitCode!==null&&c.exitCode!==0),missing=evidence.checks.filter(c=>c.exitCode===null);
   if(!evidence.checks.length||failed.length||missing.length){
-   const detail=failed.length?`测试未通过：${failed.map(c=>c.command+'（退出码 '+c.exitCode+'）').join('、')}`:missing.length?`检查缺少退出码：${missing.map(c=>c.command).join('、')}`:'缺少测试证据：没有检查退出码';
+   const detail=failed.length?`测试未通过，未进入交叉审查：${failed.map(c=>c.command+'（退出码 '+c.exitCode+'）').join('、')}`:missing.length?`检查缺少退出码，未进入交叉审查：${missing.map(c=>c.command).join('、')}`:'缺少测试证据：没有检查退出码，未进入交叉审查';
    const remaining=run.scope.budget.maxRepairs-run.counts.repairs;
    const result=remaining>0&&failed.length?{action:'repair' as const,reason:detail}:{action:'arbitrate' as const,reason:failed.length?detail+'；返工次数已用完，请修复后复审或接受风险':detail+'，请核对检查配置或接受风险'};
    step.lastEvidence=contextFp;
@@ -157,7 +202,10 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
    return;
   }
   const reviewers=execution.reviewers(run,step.employeeId);
-  const policy={reviewers,currentEvidenceFingerprint:fp,currentContextFingerprint:contextFp,callBudget:run.scope.budget.maxCalls-run.counts.calls,maxRepairs:run.scope.budget.maxRepairs,repairRound:run.counts.repairs,minReviews:count};
+  // 前置人数预检：审查者不足或视角多于可用审查者时直接停在待决定，不派发空审查也不烧调用预算。
+  if(reviewers.length<2)return ask(run,`独立审查者不足（当前圈选执行器中，排除作者后仅有 ${reviewers.length} 名可用的 claude/pi 已授权成员，交叉审查至少需要 2 名且模型与作者不同）。请点「重新规划」在「已授权的执行器」中连同作者一起勾选至少 3 名成员（含 2 名审查成员）后重新确认`);
+  if(reviewers.length<run.scope.roles.length)return ask(run,`审查视角（${run.scope.roles.length} 项）多于可用审查者（${reviewers.length} 名），请减少视角或增加执行器勾选后重新确认`);
+  const policy={reviewers,currentEvidenceFingerprint:fp,currentContextFingerprint:contextFp,callBudget:run.scope.budget.maxCalls-run.counts.calls,maxRepairs:run.scope.budget.maxRepairs,repairRound:run.counts.repairs,minReviews:2};
   const end=globalStop.trackReview(run.id);
   try{
    const reviewer=execution.reviewer(run);
@@ -171,8 +219,17 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
    const current=reports.filter(r=>r.evidenceFingerprint===fp&&r.contextFingerprint===policy.currentContextFingerprint);
    const verdict=ports.review.adjudicateReviews(current,policy);
    const votes:Review[]=current.map(r=>({role:r.lens,verdict:r.verdict==='approve'?'pass':r.verdict==='changes_requested'?'repair':'arbitrate',findings:[]}));
-   const result=judge(votes,{action:verdict.kind,reason:verdict.reason??(verdict.kind==='pass'?'交叉审查通过':JSON.stringify(verdict.findings))},run.scope.roles,latest.fingerprint===evidence.fingerprint&&ports.review.computeContextFingerprint(freezeContext(latest))===policy.currentContextFingerprint,run.scope.budget.maxRepairs-run.counts.repairs);
-   if(!current.length)result.reason='审查超时、有效审查不足或证据已变化，请核对后复审';
+   let result:ReturnType<typeof judge>;
+   if(!reports.length)result={action:'arbitrate',reason:`审查未返回有效报告（已派发 ${reviewers.length} 名审查者但未获有效响应，可能超时或执行器异常），请查看运行日志后重试或更换审查者`};
+   else if(!current.length)result={action:'arbitrate',reason:'审查期间交付证据已变化，旧审查报告已作废，请重新发起审查'};
+   else{
+    result=judge(votes,{action:verdict.kind,reason:verdict.reason??(verdict.kind==='pass'?'交叉审查通过':'存在未解决的审查意见')},run.scope.roles,latest.fingerprint===evidence.fingerprint&&ports.review.computeContextFingerprint(freezeContext(latest))===policy.currentContextFingerprint,run.scope.budget.maxRepairs-run.counts.repairs);
+    if(result.action==='arbitrate'){
+     const findings:{severity?:string}[]=(verdict.findings??current.flatMap(r=>r.findings as {severity?:string}[])) as {severity?:string}[];
+     const high=findings.filter(f=>f?.severity==='P0'||f?.severity==='P1').length;
+     result.reason=[verdict.kind==='arbitrate'?verdict.reason:result.reason,high?`未解决 P0/P1 共 ${high} 项`:''].filter(Boolean).join('；');
+    }
+   }
    step.lastEvidence=contextFp;
    const {files,checks,diff}=evidence;
    const summary={files,checks,added:diff.match(/^\+(?!\+\+)/gm)?.length??0,deleted:diff.match(/^-(?!--)/gm)?.length??0,reports:current.map(r=>({...r,rawExcerpt:undefined})),result};
@@ -230,7 +287,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   if(['running','queued','starting','awaiting_approval'].includes(state))return;
   if(state==='failed')return recover(run,step,signal);
   if(!['completed','accepted'].includes(state)||!execution.status(step.taskId,run.projectId).settled)return ask(run,'请核实原任务状态 '+state);
-  run.phase=transition(run.phase,'complete');repo.save(run,'complete');await review(run,step,signal);
+  run.phase=transition(run.phase,'complete');repo.save(run,'check-start','执行结束，正在核对测试结果与准备交叉审查');await review(run,step,signal);
  }
  function interrupt(run:TeamSnapshot,type:string,reason?:string){
   if(run.phase==='paused'&&type==='pause')return;
@@ -276,7 +333,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
    }
    const from=run.phase;
    run.phase=transition(run.phase,c.type);run.stopRevision=globalStop.state().revision;run.revision++;run.reason='';run.restartHold=false;repo.save(run,c.type);
-   if(c.type==='resume'&&from==='paused'&&run.current)ask(run,'已取消旧动作，请核实现场并选择下一步');
+   if(c.type==='resume'&&from==='paused'&&run.current)ask(run,'暂停时已取消正在进行的步骤动作；当前步骤尚未完成验收。请核对现场后选择「重新发起交叉审查」「额外授权一轮修复」或「确认接力/换人」');
    return;
   }
   if(run.phase!=='awaiting_decision')conflict('当前无待决策事项');
@@ -286,12 +343,22 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const action=c.type==='reassign'?'relay':c.action;
   if(action==='accept'&&c.acknowledgeRisk!==true)conflict('需显式确认剩余风险');
   if(!action||!['accept','repair','relay','review'].includes(action))conflict('请选择决策');
-  if(action==='relay'&&(!step.taskId||!c.employeeId||c.employeeId===step.employeeId||!run.scope.employeeIds.includes(c.employeeId)||run.counts.relays>=run.scope.budget.maxRelays))conflict('接力目标或次数不合法');
+  if((c.type==='reassign'||action==='relay')&&c.stepId!==undefined&&c.stepId!==step.id)conflict('步骤不存在或不是当前步骤');
+  if(action==='relay'&&(!step.taskId||!c.employeeId||!run.scope.employeeIds.includes(c.employeeId)||run.counts.relays>=run.scope.budget.maxRelays))conflict('接力目标或次数不合法');
+  if(action==='relay'&&c.employeeId===step.employeeId&&run.counts.recoveries>=run.scope.budget.maxRecoveries)conflict('恢复次数已用完');
   if(action==='relay'&&(typeof c.relayApproval!=='string'||!/^[a-f0-9]{64}$/.test(c.relayApproval)))conflict('请先预览并确认本次接力内容');
   if(action==='review'&&(!step.taskId||execution.status(step.taskId,run.projectId).state!=='completed'))conflict('需要已完成任务');
   const instruction=action==='repair'?text(c.direction!):'';
+  const sameAuthor=action==='relay'&&c.employeeId===step.employeeId;
   run.phase=transition(run.phase,action);invalidate(run);run.stopRevision=globalStop.state().revision;run.reason='';run.restartHold=false;repo.save(run,'decision',action+' '+instruction);
-  if(action==='repair'||action==='relay')schedule(run,step,action,instruction,c.employeeId&&action==='relay'?c.employeeId:step.employeeId,0,undefined,action==='relay'?c.relayApproval:undefined);
+  if(action==='repair'||action==='relay'){
+   if(sameAuthor){
+    // 用户明确指定原负责人重新尝试：清掉旧 settled 绑定，下一次 tick 重新派工一次，计一次恢复计数。
+    step.taskId=undefined;
+    repo.save(run,'decision','用户指定原负责人重新尝试 '+step.id);
+    schedule(run,step,'retry','用户指定原负责人重新尝试',step.employeeId,0);
+   }else schedule(run,step,action,instruction,c.employeeId&&action==='relay'?c.employeeId:step.employeeId,0,undefined,action==='relay'?c.relayApproval:undefined);
+  }
   return action;
  }
  async function advance(id:string,c:Command){
@@ -309,9 +376,11 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   }catch(err){
    if(!signal.aborted){
     if(c.type!=='tick'&&!reviewing)throw err;
+    console.error('[team-autonomy] advance/tick 异常', run.id, err);
     const failure=err as {code?:string;teamReason?:string};
     const advice:Record<string,string>={RELAY_STALE:'授权或现场已变化，请重新生成接力预览',RELAY_GIT_UNVERIFIED:'Git 清单不完整，请到 Git 面板核查',RELAY_CONFLICT:'交接存在冲突，请先核对 Git 状态',STOP_UNVERIFIED:'原运行尚未确认结束，请查看原运行',RELAY_SENSITIVE_CONTEXT:'强制约束含敏感信息，请清理后重新预览'};
-    ask(repo.get(id),failure.teamReason||advice[failure.code??'']||'执行、授权或证据检查异常，请核对现场');
+    const summary=errorSummary(err,advice);
+    ask(repo.get(id),failure.teamReason||advice[failure.code??'']||(summary?`执行异常：${summary}`:'执行、授权或证据检查异常，请核对现场'));
    }
   }finally{busy.delete(id);}
   return repo.get(id);

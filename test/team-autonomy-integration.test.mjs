@@ -67,4 +67,12 @@ test('真实 HTTP、项目校验、撤权、一次确认、队列急停与恢复
  assert.equal(result.phase,'awaiting_decision');assert.equal(result.steps[0].passed,undefined);assert.equal(db.prepare('SELECT COUNT(*) n FROM runs').get().n,1);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM autonomy_checks').get().n,0);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM task_dependencies').get().n,0);
+ // 团队子任务测试未通过停在待决定时，看板「通过验收」必须被后端拒绝，不能绕过团队交叉审查。
+ const teamTask=db.prepare('SELECT task_id FROM team_steps WHERE run_id=? ORDER BY rowid DESC LIMIT 1').get(next.id).task_id;
+ const denied=await post('/api/tasks/'+teamTask+'/review',{accepted:true});
+ assert.equal(denied.status,409);
+ assert.match((await denied.json()).error,/进行中的团队步骤/);
+ assert.equal(db.prepare('SELECT status FROM tasks WHERE id=?').get(teamTask).status,'completed');
+ const details=await request('/api/tasks/'+teamTask+'/details');
+ assert.equal(details.team.managed,true);assert.equal(details.team.runId,next.id);assert.equal(details.team.passed,false);
 });

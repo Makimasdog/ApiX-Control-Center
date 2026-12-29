@@ -25,6 +25,7 @@ export interface FeedbackTask {
   plan_id?: string | null;
   resumes_task_id?: string | null;
   automatic_wait?: boolean;
+  team_managed?: boolean;
   employee_name?: string | null;
   prompt?: string;
   status: string;
@@ -243,7 +244,7 @@ function buildCandidates(snapshot: FeedbackSnapshot, nowIso: string): FeedbackIt
     const roleLabel = task.employee_name ? `${task.employee_name} · ` : '';
     const summaryMap: Record<FeedbackKind, string> = {
       completed: `${roleLabel}执行已结束${run ? ` · Run ${run.id.slice(0, 8)}` : ''}`,
-      failed: `${roleLabel}执行失败，点击查看详情`,
+      failed: task.team_managed ? `${roleLabel}单次执行未成功，团队正在处理或等你决定 · 点击查看详情` : `${roleLabel}执行失败，点击查看详情`,
       approval: `${roleLabel}等待启动审批`,
       interaction: `${roleLabel}等待你的确认`,
       attention: `${roleLabel}状态为 ${task.status}，需要核对`,

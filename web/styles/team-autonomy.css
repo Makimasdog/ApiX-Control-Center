@@ -20,7 +20,11 @@ main.team-ui{padding-block:36px}
 dialog.team-ui{color:#193832;background:#f0f5f2;padding:16px;border:0;border-radius:20px;max-height:90dvh;overflow:auto}
 dialog.team-ui::backdrop{background:#12283488}
 .team-ui fieldset{min-width:0;margin:10px 0;padding:10px;border:1px solid #dbe5df;border-radius:10px}
-.team-ui :is(label,legend){font-weight:550;display:block;margin-bottom:8px}
+.team-ui :is(label,legend),.team-ui fieldset label{font-weight:550;display:block;margin-bottom:8px;color:#193832}
+.team-ui input[type=checkbox]{accent-color:#126458}
+.team-dialog-title{margin:0 0 10px;font-size:18px;line-height:1.3}
+.team-danger-button{background:#943d36!important}
+.team-ui [role=alert][data-kind=info]{color:#193832}
 .team-ui :is(input:not([type=checkbox]),textarea,select){display:block;box-sizing:border-box;color:inherit;background:white;border:1px solid #a9bdb4;padding:8px;width:100%;min-width:0;max-width:100%;border-radius:6px;font:inherit}
 .team-ui pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .team-ui [role=alert]{color:#943d36}

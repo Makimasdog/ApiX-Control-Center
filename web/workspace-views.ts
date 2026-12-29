@@ -121,6 +121,7 @@ type TaskDetails = {
   runs?: Run[];
   approvals?: Approval[];
   events?: unknown[];
+  team?: {runId: string; stepId: string; phase: string; passed: boolean; managed: boolean} | null;
 };
 
 type DeliveryInfo = {fingerprint: string | null; error: string | null};
@@ -643,6 +644,8 @@ function boardDockHtml(selected: Task | null): string {
   }
   const detailsKey = `${state.projectId}|${selected.id}`;
   const detailLoaded = state.detailsFor === detailsKey && !state.detailsLoading && !state.detailsError;
+  const team = detailLoaded ? state.details?.team ?? null : null;
+  const teamManaged = Boolean(team?.managed);
   const runs = runsForTask(selected.id);
   const approvals = approvalsForTask(selected.id, state.detailsFor === detailsKey ? state.details : null);
   const pendingApproval = approvals.find(approval => approval.status === 'pending') ?? null;
@@ -683,10 +686,12 @@ function boardDockHtml(selected: Task | null): string {
     const fingerprint = deliveryReady?.fingerprint ?? null;
     const deliveryLoading = state.deliveryLoading || state.deliveryFor !== detailsKey;
     const deliveryError = deliveryReady?.error ?? null;
-    const acceptDisabled = busy || !canWrite || !detailLoaded || (needsFingerprint && !fingerprint) || deliveryLoading || Boolean(deliveryError);
+    const acceptDisabled = busy || !canWrite || !detailLoaded || (needsFingerprint && !fingerprint) || deliveryLoading || Boolean(deliveryError) || teamManaged;
     actionBlocks.push(`<div class="wv-action-card">
       <div class="wv-action-title">待验收</div>
-      ${detailLoaded
+      ${teamManaged
+        ? `<p class="wv-note wv-note-danger">该任务属于进行中的团队步骤，测试与交叉审查尚未通过，请到「自主开发」控制台统一处理。</p>`
+        : detailLoaded
         ? deliveryError
           ? `<p class="wv-note wv-note-danger">交付检查未通过：${esc(deliveryError)}</p>`
           : needsFingerprint
@@ -697,6 +702,7 @@ function boardDockHtml(selected: Task | null): string {
                 : `<p class="wv-note wv-note-danger">尚未取得交付指纹，暂时不能通过验收。</p>`
             : `<p class="wv-note">通过验收后任务标记为已验收。</p>`
         : `<p class="wv-note" role="status">正在读取任务详情与交付检查…</p>`}
+      ${teamManaged && team ? `<div class="wv-btn-row"><button type="button" class="outline-button wv-btn-sm" data-wv-action="open-team-run" data-run-id="${esc(team.runId)}" data-project-id="${esc(selected.project_id)}">打开团队控制台</button></div>` : ''}
       <div class="wv-btn-row">
         <button type="button" class="primary-button wv-btn-sm" data-wv-action="review-accept" data-task-id="${esc(selected.id)}" data-wv-focus="accept-${esc(selected.id)}" ${acceptDisabled ? 'disabled' : ''}>${busy === 'accept' ? '正在验收…' : '通过验收'}</button>
         <button type="button" class="outline-button wv-btn-sm" data-wv-action="review-reject" data-task-id="${esc(selected.id)}" data-wv-focus="reject-task-${esc(selected.id)}" ${disabledBusy || !canWrite || !detailLoaded ? 'disabled' : ''}>${busy === 'reject-review' ? '正在提交…' : '需要修改'}</button>
@@ -790,7 +796,7 @@ function boardDockHtml(selected: Task | null): string {
           <div><dt>运行时</dt><dd class="wv-mono">${esc(selected.runtime || '—')}</dd></div>
           <div><dt>创建时间</dt><dd>${esc(formatTime(selected.created_at))}</dd></div>
           <div><dt>更新时间</dt><dd>${esc(formatTime(selected.updated_at))}</dd></div>
-          <div><dt>类型</dt><dd>${selected.plan_id ? '协作计划任务' : selected.conversation_id ? '外部直聊任务' : '独立任务'}</dd></div>
+          <div><dt>类型</dt><dd>${selected.plan_id ? '协作计划任务' : team ? '团队子任务' : selected.conversation_id ? '外部直聊任务' : '独立任务'}</dd></div>
         </dl>
         ${techDetailsHtml(selected, latestRun, recovery)}
         ${state.detailsLoading ? `<p class="wv-note" role="status">正在读取任务详情…</p>` : ''}
@@ -1646,6 +1652,12 @@ async function handleBoardClick(action: string, target: HTMLElement): Promise<vo
       void runTaskAction('stop', async () => {
         await postJson(`/api/runs/${encodeURIComponent(runId)}/stop`, {});
       }, '已请求停止本轮运行');
+      return;
+    }
+    case 'open-team-run': {
+      const projectId = target.dataset.projectId ?? state.projectId ?? '';
+      const runId = target.dataset.runId ?? '';
+      window.dispatchEvent(new CustomEvent('apix:open-team-autonomy', {detail: {projectId, teamRunId: runId, tab: 'run'}}));
       return;
     }
     case 'review-accept':

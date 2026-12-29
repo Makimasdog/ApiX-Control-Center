@@ -15,5 +15,5 @@ export function deliveryReport(repo:Repository,id:string):DeliveryReport {
  if(checks.some(c=>c.exitCode!==0))risks.push('存在历史失败或未完成检查');
  if(run.reason)risks.push(run.reason);
  const status=run.steps.every(s=>s.passed)?'步骤审查通过，逐项验收待核实':'未验证';
- return {goal:run.scope.goal,criteria:run.scope.acceptance.map(item=>({item,status})),history,events,reviews,files:[...new Set(reviews.flatMap(r=>r.files))],checks,costMinor,currency,elapsedMs:(['stopped','awaiting_delivery'].includes(run.phase)?run.updatedAt:Date.now())-run.createdAt,risks,notice:'尚未合并，等待你检查与决定'};
+ return {goal:run.scope.goal,criteria:run.scope.acceptance.map(item=>({item,status})),history,events,reviews,files:[...new Set(reviews.flatMap(r=>r.files))],checks,costMinor,currency,elapsedMs:(['stopped','awaiting_delivery'].includes(run.phase)?run.updatedAt:Date.now())-run.createdAt,risks,notice:run.phase==='stopped'?'已停止，未交付（未合并）':'尚未合并，等待你检查与决定'};
 }
