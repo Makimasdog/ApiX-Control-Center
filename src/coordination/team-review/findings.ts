@@ -4,6 +4,15 @@ export function nonempty(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim();
 }
 
+export function validReviewPath(path: string): boolean {
+  return nonempty(path) && !/^[a-z]:/i.test(path) && !path.includes('\0') &&
+    path.split(/[\\/]/).every(part => part !== '' && part !== '.' && part !== '..');
+}
+
+export function inScope(path: string, files: string[]) {
+  return validReviewPath(path) && files.includes(path);
+}
+
 export function validFinding(f: Finding): boolean {
   return !!f && ['P0', 'P1', 'P2', 'P3'].includes(f.severity) && nonempty(f.path) &&
     nonempty(f.evidence) && nonempty(f.recommendation) &&
@@ -13,12 +22,15 @@ export function validFinding(f: Finding): boolean {
 }
 
 export function parseFindings(raw: string, files: string[], reviewerId: string): Pick<ReviewReport, 'verdict' | 'summary' | 'findings'> {
-  const text = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? raw;
-  if (text.trimStart().startsWith('[')) throw new Error('需要单份审查对象');
-  const { verdict, summary, findings } = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+  const text = raw.trim();
+  const block = /^```json\s+([\s\S]*?)```$/i.exec(text);
+  if (block?.[1]?.includes('```')) throw new Error('多段审查输出');
+  const result = JSON.parse(block?.[1] ?? text);
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('需要单份审查对象');
+  const { verdict, summary, findings } = result;
   if (!['approve', 'changes_requested', 'inconclusive'].includes(verdict) || !nonempty(summary) ||
       !Array.isArray(findings) || !findings.every(validFinding)) throw new Error('非法审查结果');
-  const scoped: Finding[] = findings.filter(f => files.includes(f.path)).map(
+  const scoped: Finding[] = findings.filter(f => inScope(f.path, files)).map(
     ({ severity, path, line, evidence, recommendation, category, action }) =>
       ({ severity, path, line, evidence, recommendation, category, action, reviewerId }));
   const dropped = findings.length - scoped.length;

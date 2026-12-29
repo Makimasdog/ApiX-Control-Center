@@ -1,8 +1,10 @@
+import { EventEmitter, getEventListeners } from 'node:events';
+import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewDelivery } from '../dist/src/coordination/team-review/service.js';
 import { adjudicateReviews, evaluateReviews } from '../dist/src/coordination/team-review/adjudication.js';
-import { computeEvidenceFingerprint, isEvidenceFresh, assertFreshForRepair } from '../dist/src/coordination/team-review/evidence.js';
+import { computeContextFingerprint, computeEvidenceFingerprint, isEvidenceFresh, assertFreshForRepair } from '../dist/src/coordination/team-review/evidence.js';
 import { createTeamReviewRoutes } from '../dist/src/coordination/team-review/routes.js';
 
 function freeze(diffText = '+ return items[0].name;') {
@@ -24,11 +26,11 @@ const run = (fn = () => reply(), p = policy, e = evidence, signal = new AbortCon
 const decide = (reports, overrides = {}) => adjudicateReviews(reports, { ...policy, ...overrides });
 const first = raw => ({ reviewer }) => reviewer.id === 'one' ? raw : reply();
 
-test('两个独立视角只读通过，顺序稳定，支持代码块及带前言的 JSON', async () => {
+test('两个独立视角只读通过，顺序稳定，支持代码块及纯 JSON', async () => {
   const reports = await run(({ reviewer, prompt, tools }) => {
     assert.deepEqual(tools, []);
     assert.ok(prompt.includes(evidence.diffText) && prompt.includes(reviewer.lens));
-    return reviewer.id === 'one' ? '```json\n' + reply() + '\n```' : '结果 ' + reply();
+    return reviewer.id === 'one' ? '```json\n' + reply() + '\n```' : '  ' + reply() + '  ';
   });
   assert.deepEqual(reports.map(r => r.reviewerId), ['one', 'two']);
   assert.deepEqual(decide(reports), { kind: 'pass' });
@@ -162,9 +164,140 @@ test('纯裁决路由核验项目、证据、权限及入参，执行默认关�
   }
   assert.ok(route.pattern.test('/api/projects/p/team-review/adjudicate'));
   assert.ok(disabled.pattern.test('/api/tasks/t/team-review/run'));
-  assert.deepEqual((await request({ reports, policy })).data, { decision: { kind: 'pass' }, findings: [] });
+  assert.deepEqual((await request({ reports, policy, changedFiles: evidence.changedFiles })).data, { decision: { kind: 'pass' }, findings: [] });
   assert.equal((await request({ reports, policy }, 'other')).status, 403);
   assert.equal((await request({ reports, policy, projectId: 'other' })).status, 403);
   assert.equal((await request({ reports, policy: { ...policy, allowUnknownIndependence: 'false' } })).status, 400);
   assert.equal((await request({}, 't', disabled)).status, 503);
+});
+
+test('严格拒绝更正块、多对象、数组和正文包围的报告', async () => {
+  const fence = text => '```json\n' + text + '\n```';
+  const approve = reply();
+  const high = reply([{ ...issue, severity: 'P0' }]);
+  for (const raw of [fence(approve) + '\n更正\n' + fence(high), '结果 [' + approve + ']',
+    approve + high, '说明' + approve, fence(approve) + '完', fence('[' + approve + ']'), 'null']) {
+    const reports = await run(first(raw));
+    assert.equal(reports[0].rawValid, false);
+    assert.equal(reports[0].verdict, 'inconclusive');
+    assert.equal(decide(reports).kind, 'arbitrate');
+  }
+});
+
+test('历史报告不重复扣减本轮调用预算', async () => {
+  const approvals = await run();
+  const old = { ...approvals[0], evidenceFingerprint: 'old' };
+  assert.equal(decide([...approvals, old], { callBudget: 2 }).kind, 'pass');
+  const blockers = await run(first(reply([{ ...issue, severity: 'P0' }])));
+  assert.equal(decide([old, ...blockers], { callBudget: 5 }).kind, 'repair');
+  assert.equal(decide(blockers, { callBudget: 4 }).kind, 'arbitrate');
+});
+
+test('超时且执行器忽略取消时停止派发，成功和失败均释放监听器', async () => {
+  const reviewers = [...policy.reviewers, { ...policy.reviewers[0], id: 'three' }];
+  const p = { ...policy, reviewers, concurrency: 1, timeoutMs: 5 };
+  const children = [];
+  let active = 0, peak = 0;
+  const reports = await run(async (_, child) => {
+    children.push(child);
+    peak = Math.max(++active, peak);
+    await wait(60);
+    active--;
+    return reply();
+  }, p);
+  assert.equal(reports.length, 1);
+  assert.equal(peak, 1);
+  assert.equal(children.length, 1);
+  assert.equal(children[0].aborted, true);
+  assert.equal(decide(reports, p).kind, 'arbitrate');
+  await run(({ reviewer }, child) => {
+    children.push(child);
+    if (reviewer.id === 'two') throw new Error('failed');
+    return reply();
+  });
+  for (const child of children) assert.equal(getEventListeners(child, 'abort').length, 0);
+  await wait(65);
+  assert.equal(active, 0);
+});
+
+test('文件分隔符不构成返工，项目、任务、作者和检查均绑定审查上下文', async () => {
+  const a = { ...evidence, changedFiles: ['a/b'] };
+  a.deliveryFingerprint = computeEvidenceFingerprint(a);
+  const b = { ...a, changedFiles: ['a\\b'] };
+  b.deliveryFingerprint = computeEvidenceFingerprint(b);
+  assert.equal(assertFreshForRepair(a, b).reason, 'unchanged');
+  const reports = await run();
+  const currentContextFingerprint = computeContextFingerprint(evidence);
+  assert.ok(reports.every(r => r.contextFingerprint === currentContextFingerprint));
+  assert.equal(decide(reports, { currentContextFingerprint }).kind, 'pass');
+  for (const patch of [{ taskId: 'new' }, { projectId: 'other' }, { authorIdentity: { employeeId: 'alt', model: 'A' } },
+    { testResults: [{ ...evidence.testResults[0], exitCode: 1 }] }]) {
+    const next = { ...policy, currentContextFingerprint: computeContextFingerprint({ ...evidence, ...patch }) };
+    assert.equal(decide(reports, next).kind, 'arbitrate');
+    assert.deepEqual(await run(undefined, next), []);
+  }
+});
+
+test('非法数值策略不启动审查且不能返工或放行', async () => {
+  const blockers = await run(first(reply([issue])));
+  const approvals = await run();
+  let calls = 0;
+  for (const key of ['callBudget', 'repairRound', 'maxRepairs', 'minReviews', 'timeoutMs', 'concurrency']) {
+    for (const value of [NaN, Infinity, -Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const p = { ...policy, [key]: value };
+      assert.deepEqual(await run(() => { calls++; return reply(); }, p), []);
+      assert.equal(decide(blockers, p).kind, 'arbitrate');
+      assert.equal(decide(approvals, p).kind, 'arbitrate');
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+async function invoke(route, body, res = new EventEmitter()) {
+  let result;
+  await route.handler({ body, req: {}, res, m: ['', 't'], send: (status, data) => { result = { status, data }; } });
+  return result;
+}
+
+test('试算拒绝越界路径，服务端清单优先且加载失败不信任客户端', async () => {
+  const reports = await run(first(reply([issue])));
+  const routes = loadChangedFiles => createTeamReviewRoutes({ ownsEvidence: () => true, loadChangedFiles })[0];
+  const body = { reports, policy };
+  assert.equal((await invoke(routes(), body)).status, 400);
+  assert.equal((await invoke(routes(() => null), { ...body, changedFiles: evidence.changedFiles })).status, 400);
+  const route = routes(() => evidence.changedFiles);
+  assert.equal((await invoke(route, body)).data.decision.kind, 'repair');
+  for (const path of ['../outside', 'outside.ts', '..\\outside']) {
+    reports[0].findings[0].path = path;
+    const result = await invoke(route, { ...body, changedFiles: [path] });
+    assert.equal(result.status, 400);
+    assert.equal(result.data.rejectedCount, 1);
+    assert.ok(!JSON.stringify(result.data).includes(path));
+    assert.equal((await invoke(routes(), { ...body, changedFiles: evidence.changedFiles })).status, 400);
+  }
+});
+
+test('执行路由拒绝未授权、错任务和断开的请求，授权后返回真实编排结果', async () => {
+  let calls = 0;
+  const routes = authorizeReview => createTeamReviewRoutes({ ownsEvidence: () => true, authorizeReview,
+    async runAuthorizedReview({ taskId, projectId, signal }) {
+      calls++;
+      assert.equal(taskId, 't');
+      assert.equal(projectId, 'p');
+      const reports = await run(undefined, policy, evidence, signal);
+      return { reports, decision: decide(reports) };
+    } })[1];
+  const body = { projectId: 'p' };
+  assert.equal((await invoke(routes(), body)).status, 503);
+  assert.equal((await invoke(routes(() => false), body)).status, 403);
+  assert.equal((await invoke(routes(() => true), { ...body, taskId: 'other' })).status, 400);
+  const res = new EventEmitter();
+  await assert.rejects(invoke(routes(() => { res.emit('close'); return true; }), body, res), { name: 'AbortError' });
+  assert.equal(calls, 0);
+  const result = await invoke(routes(() => true), body, res);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.decision.kind, 'pass');
+  assert.equal(result.data.reports.length, 2);
+  assert.equal(calls, 1);
+  assert.equal(res.listenerCount('close'), 0);
 });

@@ -29,6 +29,7 @@ export interface Reviewer {
 export interface ReviewPolicy {
   reviewers: Reviewer[];
   currentEvidenceFingerprint: string;
+  currentContextFingerprint?: string;
   maxRepairs?: number;
   repairRound?: number;
   callBudget?: number;
@@ -47,6 +48,7 @@ export interface ReviewReport {
   summary: string;
   evidenceFingerprint: string;
   independence: 'distinct' | 'same_model' | 'unknown';
+  contextFingerprint?: string;
   rawValid: boolean;
   rawExcerpt?: string;
 }

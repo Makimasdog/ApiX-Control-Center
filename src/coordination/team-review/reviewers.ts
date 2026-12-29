@@ -19,6 +19,9 @@ export function independence(model?: string, authorModel?: string): ReviewReport
 }
 
 export function reviewLimits(policy: ReviewPolicy) {
+  const numbers = [policy.callBudget, policy.maxRepairs, policy.minReviews, policy.repairRound, policy.timeoutMs, policy.concurrency];
+  if (numbers.some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0)) ||
+      policy.concurrency === 0 || policy.timeoutMs === 0 || (policy.timeoutMs ?? 0) > 2_147_483_647) return null;
   return {
     calls: Math.min(40, Math.max(0, Math.floor(policy.callBudget ?? 12))),
     repairs: Math.min(3, Math.max(0, Math.floor(policy.maxRepairs ?? 1))),

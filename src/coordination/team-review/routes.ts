@@ -1,16 +1,28 @@
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { evaluateReviews } from './adjudication.js';
-import { nonempty, validFinding } from './findings.js';
-import type { ReviewPolicy, ReviewReport } from './types.js';
+import { reviewLimits } from './reviewers.js';
+import { inScope, nonempty, validFinding, validReviewPath } from './findings.js';
+import type { ReviewDecision, ReviewPolicy, ReviewReport } from './types.js';
 
-interface Input { projectId?: string; reports: ReviewReport[]; policy: ReviewPolicy }
+interface Input { projectId?: string; changedFiles?: string[]; reports: ReviewReport[]; policy: ReviewPolicy }
 interface Context {
   m: RegExpMatchArray;
   req: IncomingMessage;
+  res: ServerResponse;
   body: Input;
   send(status: number, data: unknown): void;
 }
-interface RouteDeps {
+interface RunInput {
+  taskId: string;
+  projectId: string;
+  body: Record<string, unknown>;
+  req: IncomingMessage;
+  signal: AbortSignal;
+}
+export interface RouteDeps {
+  loadChangedFiles?(projectId: string, fingerprint: string, req: IncomingMessage): Promise<string[] | null> | string[] | null;
+  authorizeReview?(input: RunInput): boolean | Promise<boolean>;
+  runAuthorizedReview?(input: RunInput): Promise<{ reports: ReviewReport[]; decision: ReviewDecision }>;
   ownsEvidence(projectId: string, fingerprint: string, request: IncomingMessage): boolean | Promise<boolean>;
 }
 
@@ -19,10 +31,10 @@ function validInput(body: Input) {
   return nonempty(p?.currentEvidenceFingerprint) && Array.isArray(p.reviewers) &&
     p.reviewers.every(r => nonempty(r?.id) && nonempty(r.label) && nonempty(r.lens) &&
       (r.model === undefined || nonempty(r.model)) && (r.employeeId === undefined || nonempty(r.employeeId))) &&
-    [p.minReviews, p.callBudget, p.maxRepairs, p.repairRound].every(n => n === undefined || (Number.isSafeInteger(n) && n >= 0)) &&
+    reviewLimits(p) !== null && (p.currentContextFingerprint === undefined || nonempty(p.currentContextFingerprint)) &&
     [p.allowUnknownIndependence, p.allowMinorFindingsOnPass].every(b => b === undefined || typeof b === 'boolean') &&
     Array.isArray(body.reports) && body.reports.every(r => nonempty(r?.reviewerId) && nonempty(r.lens) &&
-      (r.model === undefined || nonempty(r.model)) && nonempty(r.evidenceFingerprint) && typeof r.rawValid === 'boolean' &&
+      (r.model === undefined || nonempty(r.model)) && nonempty(r.evidenceFingerprint) && (r.contextFingerprint === undefined || nonempty(r.contextFingerprint)) && typeof r.rawValid === 'boolean' &&
       typeof r.summary === 'string' && ['distinct', 'same_model', 'unknown'].includes(r.independence) &&
       ['approve', 'changes_requested', 'inconclusive'].includes(r.verdict) && Array.isArray(r.findings) && r.findings.every(validFinding));
 }
@@ -38,9 +50,34 @@ export function createTeamReviewRoutes(deps: RouteDeps) {
             !await deps.ownsEvidence(id, body.policy.currentEvidenceFingerprint, req)) {
           return send(403, { error: '无权访问该项目证据' });
         }
+        const files = deps.loadChangedFiles
+          ? await deps.loadChangedFiles(id, body.policy.currentEvidenceFingerprint, req) : body.changedFiles;
+        if (!Array.isArray(files) || !files.length || !files.every(validReviewPath)) {
+          return send(400, { error: '缺少有效变更范围' });
+        }
+        const rejected = body.reports.flatMap(r => r.findings).filter(f => !inScope(f.path, files));
+        if (rejected.length) return send(400, { error: 'out_of_scope 存在范围外发现，已拒绝试算', rejectedCount: rejected.length });
         send(200, evaluateReviews(body.reports, body.policy));
       } },
     { ...post, pattern: /^\/api\/tasks\/([^/]+)\/team-review\/run$/,
-      handler({ send }: Context) { send(503, { error: '未启用授权审查执行器' }); } },
+      async handler({ m, req, res, body, send }: Omit<Context, 'body'> & { body: Record<string, unknown> }) {
+        if (!deps.runAuthorizedReview || !deps.authorizeReview) return send(503, { error: '未启用授权审查执行器' });
+        const taskId = m[1]!;
+        if (!nonempty(body?.projectId) || (body.taskId !== undefined && body.taskId !== taskId)) {
+          return send(400, { error: '项目或任务无效' });
+        }
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          const input = { taskId, projectId: body.projectId, body, req, signal: controller.signal };
+          if (!await deps.authorizeReview(input)) return send(403, { error: '未获任务审查授权' });
+          input.signal.throwIfAborted();
+          const result = await deps.runAuthorizedReview(input);
+          if (!input.signal.aborted) send(200, result);
+        } finally {
+          res.off('close', cancel);
+        }
+      } },
   ];
 }
