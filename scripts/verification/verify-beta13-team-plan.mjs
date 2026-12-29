@@ -44,7 +44,8 @@ try {
   await card.getByLabel('执行员工').selectOption('b');
   const edited=await page.evaluate(()=>window.edited);
   assert.equal(edited.fingerprint,'');
-  assert.deepEqual(edited.steps[1],{id:'two',title:'改稿',role:'测试',prompt:'回归',acceptance:['可下载','无报错'],dependsOn:[],employeeId:'b',historySamples:0,reasons:[]});
+  assert.deepEqual(edited.steps[1],{id:'two',title:'改稿',role:'测试',prompt:'回归',acceptance:['可下载','无报错'],dependsOn:[],employeeId:'b',historySamples:0,reasons:['用户手动指定为「乙」']});
+  assert.match(await card.innerText(),/历史样本 0 次\s+用户手动指定为「乙」/);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   await page.evaluate(async()=>{
     const {mountTeamPlanPreview}=await import('/dist/web/team-plan-preview.js');
