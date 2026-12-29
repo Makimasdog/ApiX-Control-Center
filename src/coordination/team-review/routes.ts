@@ -67,14 +67,19 @@ export function createTeamReviewRoutes(deps: RouteDeps) {
           return send(400, { error: '项目或任务无效' });
         }
         const controller = new AbortController();
+        const closed = () => controller.signal.aborted || res.writableEnded || res.destroyed;
         const cancel = () => controller.abort();
         res.once('close', cancel);
         try {
           const input = { taskId, projectId: body.projectId, body, req, signal: controller.signal };
-          if (!await deps.authorizeReview(input)) return send(403, { error: '未获任务审查授权' });
-          input.signal.throwIfAborted();
+          const authorized = await deps.authorizeReview(input);
+          if (closed()) return;
+          if (!authorized) return send(403, { error: '未获任务审查授权' });
           const result = await deps.runAuthorizedReview(input);
-          if (!input.signal.aborted) send(200, result);
+          if (!closed()) send(200, result);
+        } catch {
+          if (closed()) return;
+          send(500, { error: '交叉审查执行失败，请稍后重试或联系管理员' });
         } finally {
           res.off('close', cancel);
         }

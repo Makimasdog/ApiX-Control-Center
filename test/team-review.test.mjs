@@ -1,6 +1,8 @@
 import { EventEmitter, getEventListeners } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import test from 'node:test';
+import { Readable } from 'node:stream';
+import { createHttpHandler } from '../src/infrastructure/http-handler.mjs';
 import assert from 'node:assert/strict';
 import { reviewDelivery } from '../dist/src/coordination/team-review/service.js';
 import { adjudicateReviews, evaluateReviews } from '../dist/src/coordination/team-review/adjudication.js';
@@ -29,6 +31,7 @@ const first = raw => ({ reviewer }) => reviewer.id === 'one' ? raw : reply();
 test('两个独立视角只读通过，顺序稳定，支持代码块及纯 JSON', async () => {
   const reports = await run(({ reviewer, prompt, tools }) => {
     assert.deepEqual(tools, []);
+    assert.ok(prompt.includes('只输出一个完整 JSON 对象，不要 Markdown 围栏、前言、后记或更正说明。'));
     assert.ok(prompt.includes(evidence.diffText) && prompt.includes(reviewer.lens));
     return reviewer.id === 'one' ? '```json\n' + reply() + '\n```' : '  ' + reply() + '  ';
   });
@@ -292,7 +295,7 @@ test('执行路由拒绝未授权、错任务和断开的请求，授权后返�
   assert.equal((await invoke(routes(() => false), body)).status, 403);
   assert.equal((await invoke(routes(() => true), { ...body, taskId: 'other' })).status, 400);
   const res = new EventEmitter();
-  await assert.rejects(invoke(routes(() => { res.emit('close'); return true; }), body, res), { name: 'AbortError' });
+  assert.equal(await invoke(routes(() => { res.emit('close'); return true; }), body, res), undefined);
   assert.equal(calls, 0);
   const result = await invoke(routes(() => true), body, res);
   assert.equal(result.status, 200);
@@ -300,4 +303,54 @@ test('执行路由拒绝未授权、错任务和断开的请求，授权后返�
   assert.equal(result.data.reports.length, 2);
   assert.equal(calls, 1);
   assert.equal(res.listenerCount('close'), 0);
+});
+
+async function dispatchReview(authorizeReview, runAuthorizedReview, res = new EventEmitter()) {
+  const handler = createHttpHandler({ port: 19382,
+    ownerAccess: { authorized: () => true, verified: () => true },
+    apiRoutes: createTeamReviewRoutes({ ownsEvidence: () => true, authorizeReview, runAuthorizedReview }) });
+  const req = Object.assign(Readable.from([Buffer.from('{"projectId":"p"}')]), {
+    method: 'POST', url: '/api/tasks/t/team-review/run', complete: true,
+    headers: { host: '127.0.0.1:19382', 'content-type': 'application/json' },
+  });
+  const writes = [];
+  res.writeHead = status => writes.push(status);
+  res.end = body => writes.push(body);
+  await handler(req, res);
+  assert.equal(res.listenerCount('close'), 0);
+  return writes;
+}
+
+test('\u771F\u5B9E HTTP \u5206\u6D3E\u4E0D\u56DE\u663E\u6388\u6743\u6216\u6267\u884C\u5F02\u5E38\u4E2D\u7684\u8DEF\u5F84\u3001\u7B56\u7565\u4E0E details', async () => {
+  const fail = async () => {
+    throw Object.assign(new Error('ENOENT Z:\\secret\\path executorPolicy'), {
+      code: 'ENOENT', statusCode: 401, details: { internal: 'private-policy' },
+    });
+  };
+  for (const [authorize, execute] of [[fail, () => null], [() => true, fail]]) {
+    const [status, body] = await dispatchReview(authorize, execute);
+    assert.equal(status, 500);
+    assert.doesNotMatch(body, /secret|path|executorPolicy|details|private-policy|ENOENT/);
+    assert.deepEqual(JSON.parse(body), { error: '\u4EA4\u53C9\u5BA1\u67E5\u6267\u884C\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u6216\u8054\u7CFB\u7BA1\u7406\u5458' });
+  }
+});
+
+test('\u771F\u5B9E HTTP \u5206\u6D3E\u5728\u6388\u6743\u65AD\u8FDE\u3001\u5DF2\u7ED3\u675F\u6216\u5F02\u5E38\u65F6\u96F6\u5199\u56DE', async () => {
+  let executions = 0;
+  for (const state of ['close', 'writableEnded', 'destroyed', 'deny', 'throw']) {
+    const res = new EventEmitter();
+    const writes = await dispatchReview(async () => {
+      if (state === 'writableEnded' || state === 'destroyed') res[state] = true;
+      else res.emit('close');
+      if (state === 'throw') throw new Error('internal');
+      return state !== 'deny';
+    }, () => { executions++; }, res);
+    assert.deepEqual(writes, []);
+  }
+  assert.equal(executions, 0);
+  const res = new EventEmitter();
+  assert.deepEqual(await dispatchReview(() => true, async () => {
+    res.emit('close');
+    throw new Error('internal');
+  }, res), []);
 });
