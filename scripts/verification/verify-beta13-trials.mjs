@@ -11,7 +11,9 @@ const jobs=[
   ['verify-beta13-integration.mjs',{APIX_VERIFY_PORT_RANGE:'19517-19519'}],
 ];
 for(const [script,ports] of jobs){
+  const started=Date.now();
   const result=spawnSync(process.execPath,[join(root,script)],{stdio:'inherit',env:{...process.env,...ports}});
+  console.log(script+' 耗时 '+(Date.now()-started)+'ms');
   if(result.status!==0){
     console.error(script+' 未通过，退出码 '+(result.status??result.signal));
     process.exit(result.status||1);
