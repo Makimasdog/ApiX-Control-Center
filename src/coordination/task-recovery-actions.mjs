@@ -1,3 +1,4 @@
+import {redactRelayText} from '../../dist/src/coordination/team-relay/handoff.js';
 import {relayPreview, relayDigest} from './task-relay.mjs';
 import {redactHandoffText} from '../../dist/src/agents/session-handoff.js';
 import {isSubagent} from '../../dist/src/coordination/permissions.js';
@@ -323,18 +324,40 @@ export function createTaskRecoveryActions(deps) {
     const target = assertEmployeeAllowed(task.project_id, employeeId);
     const delivery = await inspectTaskDelivery(task.id);
     if (!delivery.recoveryFingerprint) fail('无法核对交付指纹，请检查工作区和冲突');
-    const git = task.workspace_path ? null : await deps.gitStatus(task.project_id).catch(() => null);
+    const structured = input.teamRelay === true;
+    let git = null;
+    if (!task.workspace_path) {
+      try { git = await deps.gitStatus(task.project_id); } catch { /* 旧接力允许无清单预览 */ }
+    }
+    if (structured) {
+      const noRepo = git?.isRepo === false && (git.reason === 'not_repo' || (!git.reason && !git.error));
+      const complete = git?.isRepo === true && !git.error && Array.isArray(git.conflicts);
+      const unverified = task.workspace_path ? delivery.inspection?.truncated : git?.probeFailed || git?.truncated || !(noRepo || complete);
+      if (unverified) fail('无法完整核实 Git 状态，请人工检查工作区后重新预览', 'RELAY_GIT_UNVERIFIED', 409);
+    }
+    if (structured && (state.conflicts.length || delivery.inspection?.conflicts?.length || git?.conflicts?.length)) {
+      fail('请先解决 Git 冲突，再重新预览接力', 'RELAY_CONFLICT', 409);
+    }
     const check = row('SELECT body FROM autonomy_checks WHERE task_id=? AND run_id=? ORDER BY rowid DESC LIMIT 1', task.id, state.latestRun?.id ?? null);
     const brief = task.plan_id && row('SELECT requirements_json FROM coordination_plan_briefs WHERE plan_id=?', task.plan_id);
     const mandatory = task.plan_id ? await deps.relayContext(task, employeeId) : '';
-    const preview = relayPreview({task, state, target, delivery, git, mandatory, checks: parseJson(check?.body, null),
+    const preview = relayPreview({task, state, target, delivery, git, mandatory, structured, executorVersion:input.executorVersion, checks: parseJson(check?.body, null),
       requirements: parseJson(brief?.requirements_json, {}), instruction: typeof input.instruction === 'string' ? input.instruction : ''});
-    if (input.action === 'relay-preview') return {...preview, target: target.name, plan: Boolean(task.plan_id)};
+    if (structured) {
+      const access = row('SELECT mode,version FROM apix_policies WHERE project_id=? AND subject=?', task.project_id, 'executor:' + employeeId);
+      if ((access && access.mode !== 'full_access') || input.executorVersion !== (access?.version ?? 0)) {
+        fail('执行器授权已变化，请重新预览', 'RELAY_STALE', 409);
+      }
+    }
+    if (input.action === 'relay-preview') {
+      const label = structured ? redactRelayText(target.name) : {text:target.name, count:0};
+      return {...preview, redactionCount:preview.redactionCount + label.count, target:label.text, plan:Boolean(task.plan_id)};
+    }
     if (input.authorized !== true) fail('请明确授权目标 Agent 接手', 'CONFIRMATION_REQUIRED');
     const current = getState(task.id);
     assertRelayReady(getTask(task.id), current);
     if (input.fingerprint !== preview.fingerprint || current.updatedAt !== state.updatedAt || current.latestRun?.id !== state.latestRun?.id) fail('来源、目标或工作区已变化，请重新预览', 'RELAY_STALE', 409);
-    const draft = typeof input.draft === 'string' ? redactHandoffText(input.draft.trim()).text : '';
+    const draft = typeof input.draft === 'string' ? (structured ? redactRelayText : redactHandoffText)(input.draft.trim()).text : '';
     if (!draft || draft.length > preview.maxLength) fail('请核对接力内容及长度');
     const prompt = preview.source + '\n\n' + draft;
     return doRetry(task, {employeeId}, current, {prompt, delivery, digest: relayDigest(employeeId, prompt, mandatory)});
