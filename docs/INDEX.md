@@ -98,6 +98,7 @@
 | 工程静态检查（ESLint/check） | active | [开发约定](开发约定.md)（开发与验证） | `npm run build`、`npm run check`；当前 `package.json` `test` / `test:coverage` 显式清单各含 120 个测试文件（全库 `test/*.test.mjs` 共 124 个） | [ESLint 工作树隔离与全量回归自审](../协作/审查/2026-11/2026-11-16-ESLint工作树隔离与全量回归自审.md)；[控制面拆分自审](../协作/2026-12-13-控制面拆分自审.md) | lint 忽略 `.agents/**` 嵌套工作树并钉住 `tsconfigRootDir`；真实 Codex CLI 用例默认跳过（环境变量门控）；12-13 重构后 Node 24 四路重跑 119 文件 871 通过/0 失败/1 跳过（随后合入 `http-handler` 增至 120 文件）；全量通过不代表真实模型、安装包或长期运行验收 |
 | 自主任务规划与分工 | beta | [规划契约](自主任务规划与分工.md) | team-plan.test.mjs、verify-beta13-team-plan.mjs | [规划自审](../协作/审查/2026-12/2026-12-29-beta13规划自审.md) | 仅预览和转换，2–12 步直连协作入口，禁止经 Director 重拆。公共入口待集成 |
 | 多角色交叉审查 | beta | [接口与裁决规则](多角色交叉审查.md) | `node --test --test-concurrency=1 test/team-review.test.mjs` | [交叉审查自审](../协作/审查/2026-12/2026-12-29-beta13交叉审查自审.md) | 双指纹、严格解析与授权回调已覆盖 23 项本地回归（含 HTTP 脱敏与断连），宿主负责授权挂载、跨轮扣账与决策门 |
+| 团队异常恢复 | beta | [自主异常恢复](自主异常恢复.md) | 构建后运行 `node --test --test-concurrency=1 test/team-recovery.test.mjs` | [异常恢复自审](../协作/审查/2026-12/2026-12-29-beta13异常恢复自审.md) | 双连接版本屏障与混合信号回归；领取须独立事务并显式确认原运行退出，执行前由编排层复核双版本、授权与预算 |
 
 ## 维护规则
 
