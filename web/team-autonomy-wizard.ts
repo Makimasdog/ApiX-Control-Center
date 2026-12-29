@@ -54,32 +54,48 @@ export function wizard(root:HTMLElement,api:Api,projectId:string,caps:Capabiliti
  root.querySelector<HTMLInputElement>('[name=auto]')!.checked=!!scope?.autoRelay;
  root.querySelector<HTMLInputElement>('[name=cost]')!.checked=!!scope?.unknownCostAccepted;
  const form=root.querySelector('form')!,panel=root.querySelector('section')!,url='/api/projects/'+encodeURIComponent(projectId)+'/team-runs';
+ // 预算类字段改动不废止分工预览，保存时再按表单最新预算同步；其余字段改动仍隐藏预览。
+ const budgetNames=new Set(['cap','calls','repairs','recoveries','relays','deadline']);
+ const manualAssign=new Map<string,string>();
+ const employeeName=(id:string)=>employees.find(e=>e.id===id)?.name??id;
+ const manualReason=(id:string)=>`用户手动指定为「${employeeName(id)}」`;
+ const budgetOf=(d:FormData)=>{const deadline=String(d.get('deadline'));return {currency:'CNY',capMinor:d.get('cap')===''?null:Number(d.get('cap')),maxCalls:Number(d.get('calls')),maxRepairs:Number(d.get('repairs')),maxRecoveries:Number(d.get('recoveries')),maxRelays:Number(d.get('relays')),deadlineAt:deadline?new Date(deadline).toISOString():null};};
  const selectionWarning=()=>{
   const node=root.querySelector<HTMLElement>('#team-wizard-employees-warning');
   if(!node)return;
   const text=reviewerSelectionWarning(form.querySelectorAll('input[name=employee]:checked').length,form.querySelectorAll('input[name=role]:checked').length);
   node.hidden=!text;node.textContent=text;
  };
- form.oninput=()=>{panel.hidden=true;selectionWarning();};
+ form.oninput=event=>{if(!budgetNames.has((event.target as HTMLInputElement).name))panel.hidden=true;selectionWarning();};
  form.addEventListener('change',selectionWarning);
  selectionWarning();
  form.onsubmit=async event=>{
-  event.preventDefault();const d=new FormData(form),deadline=String(d.get('deadline'));
+  event.preventDefault();const d=new FormData(form);
   if(!d.getAll('employee').length){error(new Error('请至少勾选 1 名已授权执行器后再预览分工'));return;}
   if(d.getAll('role').length<2){error(new Error('请至少勾选 2 个审查视角后再预览分工'));return;}
   try{
-   const plan=await api<TeamPlan & {workspace?:WorkspaceChanges}>(url+'/preview',{goal:d.get('goal'),acceptance:String(d.get('acceptance')).split('\n').filter(Boolean),employeeIds:d.getAll('employee'),roles:d.getAll('role'),autoRelay:d.has('auto'),unknownCostAccepted:d.has('cost'),budget:{currency:'CNY',capMinor:d.get('cap')===''?null:Number(d.get('cap')),maxCalls:Number(d.get('calls')),maxRepairs:Number(d.get('repairs')),maxRecoveries:Number(d.get('recoveries')),maxRelays:Number(d.get('relays')),deadlineAt:deadline?new Date(deadline).toISOString():null}});
+   const plan=await api<TeamPlan & {workspace?:WorkspaceChanges}>(url+'/preview',{goal:d.get('goal'),acceptance:String(d.get('acceptance')).split('\n').filter(Boolean),employeeIds:d.getAll('employee'),roles:d.getAll('role'),autoRelay:d.has('auto'),unknownCostAccepted:d.has('cost'),budget:budgetOf(d)});
+   const kept:string[]=[],dropped:string[]=[];
+   for(const [stepId,employeeId] of [...manualAssign]){
+    const step=plan.steps.find(item=>item.id===stepId);
+    if(step&&plan.scope.employeeIds.includes(employeeId)){step.employeeId=employeeId;step.reason=manualReason(employeeId);step.reasons=[step.reason];kept.push(stepId);}
+    else{dropped.push(stepId);manualAssign.delete(stepId);}
+   }
+   const manualNotices=[...(kept.length?[`已保留你对 ${kept.length} 个步骤的手动改派`]:[]),...dropped.map(stepId=>`「${stepId}」步骤已变化，手动改派已重置为默认分工`)];
    const workspace=plan.workspace,notes=previewNotices(previous,await autonomy,plan.scope.employeeIds.length,plan.scope.roles.length);
-   panel.hidden=false;panel.innerHTML=html`<h2>分工预览</h2>`+notes.map(note=>html`<p role="alert">${note}</p>`).join('')+html`<p>${plan.warnings.join(' · ')}</p>`+(workspace?.count?html`<p>当前工作区已有未提交变更（${workspace.count} 个文件）：${workspace.files.join('、')}${workspace.truncated?' 等':''}</p><p>交叉审查将基于当前工作区差异取证，已有或其他任务改动可能影响审查上下文。</p>`:'')+html`<button>保存草稿并核对</button>`;
+   panel.hidden=false;panel.innerHTML=html`<h2>分工预览</h2>`+notes.map(note=>html`<p role="alert">${note}</p>`).join('')+manualNotices.map(note=>html`<p>${note}</p>`).join('')+html`<p>${plan.warnings.join(' · ')}</p>`+(workspace?.count?html`<p>当前工作区已有未提交变更（${workspace.count} 个文件）：${workspace.files.join('、')}${workspace.truncated?' 等':''}</p><p>交叉审查将基于当前工作区差异取证，已有或其他任务改动可能影响审查上下文。</p>`:'')+html`<button>保存草稿并核对</button>`;
    for(const s of plan.steps){
     const field=document.createElement('fieldset');
-    field.innerHTML=html`<legend>${s.id}</legend><label>任务<input value="${s.title}"></label><p>${s.prompt}</p><label>执行者<select></select></label><label>依赖步骤 ID，逗号分隔<input value="${s.dependsOn.join(',')}"></label>${s.reason}`;
-    for(const id of plan.scope.employeeIds)field.querySelector('select')!.add(new Option(employees.find(e=>e.id===id)?.name??id,id,false,id===s.employeeId));
+    field.innerHTML=html`<legend>${s.id}</legend><label>任务<input value="${s.title}"></label><p>${s.prompt}</p><label>执行者<select></select></label><label>依赖步骤 ID，逗号分隔<input value="${s.dependsOn.join(',')}"></label><p class="team-step-reason">${s.reason}</p>`;
+    const select=field.querySelector('select')!,reason=field.querySelector<HTMLElement>('.team-step-reason')!;
+    for(const id of plan.scope.employeeIds)select.add(new Option(employeeName(id),id,false,id===s.employeeId));
+    select.addEventListener('change',()=>{reason.textContent=manualReason(select.value);manualAssign.set(s.id,select.value);});
     panel.querySelector('button')!.before(field);
    }
    panel.scrollIntoView({block:'nearest'});
    panel.querySelector('button')!.onclick=async()=>{
-    panel.querySelectorAll('fieldset').forEach((field,i)=>{const s=plan.steps[i]!,inputs=field.querySelectorAll('input');s.title=inputs[0]!.value;s.employeeId=field.querySelector('select')!.value;s.dependsOn=inputs[1]!.value.split(',').map(x=>x.trim()).filter(Boolean);});
+    const latest=new FormData(form);plan.scope.budget=budgetOf(latest);plan.scope.unknownCostAccepted=latest.has('cost');plan.scope.autoRelay=latest.has('auto');
+    panel.querySelectorAll('fieldset').forEach((field,i)=>{const s=plan.steps[i]!,inputs=field.querySelectorAll('input');s.title=inputs[0]!.value;s.employeeId=field.querySelector('select')!.value;s.dependsOn=inputs[1]!.value.split(',').map(x=>x.trim()).filter(Boolean);if(manualAssign.has(s.id)){s.reason=manualReason(s.employeeId);s.reasons=[s.reason];}});
     try{done(previous?await api<TeamSnapshot>('/api/team-runs/'+previous.id+'/revise',{revision:previous.revision,plan}):await api<TeamSnapshot>(url,plan));}catch(e){error(e);}
    };
   }catch(e){error(e);}

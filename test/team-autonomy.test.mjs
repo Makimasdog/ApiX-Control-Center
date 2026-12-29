@@ -45,8 +45,16 @@ test('撤权和重复确认零新派工',async t=>{
  const settings={},f=await fixture(t,settings),run=await f.draft();settings.identity='v2';await assert.rejects(f.send(run,'confirm'));assert.equal(f.launches.length,0);
  const r=await f.start();await assert.rejects(f.send(r,'confirm'));await Promise.all([f.tick(r),f.tick(r)]);assert.equal(f.launches.length,1);
 });
-test('未知费用和硬上限进入仲裁',async t=>{
- const f=await fixture(t);for(const input of [{budget:{capMinor:100}},{unknownCostAccepted:false}])assert.equal((await f.tick(await f.start(input))).phase,'awaiting_decision');assert.equal(f.launches.length,0);
+test('未知费用和硬上限进入仲裁，提示写明下一步且零调用',async t=>{
+ const f=await fixture(t);
+ const capped=await f.tick(await f.start({budget:{capMinor:500}}));
+ assert.equal(capped.phase,'awaiting_decision');
+ assert.match(capped.reason,/已设置硬金额上限.*本次尚未调用模型、未执行任何步骤.*「重新规划」将「金额上限」留空.*重新确认.*「停止任务」/);
+ const unconfirmed=await f.tick(await f.start({unknownCostAccepted:false}));
+ assert.equal(unconfirmed.phase,'awaiting_decision');
+ assert.match(unconfirmed.reason,/费用未知且未确认接受.*本次尚未调用模型、未执行任何步骤.*勾选「我接受实际费用未知…」.*保持「金额上限」留空.*重新确认.*「停止任务」/);
+ assert.doesNotMatch(unconfirmed.reason,/已设置硬金额上限/);
+ assert.equal(f.launches.length,0);
 });
 test('只派依赖就绪的步骤，复审使用当轮上下文和剩余调用数',async t=>{
  const budgets=[];const f=await fixture(t,{review:(e,p,d,s)=>{budgets.push(p.callBudget);return reviewDelivery(e,p,d,s);}});

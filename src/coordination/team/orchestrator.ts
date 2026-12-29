@@ -69,7 +69,8 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const b=run.scope.budget;
   if(b.deadlineAt&&Date.parse(b.deadlineAt)<=Date.now())return '已到截止时间';
   if(run.counts.calls+more>b.maxCalls)return '调用次数不足';
-  if(b.capMinor!==null||!run.scope.unknownCostAccepted)return '费用未知，无法保证金额上限，请修改预算并重新确认或停止';
+  if(b.capMinor!==null)return '已设置硬金额上限，但费用未知无法保证不超支，本次尚未调用模型、未执行任何步骤。请点「重新规划」将「金额上限」留空（可保留调用次数等上限）后重新确认，或选择「停止任务」';
+  if(!run.scope.unknownCostAccepted)return '费用未知且未确认接受，本次尚未调用模型、未执行任何步骤。请点「重新规划」勾选「我接受实际费用未知…」并保持「金额上限」留空后重新确认，或选择「停止任务」';
   return '';
  }
  function schedule(run:TeamSnapshot,step:TeamStep,kind:Kind,instruction='',employeeId=step.employeeId,delay=0,attemptId?:number,relayApproval?:string,relayAuto?:boolean,manualRetry?:boolean){

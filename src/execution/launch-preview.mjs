@@ -23,7 +23,7 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
       if(!record)return [];
       const run=JSON.parse(record.body),scope=section==='revise'?reviseScope(body):run.scope;
       if(!Array.isArray(scope.employeeIds)||scope.employeeIds.some(employee=>typeof employee!=='string'||!employee.trim()))throw Object.assign(new Error('请重新提交完整的团队计划参数'),{statusCode:400});
-      const base={project_id:run.projectId,team:run.fingerprint,revision:run.revision,phase:run.phase,budget:scope.budget};
+      const base={project_id:run.projectId,team:run.fingerprint,revision:run.revision,phase:run.phase,budget:scope.budget,unknownCostAccepted:scope.unknownCostAccepted===true};
       if(section==='review'||(section==='decide'&&body?.action==='review')){
         const author=run.steps?.find(step=>step.id===run.current)?.employeeId??run.steps?.find(step=>!step.passed)?.employeeId;
         const agents=executorPolicy.list(run.projectId).filter(agent=>scope.employeeIds.includes(agent.id));
@@ -115,6 +115,8 @@ export function createLaunchPreview({row,rows}, {brake,dataDir,permissions,execu
     const view = {authorized,taskSummary:task.approval_summary,taskLimits:taskLimits && {files:taskLimits.files,network:taskLimits.network,commands:taskLimits.commands},name:employee.name,agent,runtime,backend:config.backend,model:flow?.effectiveModel || route?.model || person.model || '运行时默认',cwd,root,decision,
       cost:task.estimate_minor != null ? `${task.estimate_minor} ${task.budget_currency}（最小货币单位，估算）` : '费用未知，可能按用量收费'};
     if(task.budget)view.cost+=' · '+(task.budget.capMinor==null?'无硬金额上限':'上限 '+formatBudgetMinor(task.budget.capMinor,task.budget.currency))+' · 最多 '+task.budget.maxCalls+' 次';
+    // 团队确认弹窗据此提前说明「费用未知会在调用前停下」。
+    if(task.team)Object.assign(view,{capMinor:task.budget?.capMinor??null,unknownCostAccepted:task.unknownCostAccepted===true});
     if (flow?.costLimitMinor!=null) view.cost+=` · 节点费用上限（${flow.currency} 最小货币单位）${flow.costLimitMinor}`;
     return {view,signature:digest([task,employee,access,view,config,command,route,person,permissions.get(project),permissions.get(project,agent)])};
   }
