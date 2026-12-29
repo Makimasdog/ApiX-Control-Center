@@ -14,12 +14,7 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
  function checksFor(id){
   const checks=[];
   for(const e of rows("SELECT e.kind,e.payload FROM events e JOIN runs r ON e.run_id=r.id WHERE r.task_id=? AND e.kind IN ('test.result','check.result','command.finished','item.completed') ORDER BY e.id",id)){
-   const payload=JSON.parse(e.payload);
-   const item=e.kind==='item.completed'?payload.item:payload;
-   if(typeof item?.command!=='string')continue;
-   if(e.kind==='item.completed'&&(item.type!=='command_execution'||!/(?:^|\s)(?:test|check|pytest|vitest|jest|--test|tsc|eslint)(?:\s|$)/.test(item.command)))continue;
-   const code=item.exitCode??item.exit_code;
-   checks.push({command:redact(item.command,false),exitCode:Number.isInteger(code)?code:null});
+   const check=readTeamCheck(e,redact);if(check)checks.push(check);
   }
   return checks;
  }
@@ -37,10 +32,10 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   let created;
   if(a.kind==='relay'){
    const service=relayService(create);
-   const {executorVersion,fingerprint,draft}=a.relay;
+   const {employeeId,executorVersion,fingerprint,draft}=a.relay;
    const agent=executorPolicy.list(run.projectId).find(e=>e.id===a.employeeId);
-   if(!agent?.authorized||!agent.available||agent.version!==executorVersion)conflict('接力授权已变化');
-   created=await service.perform(step.taskId,{action:'relay',teamRelay:true,employeeId:a.employeeId,executorVersion,fingerprint,draft,authorized:true});
+   if(employeeId!==a.employeeId||!agent?.authorized||!agent.available||agent.version!==executorVersion)conflict('接力授权已变化');
+   created=await service.perform(step.taskId,{action:'relay',teamRelay:true,employeeId,executorVersion,fingerprint,draft,authorized:true});
   }else{
    created=create({prompt:[run.scope.goal,step.title,step.prompt,...step.acceptance,...run.scope.acceptance,a.instruction,'只完成本步骤。不要提交、合并、推送、发布或打标签。'].join('\n')});
   }
@@ -99,4 +94,13 @@ export function createTeamExecution({db,row,rows,now,permissions,executorPolicy,
   }
  }
  return {authorize,execute,status,cancel,freeze,reviewers,reviewer,verifyChecks};
+}
+
+export function readTeamCheck(e,redact){
+   const payload=JSON.parse(e.payload);
+   const item=e.kind==='item.completed'?payload.item:payload;
+   if(typeof item?.command!=='string')return null;
+   if(e.kind==='item.completed'&&(item.type!=='command_execution'||!/(?:^|\s)(?:test|check|pytest|vitest|jest|--test|tsc|eslint)(?:\s|$)/.test(item.command)))return null;
+   const code=item.exitCode??item.exit_code;
+   return {command:redact(item.command,false),exitCode:Number.isInteger(code)?code:null};
 }

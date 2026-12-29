@@ -57,15 +57,19 @@ export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)
   if(action==='revise')return open({projectId,tab:'create'},current);
   button.disabled=true;
   try{
-   if(action==='preview-relay'){
-    const taskId=current.steps.find(s=>s.id===current.current)?.taskId;
-    if(!taskId)throw new Error('当前没有可接力任务');
-    const result=await api<{reason?:string;confirmReason?:string;draft?:string}>('/api/tasks/'+encodeURIComponent(taskId)+'/team-relay/preview',{projectId:current.projectId,employeeId:root.querySelector<HTMLSelectElement>('#team-candidate')?.value});
-    alert.textContent=[result.reason,result.confirmReason,result.draft].filter(Boolean).join(' · ');return;
+   const employeeId=root.querySelector<HTMLSelectElement>('#team-candidate')?.value;
+   let relayApproval:string|undefined;
+   if(action==='preview-relay'||action==='reassign'){
+    const result=await api<{origin:string;mandatory:string;draft:string;confirmReason:string;employeeId:string;relayApproval:string}>('/api/team-runs/'+current.id+'/relay-preview',{projectId:current.projectId,employeeId});
+    if(run!==current||!dialog.open||employeeId!==result.employeeId)return;
+    const message=['接手员工 '+employeeId,result.confirmReason,result.origin,result.mandatory,result.draft].filter(Boolean).join('\n\n');
+    if(action==='preview-relay'){alert.textContent=message;return;}
+    if(!await confirmAction({title:'确认这份接力内容？',message,confirmLabel:'继续核对启动权限'}))return;
+    relayApproval=result.relayApproval;
    }
    if(['stop','accept'].includes(action)&&!await confirmAction({title:action==='stop'?'停止任务？':'确认接受剩余风险？',message:action==='stop'?'取消尚未执行的动作并请求停止当前运行。':'包含未通过或未验证的内容，确认后仅进入待交付。',confirmLabel:'确认',danger:true}))return;
    const endpoint=['repair','review','accept'].includes(action)?'decide':action;
-   done(await api<TeamSnapshot>('/api/team-runs/'+current.id+'/'+endpoint,{action,projectId:current.projectId,revision:current.revision,fingerprint:current.fingerprint,employeeId:root.querySelector<HTMLSelectElement>('#team-candidate')?.value,direction:root.querySelector<HTMLInputElement>('#team-direction')?.value,acknowledgeRisk:action==='accept'}));
+   done(await api<TeamSnapshot>('/api/team-runs/'+current.id+'/'+endpoint,{action,projectId:current.projectId,revision:current.revision,fingerprint:current.fingerprint,employeeId,relayApproval,direction:root.querySelector<HTMLInputElement>('#team-direction')?.value,acknowledgeRisk:action==='accept'}));
   }catch(cause){error(cause);}finally{button.disabled=false;}
  };
  window.addEventListener('apix:open-team-autonomy',event=>void open((event as CustomEvent<Open>).detail??{}));

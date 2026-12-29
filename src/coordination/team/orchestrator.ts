@@ -1,9 +1,9 @@
 import {createHash,randomUUID} from 'node:crypto';
-import type {TeamPlan,TeamStep,TeamScope,TeamSnapshot,Ports,Context,ExecutionAdapter,Kind,Action,Source,Frozen,Review} from './contracts.js';
+import type {TeamPlan,TeamStep,TeamScope,TeamSnapshot,Ports,Context,ExecutionAdapter,Kind,Action,Source,Frozen,Review,RelayPreview} from './contracts.js';
 import {conflict,type Repository} from './repository.js';
 import {transition,readyStep,judge,recoveryChoice} from './state-machine.js';
 interface Dependencies {repository:Repository;ports:Ports;execution:ExecutionAdapter;context:Context;globalStop:{assertOpen():void;state():{revision:number};signal():AbortSignal;trackReview(id:string):()=>void}}
-type Command={type:string;revision?:number;fingerprint?:string;action?:string;employeeId?:string;direction?:string;acknowledgeRisk?:boolean;plan?:TeamPlan;stepId?:string};
+type Command={relayApproval?:string;type:string;revision?:number;fingerprint?:string;action?:string;employeeId?:string;direction?:string;acknowledgeRisk?:boolean;plan?:TeamPlan;stepId?:string};
 function text(v:string){if(typeof v!=='string'||!v.trim())conflict('请填写完整目标、步骤和验收条件');return v.trim();}
 function strings(v:string[],min=1){if(!Array.isArray(v)||v.length<min||new Set(v.map(text)).size!==v.length)conflict('请检查清单数量与重复项');return v.map(text);}
 function scopeOf(projectId:string,s:TeamScope):TeamScope {
@@ -63,10 +63,10 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   if(b.capMinor!==null||!run.scope.unknownCostAccepted)return '费用未知，无法保证金额上限，请修改预算并重新确认或停止';
   return '';
  }
- function schedule(run:TeamSnapshot,step:TeamStep,kind:Kind,instruction='',employeeId=step.employeeId,delay=0,attemptId?:number){
+ function schedule(run:TeamSnapshot,step:TeamStep,kind:Kind,instruction='',employeeId=step.employeeId,delay=0,attemptId?:number,relayApproval?:string){
   const reason=limit(run);if(reason)return ask(run,reason);
   if(!run.scope.employeeIds.includes(employeeId))conflict('候选未授权');
-  const action={attemptId,stepId:step.id,employeeId,instruction,kind,dueAt:Date.now()+delay,revision:run.revision,stopRevision:run.stopRevision};
+  const action={attemptId,relayApproval,stepId:step.id,employeeId,instruction,kind,dueAt:Date.now()+delay,revision:run.revision,stopRevision:run.stopRevision};
   repo.save(run,'planned',kind+' '+instruction,action);
  }
  function source(run:TeamSnapshot,step:TeamStep):Source{return {projectId:run.projectId,teamRunId:run.id,stepId:step.id,scope:structuredClone(run.scope),step:structuredClone(step),taskId:step.taskId!,message:execution.status(step.taskId!,run.projectId).message};}
@@ -75,6 +75,20 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
    const {state,settled}=execution.status(s.taskId,run.projectId);
    if(!settled||!['failed','cancelled','completed','accepted','rejected','needs_revision'].includes(state))conflict('原运行尚未确认结束');
   }
+ }
+ function relayDigest(run:TeamSnapshot,step:TeamStep,p:RelayPreview,revision:number){
+  return createHash('sha256').update(JSON.stringify([run.id,revision,step.id,step.taskId,globalStop.state().revision,p.employeeId,p.executorVersion,p.fingerprint,p.source,p.mandatory,p.draft,p.confirmReason,p.requiresConfirmation])).digest('hex');
+ }
+ async function previewRelay(id:string,employeeId:string){
+  const run=repo.get(id),step=readyStep(run.steps);
+  if(run.phase!=='awaiting_decision'||!step?.taskId||step.employeeId===employeeId||!run.scope.employeeIds.includes(employeeId))conflict('请先选择可接力的目标员工');
+  verify(run);inactive(run);
+  const signal=globalStop.signal();
+  const preview=await ports.relay.prepareRelay({...source(run,step),employeeId},{...context,signal});
+  signal.throwIfAborted();
+  if(preview.kind!=='relay'||preview.employeeId!==employeeId||repo.get(id).revision!==run.revision)conflict('接力预览已变化');
+  const {source:origin,mandatory,draft,confirmReason}=preview;
+  return {origin,mandatory,draft,confirmReason,employeeId,relayApproval:relayDigest(run,step,preview,run.revision)};
  }
  async function dispatch(run:TeamSnapshot,step:TeamStep,a:Action,signal:AbortSignal){
   if(!repo.claim(run,a))return;
@@ -93,8 +107,11 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   if(a.kind==='relay'){
    const prepared=await ports.relay.prepareRelay({...source(run,step),employeeId:a.employeeId},{...context,signal});
    recheck();
-   if(a.attemptId!==undefined&&prepared.requiresConfirmation)return ask(run,'接力费用或权限需要确认');
-   a.relay=prepared;a.instruction=text(prepared.instruction);
+   if(prepared.kind!=='relay'||prepared.employeeId!==a.employeeId||run.counts.relays>=run.scope.budget.maxRelays)return ask(run,'接力目标或次数已变化');
+   if(a.attemptId!==undefined){
+    if(!run.scope.autoRelay||prepared.requiresConfirmation!==false)return ask(run,'接力费用或权限需要确认');
+   }else if(a.relayApproval!==relayDigest(run,step,prepared,run.revision-1))return ask(run,'接力内容或授权已变化，请重新生成接力预览');
+   a.relay=prepared;
   }
   verify(run);inactive(run);
   const reason=limit(run);if(reason)return ask(run,reason);
@@ -212,10 +229,11 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   if(action==='accept'&&c.acknowledgeRisk!==true)conflict('需显式确认剩余风险');
   if(!action||!['accept','repair','relay','review'].includes(action))conflict('请选择决策');
   if(action==='relay'&&(!step.taskId||!c.employeeId||c.employeeId===step.employeeId||!run.scope.employeeIds.includes(c.employeeId)||run.counts.relays>=run.scope.budget.maxRelays))conflict('接力目标或次数不合法');
+  if(action==='relay'&&(typeof c.relayApproval!=='string'||!/^[a-f0-9]{64}$/.test(c.relayApproval)))conflict('请先预览并确认本次接力内容');
   if(action==='review'&&(!step.taskId||execution.status(step.taskId,run.projectId).state!=='completed'))conflict('需要已完成任务');
   const instruction=action==='repair'?text(c.direction!):'';
-  run.phase=transition(run.phase,action);invalidate(run);run.reason='';repo.save(run,'decision',action+' '+instruction);
-  if(action==='repair'||action==='relay')schedule(run,step,action,instruction,c.employeeId&&action==='relay'?c.employeeId:step.employeeId);
+  run.phase=transition(run.phase,action);invalidate(run);run.stopRevision=globalStop.state().revision;run.reason='';repo.save(run,'decision',action+' '+instruction);
+  if(action==='repair'||action==='relay')schedule(run,step,action,instruction,c.employeeId&&action==='relay'?c.employeeId:step.employeeId,0,undefined,action==='relay'?c.relayApproval:undefined);
   return action;
  }
  async function advance(id:string,c:Command){
@@ -239,5 +257,5 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   }finally{busy.delete(id);}
   return repo.get(id);
  }
- return {preview,create,advance,verify};
+ return {preview,previewRelay,create,advance,verify};
 }

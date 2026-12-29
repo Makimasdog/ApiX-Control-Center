@@ -1,3 +1,4 @@
+import {readTeamCheck} from './execution-adapter.mjs';
 import {dispatchHistory} from '../../../dist/src/coordination/dispatch-history.js';
 import {conflict} from '../../../dist/src/coordination/team/repository.js';
 const contract={
@@ -52,7 +53,7 @@ export async function loadDefaultPorts(deps={}){
    const result=await relay.prepareRelay(input,relayDeps);
    if(result.kind!=='relay')throw Object.assign(new Error('接力未就绪'),{teamReason:result.reason});
    if(result.employeeId!==input.employeeId)conflict('接力现场变化，请核实');
-   return {...result,instruction:result.draft};
+   return result;
   }},
   review,recovery:{...recovery,service},
  };
@@ -63,9 +64,24 @@ function readEvidence({row,rows,redact,scheduling},s){
  if(!task)conflict('任务项目不匹配');
  const link=row('SELECT r.body,s.step_id FROM team_steps s JOIN team_runs r ON s.run_id=r.id WHERE s.task_id=?',s.taskId);
  const run=link&&JSON.parse(link.body);
- const attempts=run?rows('SELECT t.result FROM team_steps s JOIN tasks t ON t.id=s.task_id WHERE s.run_id=? AND s.step_id=? ORDER BY s.rowid DESC',run.id,link.step_id):[task];
- const id=s.latestRun?.id??'';
- const events=rows("SELECT kind,payload FROM events WHERE run_id=? AND kind IN ('agent.unresponsive','runtime.error','error','stderr') ORDER BY id DESC LIMIT 6",id);
+ const id=s.latestRun?.id;
+ if(!id)conflict('原运行尚无可核实的执行记录');
+ const attempts=run?rows(`SELECT r.id,r.task_id,r.status,t.result FROM team_steps s JOIN tasks t ON t.id=s.task_id JOIN runs r ON r.task_id=t.id
+  WHERE s.run_id=? AND s.step_id=? AND t.project_id=? ORDER BY r.rowid DESC`,run.id,link.step_id,s.projectId):rows('SELECT id,status FROM runs WHERE task_id=? ORDER BY rowid DESC',s.taskId);
+ if(attempts[0]?.id!==id)conflict('原运行已变化，请重新预览');
+ function failures(runId){
+  return rows("SELECT kind,payload FROM events WHERE run_id=? AND kind IN ('runtime.error','error','stderr','turn.failed','prompt_rejected','tool_loop','agent.unresponsive') ORDER BY id DESC LIMIT 12",runId).map(e=>{
+   const value=JSON.parse(e.payload);
+   const error=value?.error??value;
+   const text=typeof error==='string'?error:[error?.code,error?.message,error?.text,error?.data].filter(v=>typeof v==='string'||typeof v==='number').join(' ');
+   return {kind:e.kind,text:redact(text,false)};
+  });
+ }
+ const events=failures(id),previous=attempts[1];
+ const error=redact([task.result,...events.map(e=>e.text),'退出码 '+(s.latestRun.exitCode??'未知')].filter(Boolean).join('\n'),false);
+ const previousError=previous?.status==='failed'?redact([previous.task_id!==s.taskId?previous.result:undefined,...failures(previous.id).map(e=>e.text)].filter(Boolean).join('\n'),false):undefined;
+ const health=events.some(e=>e.kind==='agent.unresponsive')?'agent.unresponsive':row('SELECT state FROM agent_health WHERE run_id=?',id)?.state;
+ const signal=events.some(e=>e.kind==='tool_loop')?'tool_loop':undefined;
  const bills=run?rows("SELECT b.actual,b.currency FROM team_steps s LEFT JOIN runs r ON r.task_id=s.task_id LEFT JOIN scheduling_reservations b ON b.id=r.id AND b.state='settled' WHERE s.run_id=?",run.id):[];
  const capMinor=run?.scope.budget.capMinor??undefined;
  const spentMinor=bills.length&&bills.length===run.counts.calls&&bills.every(b=>Number.isSafeInteger(b.actual)&&b.currency===run.scope.budget.currency)?bills.reduce((total,b)=>total+b.actual,0):undefined;
@@ -74,7 +90,10 @@ function readEvidence({row,rows,redact,scheduling},s){
   const account=scheduling.accounts().find(a=>a.id===scheduling.profile(c.employeeId).accountId);
   costs[c.employeeId]={estimate:c.currency===run.scope.budget.currency&&c.estimateMinor!=null?c.estimateMinor:c.forecastCurrency===run.scope.budget.currency?c.forecastMinor:null,newPayment:account?.type!=='subscription'};
  }
- const failedTestCommands=rows("SELECT json_extract(payload,'$.command') command FROM events WHERE run_id=? AND kind IN ('test.result','check.result','command.finished') AND json_extract(payload,'$.exitCode')<>0",id).map(e=>redact(e.command,false));
- return {runId:id,failedTestCommands,costs,attempts:attempts.length,error:redact([task.result,...events.map(e=>e.payload)].join('\n').slice(0,5000),false),previousError:redact(attempts[1]?.result??'',false),health:events.find(e=>e.kind==='agent.unresponsive')?.kind,goal:run?.scope.goal,
+ const failedTestCommands=rows(`SELECT kind,payload FROM events WHERE run_id=? AND kind IN ('test.result','check.result','command.finished','item.completed')`,id).flatMap(e=>{
+  const check=readTeamCheck(e,redact);
+  return check&&check.exitCode!==null&&check.exitCode!==0?[check.command]:[];
+ });
+ return {runId:id,failedTestCommands,costs,attempts:attempts.length,error,previousError,health,signal,goal:run?.scope.goal,
   policy:run&&{autoRelay:run.scope.autoRelay,confirmedEmployeeIds:run.scope.employeeIds,relays:run.counts.relays,maxRelays:run.scope.budget.maxRelays,capMinor,spentMinor,remainingBudget:capMinor!==undefined&&spentMinor!==undefined?capMinor-spentMinor:undefined}};
 }

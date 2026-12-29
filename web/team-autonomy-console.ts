@@ -7,7 +7,7 @@ export function consoleView(run:TeamSnapshot,report:DeliveryReport){
  <p>调用 ${run.counts.calls} / ${run.scope.budget.maxCalls} · 返工 ${run.counts.repairs} · 恢复 ${run.counts.recoveries} · 接力 ${run.counts.relays}</p>
  <p>${e(cost(report.costMinor,report.currency))} · ${Math.floor(report.elapsedMs/1000)} 秒</p>
  <ol>${run.steps.map(s=>`<li>${s.passed?'✓ ':''}${e(s.id)} · ${e(s.title)} → ${e(s.employeeId)}<br>依赖 ${e(s.dependsOn.join(', ')||'无')} ${s.taskId?`<button data-task="${e(s.taskId)}">查看原运行</button>`:''}</li>`).join('')}</ol>
- ${waiting?`<label>指定修复方向<input id="team-direction"></label><label>接力执行者<select id="team-candidate">${run.scope.employeeIds.map(id=>`<option ${id===run.candidate?'selected':''}>${e(id)}</option>`).join('')}</select></label>`:''}
+ ${waiting?`<label>指定修复方向<input id="team-direction"></label><label>接力执行者<select id="team-candidate">${run.scope.employeeIds.filter(id=>id!==run.steps.find(s=>s.id===run.current)?.employeeId).map(id=>`<option ${id===run.candidate?'selected':''}>${e(id)}</option>`).join('')}</select></label>`:''}
  <nav>${phase==='awaiting_confirmation'?action('confirm','确认计划'):''}${active?action('pause','暂停'):''}${phase==='paused'?action('resume','恢复并核对现场'):''}
  ${waiting?action('repair','额外授权一轮修复')+action('preview-relay','重新生成接力预览')+action('git','前往 Git 面板核查')+action('reassign','确认接力 / 换人')+action('review','重新发起交叉审查')+action('accept','知悉未验证风险，接受待交付'):''}
  ${phase!=='stopped'&&!active?action('revise','重新规划'):''}${phase!=='stopped'?action('stop','停止任务'):''}</nav></section>

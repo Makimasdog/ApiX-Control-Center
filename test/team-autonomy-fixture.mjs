@@ -9,7 +9,7 @@ export async function createTeamPlan(input){return {mode:'local_rules',warnings:
 export function planFingerprint(){return 'fixture-plan';}
 export function validateTeamPlan(plan){return {valid:plan.steps.length>0};}
 export async function recommendRelay(input){return {kind:'relay',candidates:[{employeeId:input.scope.employeeIds.find(id=>id!==input.step.employeeId)}],requiresConfirmation:false};}
-export async function prepareRelay(input){return {kind:'relay',employeeId:input.employeeId,draft:'交接',instruction:'交接',requiresConfirmation:false};}
+export async function prepareRelay(input){return {kind:'relay',employeeId:input.employeeId,source:'来源',mandatory:'边界',draft:'交接',executorVersion:2,fingerprint:'preview',confirmReason:'核对内容',requiresConfirmation:false};}
 export function classifyTeamIncident(input){return {category:input.errorText==='429'?'rate_limit':'transient'};}
 export function decideRecovery(incident){return {kind:incident.category==='rate_limit'?'relay':'retry',reason:'重试'};}
 export function createTeamRecoveryService({db,state}){
@@ -52,7 +52,7 @@ export async function fixture(t,settings={}){
   cancel(){db.exec("UPDATE tasks SET status='cancelled' WHERE status='queued'");},
   reviewers:run=>run.scope.roles.map(lens=>({lens,id:lens,employeeId:lens})),reviewer:()=>async()=>"ok",
   async freeze(run,step){return {scope:run.scope,taskId:step.taskId,files:['cart.ts'],fingerprint:settings.fixed?'same':step.taskId,author:step.employeeId,diff:settings.fixed?'same':'+ '+step.taskId,checks:[{command:'node check',exitCode:settings.repair&&step.taskId==='t0'?1:0}]};}};
- team=await registerTeamAutonomy({db,row,globalStop,execution,ports:{plan:{createTeamPlan,validateTeamPlan:()=>true},review:{computeEvidenceFingerprint,computeContextFingerprint,reviewDelivery:settings.review??reviewDelivery,adjudicateReviews},relay:{recommendRelay:async()=>({employeeId:"runtime:codex",requiresConfirmation:false}),prepareRelay},recovery:{service:createTeamRecoveryService({db,state:globalStop.state})}}});
+ team=await registerTeamAutonomy({db,row,globalStop,execution,ports:{plan:{createTeamPlan,validateTeamPlan:()=>true},review:{computeEvidenceFingerprint,computeContextFingerprint,reviewDelivery:settings.review??reviewDelivery,adjudicateReviews},relay:{recommendRelay:async()=>({employeeId:"runtime:codex",requiresConfirmation:false}),prepareRelay:settings.prepareRelay??prepareRelay},recovery:{service:createTeamRecoveryService({db,state:globalStop.state})}}});
  const {orchestrator:o,repository:r}=team;
  const draft=async input=>o.create('p',await o.preview('p',{...scope,...input}));
  const send=(run,type,payload={})=>o.advance(run.id,{type,revision:run.revision,fingerprint:run.fingerprint,...payload});

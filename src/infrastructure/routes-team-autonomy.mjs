@@ -11,6 +11,11 @@ export function createTeamRoutes({repository,orchestrator,capabilities,row,execu
  }
  function ready(){if(!capabilities.available)throw Object.assign(new Error('自主开发模块未就绪，请检查能力列表'),{statusCode:409});}
  return [
+  post(/^\/api\/team-runs\/([^/]+)\/relay-preview$/,async ctx=>{
+   ready();const item=run(ctx);
+   try{return await orchestrator.previewRelay(item.id,ctx.body.employeeId);}
+   catch(error){throw Object.assign(new Error(error.teamReason||'无法预览接力，请核实原运行、权限及 Git 状态'),{statusCode:409});}
+  },messageLimit,owner),
   get(/^\/api\/team-autonomy\/capabilities$/,({query})=>{
    const id=query?.get('projectId');if(!id)return capabilities;
    const employees=executorPolicy.list(project(id)).filter(a=>a.available&&a.authorized&&a.backend!=='acp'&&permissions.decision(id,a.id)!=='deny').map(({id,name})=>({id,name}));

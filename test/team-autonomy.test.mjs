@@ -67,3 +67,43 @@ test('暂停打断审查，迟到结果不能覆盖暂停',async t=>{
  const started=Promise.withResolvers();const f=await fixture(t,{review:(e,p,d,signal)=>new Promise((resolve,reject)=>{started.resolve();signal.addEventListener('abort',()=>reject(signal.reason));})});
  const r=await f.tick(await f.start());const pending=f.tick(r);await started.promise;await f.send(r,'pause');assert.equal((await pending).phase,'paused');assert.equal(f.row('SELECT COUNT(*) n FROM team_reviews').n,0);
 });
+test('人工接力绑定明确预览，草稿或授权变化不得派工和计次',async t=>{
+ for(const changed of ['draft','executorVersion','fingerprint','employeeId',null]){
+  let mutate=false;
+  const f=await fixture(t,{state:'failed',incident:'429',async prepareRelay(input){const p=await mocks.prepareRelay(input);p.requiresConfirmation=true;if(mutate&&changed)p[changed]='changed';return p;}});
+  const run=await f.tick(await f.tick(await f.start()));const employeeId='runtime:codex';
+  await assert.rejects(f.send(run,'reassign',{employeeId}),/预览/);
+  const {relayApproval}=await f.o.previewRelay(run.id,employeeId);mutate=true;
+  const pending=await f.send(run,'decide',{action:'relay',employeeId,relayApproval});
+  const result=await f.tick(pending);
+  assert.equal(result.phase,changed?'awaiting_decision':'running');assert.equal(f.r.get(run.id).counts.relays,changed?0:1);
+  assert.equal(f.launches.length,changed?1:2);
+ }
+});
+test('RelayDeps 同步提取已结算支出、最新故障和相邻运行失败',async t=>{
+ const f=await fixture(t);const {db,row,globalStop}=f;
+ const run=await f.tick(await f.start());run.scope.budget.capMinor=120;run.counts.calls=2;f.r.save(run,'test');
+ db.exec(`ALTER TABLE tasks ADD COLUMN result TEXT;
+ ALTER TABLE events ADD COLUMN kind TEXT;ALTER TABLE events ADD COLUMN payload TEXT;ALTER TABLE events ADD COLUMN id INTEGER;
+ UPDATE tasks SET result='current-provider-only' WHERE id='t0';
+ CREATE TABLE agent_health(run_id TEXT,state TEXT);INSERT INTO agent_health VALUES('r1','suspected');
+ INSERT INTO runs(id,task_id,status) VALUES('r0','t0','failed'),('r1','t0','failed');
+ INSERT INTO events VALUES('r0','error','{"message":"provider timeout"}',1),('r1','error','{"message":"HTTP 429"}',2),('r1','check.result','{"command":"node check.cjs","exitCode":1}',3);
+ INSERT INTO scheduling_reservations VALUES('r0','CNY',30,'settled'),('r1','CNY',40,'settled');`);
+ const state={taskId:'t0',projectId:'p',employeeId:'runtime:pi',latestRun:{id:'r1',exitCode:1}};
+ const deps={db,row,rows:(q,...args)=>db.prepare(q).all(...args),globalStop,redact:v=>v,taskRecoveryActions:{getState:()=>state},scheduling:{candidates:()=>[],taskSpec:()=>({})}};
+ let evidence;
+ const {ports}=await loadDefaultPorts({...deps,moduleLoader:async()=>({...mocks,recommendRelay(input,d){evidence=d.readEvidence(d.getState(input.taskId));return {kind:'manual_required'};}})});
+ await ports.relay.recommendRelay({taskId:'t0'});assert.equal(evidence.runId,'r1');assert.equal(evidence.attempts,2);assert.equal(evidence.health,'suspected');assert.match(evidence.previousError,/provider timeout/);assert.doesNotMatch(evidence.previousError,/current-provider-only/);assert.match(evidence.error,/429/);assert.deepEqual(evidence.failedTestCommands,['node check.cjs']);assert.equal(evidence.policy.remainingBudget,50);
+});
+test('最终接力复用完整 perform，接力指纹与草稿原样传递',async()=>{
+ const {createTeamExecution}=await import('../src/coordination/team/execution-adapter.mjs');
+ const calls=[],employeeId='b';
+ const execution=createTeamExecution({executorPolicy:{list:()=>[{id:employeeId,version:4,authorized:true,available:true}]},
+  relayService:()=>({async perform(...args){calls.push(args);return {approvalId:'approval'};}}),
+  taskService:{resolveApproval:(id,approved)=>assert.deepEqual([id,approved],['approval',true])}});
+ const relay={kind:'relay',employeeId,executorVersion:4,fingerprint:'relay-fingerprint',mandatory:'禁止拼入草稿',draft:'原样交接'};
+ const execute=()=>execution.execute({projectId:'p'},{taskId:'original'},{kind:'relay',employeeId,relay},()=>{},new AbortController().signal);
+ await execute();assert.deepEqual(calls,[['original',{action:'relay',teamRelay:true,employeeId,executorVersion:4,fingerprint:'relay-fingerprint',draft:'原样交接',authorized:true}]]);
+ relay.executorVersion=3;await assert.rejects(execute(),/授权已变化/);assert.equal(calls.length,1);
+});
