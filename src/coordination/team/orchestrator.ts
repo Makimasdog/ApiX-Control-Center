@@ -55,7 +55,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const task=run.steps.find(s=>s.id===run.current)?.taskId;
   if(task)ports?.recovery.service.cancelScope(recoveryScope(run,task),'范围已变化或人工介入');
  }
- function ask(run:TeamSnapshot,reason:string){invalidate(run);run.phase=transition(run.phase,'ask');run.reason=reason;repo.save(run,'ask',reason);}
+ function ask(run:TeamSnapshot,reason:string){invalidate(run);run.phase=transition(run.phase,'ask');run.reason=reason;run.restartHold=false;repo.save(run,'ask',reason);}
  function limit(run:TeamSnapshot,more=1){
   const b=run.scope.budget;
   if(b.deadlineAt&&Date.parse(b.deadlineAt)<=Date.now())return '已到截止时间';
@@ -141,6 +141,21 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   const frozen=freezeContext(evidence),fp=frozen.deliveryFingerprint,contextFp=ports.review.computeContextFingerprint(frozen);
   // 测试结果包含在上下文指纹里：代码 diff 未变但测试由败转胜时必须允许进入复审。
   if(!fp||(!manual&&contextFp===step.lastEvidence))return ask(run,'证据未变化，不能重复使用旧结论');
+  // 真实 reviewDelivery 对未通过的检查直接返回空报告；在调用前先给出可读原因并做有限返工。
+  const failed=evidence.checks.filter(c=>c.exitCode!==null&&c.exitCode!==0),missing=evidence.checks.filter(c=>c.exitCode===null);
+  if(!evidence.checks.length||failed.length||missing.length){
+   const detail=failed.length?`测试未通过：${failed.map(c=>c.command+'（退出码 '+c.exitCode+'）').join('、')}`:missing.length?`检查缺少退出码：${missing.map(c=>c.command).join('、')}`:'缺少测试证据：没有检查退出码';
+   const remaining=run.scope.budget.maxRepairs-run.counts.repairs;
+   const result=remaining>0&&failed.length?{action:'repair' as const,reason:detail}:{action:'arbitrate' as const,reason:failed.length?detail+'；返工次数已用完，请修复后复审或接受风险':detail+'，请核对检查配置或接受风险'};
+   step.lastEvidence=contextFp;
+   const {files,checks,diff}=evidence;
+   const summary={files,checks,added:diff.match(/^\+(?!\+\+)/gm)?.length??0,deleted:diff.match(/^-(?!--)/gm)?.length??0,reports:[],result};
+   if(result.action==='repair')run.phase=transition(run.phase,'repair');
+   else {invalidate(run);run.phase=transition(run.phase,'ask');run.reason=result.reason;}
+   repo.save(run,'review',result.reason,undefined,{taskId:step.taskId!,fingerprint:fp,summary});
+   if(result.action==='repair')schedule(run,step,'repair',result.reason);
+   return;
+  }
   const reviewers=execution.reviewers(run,step.employeeId);
   const policy={reviewers,currentEvidenceFingerprint:fp,currentContextFingerprint:contextFp,callBudget:run.scope.budget.maxCalls-run.counts.calls,maxRepairs:run.scope.budget.maxRepairs,repairRound:run.counts.repairs,minReviews:count};
   const end=globalStop.trackReview(run.id);
@@ -157,8 +172,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
    const verdict=ports.review.adjudicateReviews(current,policy);
    const votes:Review[]=current.map(r=>({role:r.lens,verdict:r.verdict==='approve'?'pass':r.verdict==='changes_requested'?'repair':'arbitrate',findings:[]}));
    const result=judge(votes,{action:verdict.kind,reason:verdict.reason??(verdict.kind==='pass'?'交叉审查通过':JSON.stringify(verdict.findings))},run.scope.roles,latest.fingerprint===evidence.fingerprint&&ports.review.computeContextFingerprint(freezeContext(latest))===policy.currentContextFingerprint,run.scope.budget.maxRepairs-run.counts.repairs);
-   if(result.action==='pass'&&(!evidence.checks.length||evidence.checks.some(c=>c.exitCode!==0))){result.action='arbitrate';result.reason='检查失败或没有退出码';}
-   if(!current.length)result.reason='审查超时、有效审查不足或缺少测试证据，请核对后复审';
+   if(!current.length)result.reason='审查超时、有效审查不足或证据已变化，请核对后复审';
    step.lastEvidence=contextFp;
    const {files,checks,diff}=evidence;
    const summary={files,checks,added:diff.match(/^\+(?!\+\+)/gm)?.length??0,deleted:diff.match(/^-(?!--)/gm)?.length??0,reports:current.map(r=>({...r,rawExcerpt:undefined})),result};
@@ -220,7 +234,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
  }
  function interrupt(run:TeamSnapshot,type:string,reason?:string){
   if(run.phase==='paused'&&type==='pause')return;
-  run.phase=transition(run.phase,type);invalidate(run);run.reason=reason??(globalStop.state().revision!==run.stopRevision?'全局急停':'用户中止');
+  run.phase=transition(run.phase,type);invalidate(run);run.reason=reason??(globalStop.state().revision!==run.stopRevision?'全局急停':'用户中止');run.restartHold=false;
   busy.get(run.id)?.abort();repo.save(run,type,run.reason);execution.cancel(run);
  }
  function reassigned(run:TeamSnapshot,stepId:string|undefined,employeeId:string|undefined){
@@ -231,20 +245,37 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   catch{throw Object.assign(new Error('执行器不可用或未授权'),{statusCode:400});}
   return run.steps.map(s=>s.id===stepId?{...s,employeeId:id}:s);
  }
+ function restore(run:TeamSnapshot){
+  const step=readyStep(run.steps),status=step?.taskId?execution.status(step.taskId,run.projectId):null;
+  if(status&&!['completed','accepted'].includes(status.state)){
+   if(!status.settled||!['cancelled','failed','rejected','needs_revision'].includes(status.state)){
+    const reason=status.state==='unknown'?'原任务进程状态未知，请先在原任务面板停止并确认退出，或选择换人/接力':`原任务状态 ${status.state} 尚未确认结束，请先在原任务面板停止并确认退出，或选择换人/接力`;
+    run.reason=reason;repo.save(run,'resume-blocked',reason);return;
+   }
+   // 已确认结束的取消/失败任务：清掉旧中断绑定，让 tick 重新派一次，避免再弹回旧状态。
+   step!.taskId=undefined;
+  }
+  const reason=limit(run);if(reason){run.reason=reason;repo.save(run,'resume-blocked',reason);return;}
+  run.phase=transition(run.phase,'restore');run.stopRevision=globalStop.state().revision;run.revision++;run.reason='';run.restartHold=false;run.current=undefined;run.candidate=undefined;repo.save(run,'resume');
+ }
  function command(run:TeamSnapshot,c:Command){
   if(c.revision!==run.revision)conflict('运行版本已变化');
   if(c.type==='revise'||(c.type==='reassign'&&run.phase==='awaiting_confirmation')){
    const plan=c.type==='revise'?c.plan!:{scope:run.scope,steps:reassigned(run,c.stepId,c.employeeId)};
    inactive(run);
    const fresh=compile(scopeOf(run.projectId,plan.scope),plan.steps);
-   invalidate(run);Object.assign(run,fresh,{phase:transition(transition(run.phase,'revise'),'ready'),current:undefined,candidate:undefined,reason:''});
+   invalidate(run);Object.assign(run,fresh,{phase:transition(transition(run.phase,'revise'),'ready'),current:undefined,candidate:undefined,reason:'',restartHold:false});
    repo.save(run,c.type);return;
   }
   verify(run);
   if(c.type==='confirm'||c.type==='resume'){
    if(c.fingerprint!==run.fingerprint)conflict('计划指纹已失效');
+   if(c.type==='resume'&&run.phase==='awaiting_decision'){
+    if(run.restartHold!==true)conflict('请使用待决定区域的确认修复、复审、接力或接受当前结果等明确决定');
+    restore(run);return;
+   }
    const from=run.phase;
-   run.phase=transition(run.phase,c.type);run.stopRevision=globalStop.state().revision;run.revision++;run.reason='';repo.save(run,c.type);
+   run.phase=transition(run.phase,c.type);run.stopRevision=globalStop.state().revision;run.revision++;run.reason='';run.restartHold=false;repo.save(run,c.type);
    if(c.type==='resume'&&from==='paused'&&run.current)ask(run,'已取消旧动作，请核实现场并选择下一步');
    return;
   }
@@ -259,7 +290,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
   if(action==='relay'&&(typeof c.relayApproval!=='string'||!/^[a-f0-9]{64}$/.test(c.relayApproval)))conflict('请先预览并确认本次接力内容');
   if(action==='review'&&(!step.taskId||execution.status(step.taskId,run.projectId).state!=='completed'))conflict('需要已完成任务');
   const instruction=action==='repair'?text(c.direction!):'';
-  run.phase=transition(run.phase,action);invalidate(run);run.stopRevision=globalStop.state().revision;run.reason='';repo.save(run,'decision',action+' '+instruction);
+  run.phase=transition(run.phase,action);invalidate(run);run.stopRevision=globalStop.state().revision;run.reason='';run.restartHold=false;repo.save(run,'decision',action+' '+instruction);
   if(action==='repair'||action==='relay')schedule(run,step,action,instruction,c.employeeId&&action==='relay'?c.employeeId:step.employeeId,0,undefined,action==='relay'?c.relayApproval:undefined);
   return action;
  }
@@ -293,6 +324,7 @@ export function createTeamOrchestrator({repository:repo,ports,execution,context,
    for(const step of run.steps)if(step.taskId)ports?.recovery.service.cancelScope(recoveryScope(run,step.taskId),'服务已重启，撤销旧恢复计划');
    run.phase=transition(run.phase,'ask');
    run.reason='服务已重启，已暂停旧恢复计划，请核实现场后点击恢复继续';
+   run.restartHold=true;
    repo.save(run,'restart',run.reason);
    execution.cancel(run);
   }

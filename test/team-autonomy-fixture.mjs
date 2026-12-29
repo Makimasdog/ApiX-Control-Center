@@ -59,6 +59,7 @@ export async function fixture(t,settings={}){
   async freeze(run,step){return {scope:run.scope,taskId:step.taskId,files:['cart.ts'],fingerprint:settings.fixed?'same':step.taskId,author:step.employeeId,diff:settings.fixed?'same':'+ '+step.taskId,checks:[{command:'node check',exitCode:settings.repair&&(settings.keepFailing||step.taskId==='t0')?1:0}]};}};
  const ports={plan:{createTeamPlan,validateTeamPlan:()=>true},review:{computeEvidenceFingerprint,computeContextFingerprint,reviewDelivery:settings.review??reviewDelivery,adjudicateReviews},relay:{recommendRelay:async()=>({employeeId:"runtime:codex",requiresConfirmation:false}),prepareRelay:settings.prepareRelay??prepareRelay},recovery:{service:createTeamRecoveryService({db,state:globalStop.state,delay:settings.delay})}};
  if(settings.real)Object.assign(ports,await realFailurePorts({db,row,rows,globalStop},settings));
+ if(settings.realReview)Object.assign(ports.review,await realReviewPorts({db,row,rows,globalStop}));
  const restart=async()=>{team=await registerTeamAutonomy({db,row,globalStop,execution,ports,...(settings.projectGit?{projectGit:settings.projectGit}:{})});return team.orchestrator;};
  await restart();
  const {orchestrator:o,repository:r}=team;
@@ -70,7 +71,45 @@ export async function fixture(t,settings={}){
 // In a merged checkout prefer local dist. Standalone branch trials read frozen sibling builds only.
 const buildRoot=(line,path)=>[new URL('../',import.meta.url),new URL('../../'+line+'/',import.meta.url)].find(root=>existsSync(new URL('dist/src/'+path+'/service.js',root)));
 const relayRoot=buildRoot('relay','coordination/team-relay'),recoveryRoot=buildRoot('recovery','recovery/team');
+export const reviewRoot=buildRoot('review','coordination/team-review');
 export const missingFailurePorts=!relayRoot||!recoveryRoot;
+async function realReviewPorts(store){
+ const {ports}=await loadDefaultPorts({...store,taskRecoveryActions:{getState(){},perform(){}},redact:v=>v,moduleLoader:spec=>spec.includes('/team-review/')?import(new URL(spec.slice(9),reviewRoot)):import(import.meta.url)});
+ return ports.review;
+}
+// 真实 createTeamExecution.status/cancel + 真实 SQLite 表结构，模拟重启后 unknown/cancelled/completed 的恢复路径。
+export async function restartFixture(t,settings={}){
+ const {createTeamExecution}=await import('../src/coordination/team/execution-adapter.mjs');
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const row=(sql,...params)=>db.prepare(sql).get(...params),rows=(sql,...params)=>db.prepare(sql).all(...params);
+ db.exec(`CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,project_id TEXT,queue_reason TEXT,updated_at TEXT,result TEXT);
+  CREATE TABLE runs(id TEXT PRIMARY KEY,task_id TEXT,status TEXT,stop_evidence TEXT,status_source TEXT,exit_code INTEGER,ended_at TEXT,runtime TEXT);
+  CREATE TABLE approvals(task_id TEXT,status TEXT,resolved_at TEXT);CREATE TABLE apix_grants(task_id TEXT);
+  CREATE TABLE events(id INTEGER PRIMARY KEY,run_id TEXT,source TEXT,kind TEXT,payload TEXT,created_at TEXT);
+  CREATE TABLE scheduling_attempts(run_id TEXT,model TEXT,observed_model TEXT);
+  CREATE TABLE decision_gates(id TEXT,task_id TEXT,state TEXT,gate_key TEXT);
+  CREATE TABLE projects(id TEXT,path TEXT);INSERT INTO projects VALUES('p','.');`);
+ let team;const executed=[];
+ const globalStop=createGlobalStop({db,row,rows,now:()=>new Date().toISOString()},{recordTask(){},pauseTeams:()=>team.pauseAll(),pump(){}});
+ const real=createTeamExecution({db,row,rows,now:()=>new Date().toISOString(),redact:v=>v,
+  taskService:{stopRun:id=>db.prepare("UPDATE runs SET status='cancelled',ended_at=? WHERE id=?").run(new Date().toISOString(),id)},
+  taskRecoveryActions:{getState:id=>{const run=row('SELECT * FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1',id);return {latestRun:run?{id:run.id,status:run.status,exitCode:run.exit_code??null,endedAt:run.ended_at??null}:null,managedActive:false,definitelyExited:!!run?.ended_at,supersedingTaskId:null};}},
+  recordTask(){},decisionGates:{resolve(){}}});
+ const execution={authorize:()=>'v1',status:(id,project)=>real.status(id,project),cancel:run=>real.cancel(run),
+  async execute(run,step,a,bind){const index=executed.length,id='t'+index;bind(id);executed.push([a.stepId,a.kind]);
+   const state=settings.taskStates?.[index]??settings.taskState??'queued';
+   db.prepare('INSERT INTO tasks(id,status,project_id,updated_at,result) VALUES(?,?,?,?,?)').run(id,state,run.projectId,new Date().toISOString(),'');
+   if(!['queued','awaiting_approval'].includes(state))db.prepare('INSERT INTO runs(id,task_id,status,exit_code,ended_at,runtime) VALUES(?,?,?,?,?,?)').run(id,id,state,state==='completed'?0:1,new Date().toISOString(),'pi');},
+  reviewers:run=>run.scope.roles.map(lens=>({lens,id:lens,employeeId:lens})),reviewer:()=>async()=>'ok',
+  async freeze(run,step){return {scope:run.scope,taskId:step.taskId,files:['cart.ts'],fingerprint:step.taskId,author:step.employeeId,diff:'+ '+step.taskId,checks:[{command:'node check',exitCode:0}]};}};
+ const ports={plan:{createTeamPlan,validateTeamPlan:()=>true},review:{computeEvidenceFingerprint,computeContextFingerprint,reviewDelivery,adjudicateReviews:reports=>reports.length?{kind:'pass'}:{kind:'arbitrate',reason:'无报告'}},relay:{recommendRelay:async()=>({employeeId:'runtime:codex',requiresConfirmation:false}),prepareRelay},recovery:{service:createTeamRecoveryService({db,state:globalStop.state})}};
+ const restart=async()=>{team=await registerTeamAutonomy({db,row,globalStop,execution,ports});return team.orchestrator;};
+ await restart();
+ const {orchestrator:o,repository:r}=team;
+ const draft=async input=>o.create('p',await o.preview('p',{...scope,...input}));
+ const send=(run,type,payload={})=>o.advance(run.id,{type,revision:run.revision,fingerprint:run.fingerprint,...payload});
+ return {o,r,db,row,rows,restart,globalStop,executed,draft,send,start:async input=>send(await draft(input),'confirm'),tick:run=>send(run,'tick')};
+}
 async function realFailurePorts(store,settings){
  const {db,row}=store;
  db.exec('ALTER TABLE tasks ADD COLUMN result TEXT;ALTER TABLE events ADD COLUMN id INTEGER;ALTER TABLE events ADD COLUMN kind TEXT;ALTER TABLE events ADD COLUMN payload TEXT;CREATE TABLE agent_health(run_id TEXT,state TEXT)');

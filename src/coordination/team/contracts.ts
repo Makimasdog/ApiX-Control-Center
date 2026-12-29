@@ -7,7 +7,7 @@ export type Kind='dispatch'|'repair'|'relay'|'retry'|'narrow';
 export interface Action {relayApproval?:string;relayAuto?:boolean;attemptId?:number;relay?:RelayPreview;kind:Kind;stepId:string;employeeId:string;dueAt:number;instruction:string;revision:number;stopRevision:number}
 export interface WorkspaceChanges {count:number;files:string[];truncated:boolean}
 export interface TeamEvent {type:string;at:number;phase:TeamPhase;note:string}
-export interface TeamSnapshot extends TeamPlan {id:string;projectId:string;phase:TeamPhase;revision:number;stopRevision:number;createdAt:number;updatedAt:number;reason:string;candidate?:string;current?:string;counts:{calls:number;repairs:number;relays:number;recoveries:number}}
+export interface TeamSnapshot extends TeamPlan {id:string;projectId:string;phase:TeamPhase;revision:number;stopRevision:number;createdAt:number;updatedAt:number;reason:string;candidate?:string;current?:string;restartHold?:boolean;counts:{calls:number;repairs:number;relays:number;recoveries:number}}
 export interface ConfirmInput {fingerprint:string;revision:number}
 export interface Check {command:string;exitCode:number|null}
 export interface Evidence {runtime?:string;model?:string;fingerprint:string;files:string[];diff:string;checks:Check[];taskId:string;author:string;scope:TeamScope}

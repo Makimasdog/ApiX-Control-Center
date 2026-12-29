@@ -7,7 +7,7 @@ import {transition} from '../dist/src/coordination/team/state-machine.js';
 import {cost} from '../dist/web/team-autonomy-model.js';
 import {simulate,subtotal} from '../dist/web/team-sandbox-executor.js';
 import {needsLaunchPreview} from '../dist/web/launch-path.js';
-const {fixture,scope,reviewDelivery,missingFailurePorts}=mocks;
+const {fixture,restartFixture,scope,reviewDelivery,missingFailurePorts,computeContextFingerprint}=mocks;
 
 test('严格 plan 字段双向投影、独立指纹和授权交集',async t=>{
  const {db,globalStop}=await fixture(t);
@@ -27,6 +27,7 @@ test('模块缺失按项报告且不回退',async()=>{
 });
 test('终态和启动边界',()=>{
  assert.throws(()=>transition('stopped','resume'));assert.throws(()=>transition('running','confirm'));
+ assert.throws(()=>transition('awaiting_decision','resume'));assert.equal(transition('awaiting_decision','restore'),'running');
  for(const key of ['confirm','resume','decide','reassign','revise','stop','pause'])assert.equal(needsLaunchPreview('/api/team-runs/x/'+key,{}),!['stop','pause'].includes(key));
  assert.match(cost(null,'CNY'),/未知/);
 });
@@ -161,13 +162,15 @@ test('服务重启对账：退避与已确认未派工不自动续跑，显式�
   let r=await f.start();r=await f.tick(r);r=await f.tick(r);
   assert.equal(r.phase,'recovering');assert.equal(f.row("SELECT COUNT(*) n FROM fixture_attempts WHERE status='planned'").n,1);
   await f.restart();r=f.r.get(r.id);
-  assert.equal(r.phase,'awaiting_decision');assert.equal(r.reason,'服务已重启，已暂停旧恢复计划，请核实现场后点击恢复继续');
+  assert.equal(r.phase,'awaiting_decision');assert.equal(r.restartHold,true);assert.equal(r.reason,'服务已重启，已暂停旧恢复计划，请核实现场后点击恢复继续');
   assert.equal(f.row("SELECT COUNT(*) n FROM fixture_attempts WHERE status='planned'").n,0);
   await delay(40);r=await f.tick(r);r=await f.tick(r);
   assert.equal(r.phase,'awaiting_decision');assert.equal(f.launches.length,1);assert.equal(f.row('SELECT COUNT(*) n FROM tasks').n,1);
-  r=await f.send(r,'resume');assert.equal(r.phase,'running');
+  r=await f.send(r,'resume');assert.equal(r.phase,'running');assert.equal(r.restartHold,false);assert.equal(r.steps[0].taskId,undefined);
+  r=await f.tick(r);
+  assert.deepEqual(f.launches.map(a=>a.kind),['dispatch','dispatch']);assert.equal(r.steps[0].taskId,'t1');
   r=await f.tick(r);await delay(30);r=await f.tick(r);
-  assert.deepEqual(f.launches.map(a=>a.kind),['dispatch','retry']);assert.equal(r.counts.recoveries,1);
+  assert.deepEqual(f.launches.map(a=>a.kind),['dispatch','dispatch','retry']);assert.equal(r.counts.recoveries,1);
  }
  {
   const f=await fixture(t);const r=await f.start();
@@ -185,11 +188,12 @@ test('服务重启对账：退避与已确认未派工不自动续跑，显式�
   assert.deepEqual(f.launches.map(a=>[a.stepId,a.kind]),[['1','dispatch'],['2','dispatch']]);
   assert.equal(r.phase,'recovering');assert.equal(r.steps[0].passed,true);assert.equal(r.steps[1].taskId,'t1');
   await f.restart();r=f.r.get(r.id);
-  assert.equal(r.phase,'awaiting_decision');assert.equal(r.steps[0].passed,true);assert.equal(r.steps[1].taskId,'t1');
+  assert.equal(r.phase,'awaiting_decision');assert.equal(r.restartHold,true);assert.equal(r.steps[0].passed,true);assert.equal(r.steps[1].taskId,'t1');
   await delay(30);r=await f.tick(r);assert.equal(f.launches.length,2);
   r=await f.send(r,'resume');
-  r=await f.tick(r);await delay(25);r=await f.tick(r);
-  assert.deepEqual(f.launches.map(a=>[a.stepId,a.kind]),[['1','dispatch'],['2','dispatch'],['2','retry']]);
+  r=await f.tick(r);
+  assert.deepEqual(f.launches.map(a=>[a.stepId,a.kind]),[['1','dispatch'],['2','dispatch'],['2','dispatch']]);
+  assert.equal(r.steps[0].passed,true);assert.equal(r.steps[1].taskId,'t2');
  }
  {
   const f=await fixture(t,{state:'queued'});
@@ -237,11 +241,11 @@ test('项目参数冲突返回 400、归属不符 403，reassign 校验步骤与
  assert.equal(changed.steps[0].employeeId,'runtime:codex');assert.equal(changed.revision,run.revision+1);
 });
 test('团队预览附带工作区已有变更并过滤敏感路径',async t=>{
- const projectGit={getStatus:async()=>({isRepo:true,staged:[{path:'src/a.ts'}],changes:[{path:'notes/b.md'}],untracked:[{path:'.env'},{path:'keys/id_rsa'},{path:'C:/outside.txt'}],conflicts:[],truncated:false})};
+ const projectGit={getStatus:async()=>({isRepo:true,staged:[{path:'src/a.ts'}],changes:[{path:'notes/b.md'}],untracked:[{path:'.env'},{path:'.ENV'},{path:'.envrc'},{path:'keys/id_rsa'},{path:'keys/id_ed25519'},{path:'keys\\id_ecdsa'},{path:'C:/outside.txt'},{path:'src/env-utils.ts'}],conflicts:[],truncated:false})};
  const f=await fixture(t,{projectGit});
  const route=f.routes.find(item=>item.method==='POST'&&item.pattern.test('/api/projects/p/team-runs/preview'));
  const call=()=>route.handler({m:route.pattern.exec('/api/projects/p/team-runs/preview'),query:new URLSearchParams(''),body:{...scope}});
- assert.deepEqual((await call()).workspace,{count:2,files:['src/a.ts','notes/b.md'],truncated:false});
+ assert.deepEqual((await call()).workspace,{count:3,files:['src/a.ts','notes/b.md','src/env-utils.ts'],truncated:false});
  projectGit.getStatus=async()=>({isRepo:true,probeFailed:true,staged:[],changes:[{path:'src/a.ts'}],untracked:[],conflicts:[],truncated:false});
  assert.equal((await call()).workspace,null);
 });
@@ -258,4 +262,103 @@ test('启动预览拒绝缺少计划参数的 revise 请求',async()=>{
   assert.deepEqual(preview(path,{plan:{scope:{employeeIds:['runtime:pi'],budget:{currency:'CNY'}}}}).targets.map(t=>t.agent),['runtime:pi']);
   assert.deepEqual(preview('/api/team-runs/run1/confirm',{}).targets.map(t=>t.agent),['runtime:pi']);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('非重启待决定拒绝 resume，审查分歧不能重复触发模型审查',async t=>{
+ let calls=0;
+ const f=await fixture(t,{review:async(e,p,d,s)=>{calls+=p.reviewers.length;return (await reviewDelivery(e,p,d,s)).slice(0,1);}});
+ let r=await f.start();r=await f.tick(r);r=await f.tick(r);
+ assert.equal(r.phase,'awaiting_decision');assert.equal(r.restartHold,false);assert.equal(calls,2);
+ await assert.rejects(f.send(r,'resume'),e=>e.statusCode===409&&/待决定区域的确认修复/.test(e.message));
+ assert.equal(f.r.get(r.id).phase,'awaiting_decision');assert.equal(calls,2);
+ // 重启对账标记的运行恢复后若审查仍分歧，再次 resume 也被拒，不再烧模型调用
+ const g=await fixture(t,{review:async(e,p,d,s)=>{calls+=p.reviewers.length;return (await reviewDelivery(e,p,d,s)).slice(0,1);}});
+ let s=await g.start();s=await g.tick(s);
+ await g.restart();s=g.r.get(s.id);
+ assert.equal(s.phase,'awaiting_decision');assert.equal(s.restartHold,true);
+ const before=calls;
+ s=await g.send(s,'resume');assert.equal(s.phase,'running');assert.equal(s.restartHold,false);
+ s=await g.tick(s);
+ assert.equal(s.phase,'awaiting_decision');assert.equal(calls,before+2);
+ await assert.rejects(g.send(s,'resume'),e=>e.statusCode===409);
+ assert.equal(calls,before+2);assert.equal(g.launches.length,1);
+});
+test('真实状态：重启后 unknown 先确认退出，cancelled 显式恢复重新派工一次，已完成步骤不重派',async t=>{
+ {
+  const f=await restartFixture(t,{taskStates:['unknown','queued']});
+  let r=await f.start();r=await f.tick(r);
+  assert.equal(f.executed.length,1);assert.equal(f.row("SELECT status FROM tasks WHERE id='t0'").status,'unknown');
+  await f.restart();r=f.r.get(r.id);
+  assert.equal(r.phase,'awaiting_decision');assert.equal(r.restartHold,true);
+  r=await f.send(r,'resume');
+  assert.equal(r.phase,'awaiting_decision');assert.equal(r.reason,'原任务进程状态未知，请先在原任务面板停止并确认退出，或选择换人/接力');
+  assert.equal(f.executed.length,1);assert.equal(r.steps[0].taskId,'t0');
+  r=await f.tick(r);assert.equal(f.executed.length,1);
+  f.db.prepare("UPDATE tasks SET status='cancelled' WHERE id='t0'").run();
+  f.db.prepare("UPDATE runs SET status='cancelled',ended_at=?,stop_evidence='user-confirmed' WHERE id='t0'").run(new Date().toISOString());
+  r=await f.send(r,'resume');assert.equal(r.phase,'running');assert.equal(r.restartHold,false);assert.equal(r.steps[0].taskId,undefined);
+  r=await f.tick(r);
+  assert.equal(f.executed.length,2);assert.equal(r.steps[0].taskId,'t1');assert.equal(r.phase,'running');
+  r=await f.tick(r);assert.equal(f.executed.length,2);
+ }
+ {
+  const f=await restartFixture(t,{taskStates:['queued','completed']});
+  let r=await f.start();r=await f.tick(r);
+  assert.equal(f.row("SELECT status FROM tasks WHERE id='t0'").status,'queued');
+  await f.restart();r=f.r.get(r.id);
+  assert.equal(r.phase,'awaiting_decision');assert.equal(f.row("SELECT status FROM tasks WHERE id='t0'").status,'cancelled');
+  r=await f.send(r,'resume');assert.equal(r.phase,'running');assert.equal(r.steps[0].taskId,undefined);
+  r=await f.tick(r);
+  assert.equal(f.executed.length,2);assert.equal(r.steps[0].taskId,'t1');
+  for(let i=0;i<2;i++)r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_delivery');assert.equal(f.executed.length,2);
+ }
+ {
+  const f=await restartFixture(t,{taskStates:['completed','queued','completed']});
+  let r=await f.start({acceptance:['一','二']});
+  for(let i=0;i<3;i++)r=await f.tick(r);
+  assert.deepEqual(f.executed,[['1','dispatch'],['2','dispatch']]);assert.equal(r.steps[0].passed,true);
+  await f.restart();r=f.r.get(r.id);
+  assert.equal(r.phase,'awaiting_decision');assert.equal(f.row("SELECT status FROM tasks WHERE id='t1'").status,'cancelled');
+  r=await f.send(r,'resume');r=await f.tick(r);
+  assert.deepEqual(f.executed,[['1','dispatch'],['2','dispatch'],['2','dispatch']]);
+  assert.equal(r.steps[0].passed,true);assert.equal(r.steps[1].taskId,'t2');
+  for(let i=0;i<2;i++)r=await f.tick(r);
+  assert.equal(r.phase,'awaiting_delivery');assert.equal(f.executed.length,3);
+ }
+});
+test('重复检查只保留每条命令最新结果，指纹不随检查次数漂移',async()=>{
+ const {createTeamExecution}=await import('../src/coordination/team/execution-adapter.mjs');
+ const {DatabaseSync}=await import('node:sqlite');
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE runs(id TEXT,task_id TEXT,status TEXT,runtime TEXT);CREATE TABLE events(id INTEGER PRIMARY KEY,run_id TEXT,source TEXT,kind TEXT,payload TEXT,created_at TEXT);CREATE TABLE tasks(id TEXT,status TEXT,project_id TEXT,result TEXT);CREATE TABLE projects(id TEXT,path TEXT);CREATE TABLE scheduling_attempts(run_id TEXT,model TEXT,observed_model TEXT);INSERT INTO runs VALUES('r1','t0','completed','pi');INSERT INTO tasks VALUES('t0','completed','p','ok');INSERT INTO projects VALUES('p','.');");
+ const row=(sql,...args)=>db.prepare(sql).get(...args),rows=(sql,...args)=>db.prepare(sql).all(...args);
+ let code=1;
+ const execution=createTeamExecution({db,row,rows,now:()=>new Date().toISOString(),redact:v=>v,
+  autonomy:{settings:()=>({enabled:true,checks:[{args:['check.cjs']}]}),executeTeamCheck:async()=>({exitCode:code,timedOut:false})},
+  projectGit:{getStatus:async()=>({isRepo:true,truncated:false,conflicts:[],staged:[],changes:[],untracked:[{path:'cart.ts'}],head:'h'}),getDiff:async()=>({diff:'+x',binary:false,truncated:false})}});
+ const run={projectId:'p',scope:{budget:{}}},step={taskId:'t0',employeeId:'runtime:pi'};
+ await execution.verifyChecks(run,step,()=>{});
+ const first=await execution.freeze(run,step);
+ assert.deepEqual(first.checks,[{command:'node check.cjs',exitCode:1}]);
+ await execution.verifyChecks(run,step,()=>{});
+ const second=await execution.freeze(run,step);
+ assert.deepEqual(second.checks,first.checks);
+ const frozen=evidence=>({deliveryFingerprint:evidence.fingerprint,taskId:evidence.taskId,testResults:evidence.checks.map(c=>({command:c.command,exitCode:c.exitCode,passed:c.exitCode===0,summary:'退出码 '+c.exitCode}))});
+ assert.equal(computeContextFingerprint(frozen(second)),computeContextFingerprint(frozen(first)));
+ code=0;await execution.verifyChecks(run,step,()=>{});
+ const third=await execution.freeze(run,step);
+ assert.equal(third.checks.length,1);assert.equal(third.checks[0].exitCode,0);
+ assert.notEqual(computeContextFingerprint(frozen(third)),computeContextFingerprint(frozen(first)));
+ db.close();
+});
+test('真实审查模块：测试未通过时不显示有效审查不足，给出可读原因并有限返工',{skip:!mocks.reviewRoot&&'缺少 review 构建产物'},async t=>{
+ const f=await fixture(t,{realReview:true,repair:true,keepFailing:true});
+ let r=await f.start({budget:{maxRepairs:1}});for(let i=0;i<5;i++)r=await f.tick(r);
+ assert.equal(r.phase,'awaiting_decision');assert.equal(r.counts.repairs,1);
+ assert.match(r.reason,/^测试未通过：node check（退出码 1）/);assert.match(r.reason,/返工次数已用完/);assert.doesNotMatch(r.reason,/有效审查不足/);
+ const diffText='+ t1',changedFiles=['cart.ts'];
+ const fp=f.ports.review.computeEvidenceFingerprint({diffText,changedFiles});
+ const evidence={projectId:'p',taskId:'t1',deliveryFingerprint:fp,diffText,changedFiles,testResults:[{command:'node check',exitCode:1,passed:false,summary:'退出码 1'}],authorIdentity:{employeeId:'runtime:pi'},capturedAt:new Date().toISOString()};
+ const reports=await f.ports.review.reviewDelivery(evidence,{reviewers:[{id:'r',lens:'correctness',employeeId:'r'}],currentEvidenceFingerprint:fp,currentContextFingerprint:f.ports.review.computeContextFingerprint(evidence),minReviews:1},{runReviewer:async()=>{throw new Error('不应调用模型');}},new AbortController().signal);
+ assert.deepEqual(reports,[]);
 });
