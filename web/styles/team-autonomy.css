@@ -1,0 +1,28 @@
+.team-entry,.team-ui nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.team-entry{flex:none;padding:5px 14px;border-bottom:1px solid #82939e38;font-size:12px;justify-content:space-between}
+.team-entry a,.team-ui a{color:inherit;text-underline-offset:4px}
+.team-entry button,.team-drawer,.team-ui button{background:#126458;color:white;border:0;border-radius:9px;padding:9px 13px;font:inherit;cursor:pointer;white-space:normal;max-width:100%;overflow-wrap:anywhere;height:auto}
+.team-entry button{font-weight:650;padding:6px 10px}
+.team-ui button:disabled{opacity:.5;cursor:default}
+.team-drawer{display:none}
+.team-lab{margin:0;background:#f0f5f2;color:#193832}
+.team-ui{box-sizing:border-box;width:min(92vw,820px);margin:auto;overflow-wrap:anywhere;font:15px/1.65 system-ui,sans-serif}
+main.team-ui{padding-block:36px}
+.team-ui header{padding:38px 0 10px}
+.team-ui small{color:#126458;font-weight:750;letter-spacing:.08em}
+.team-ui h1,.team-ui h2{margin:4px 0 12px;line-height:1.25}
+.team-ui h1{font-size:clamp(26px,5vw,42px)}
+.team-ui :is(form,section){background:white;border-radius:16px;border:1px solid #dbe5df;padding:clamp(12px,3vw,26px);margin-block:15px}
+.team-ui li{padding:7px 0;border-bottom:1px solid #e3ebe7;white-space:pre-wrap}
+.team-ui ol{padding-left:23px}
+.team-ui [hidden]{display:none}
+.team-ui [data-action=stop],.team-ui [data-scene=stop]{background:#943d36}
+dialog.team-ui{color:#193832;background:#f0f5f2;padding:16px;border:0;border-radius:20px;max-height:90dvh;overflow:auto}
+dialog.team-ui::backdrop{background:#12283488}
+.team-ui fieldset{min-width:0;margin:10px 0;padding:10px;border:1px solid #dbe5df;border-radius:10px}
+.team-ui :is(label,legend){font-weight:550;display:block;margin-bottom:8px}
+.team-ui :is(input:not([type=checkbox]),textarea,select){display:block;box-sizing:border-box;color:inherit;background:white;border:1px solid #a9bdb4;padding:8px;width:100%;min-width:0;max-width:100%;border-radius:6px;font:inherit}
+.team-ui pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.team-ui [role=alert]{color:#943d36}
+.team-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:8px}
+@media(max-width:900px){.team-drawer{display:block;flex:none}.team-entry{padding-inline:6px;font-size:11px}.team-ui nav>*{flex:1 1 auto;text-align:center}}

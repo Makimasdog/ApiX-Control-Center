@@ -23,7 +23,9 @@ export async function launchFetch(path:string, init?:RequestInit, stillCurrent?:
   }
   const details = preview.targets.map(t=>`${t.name} (${t.agent}) · ${t.runtime} / ${t.backend} · ${t.model}\n目录 ${t.cwd}${t.cwd!==t.root?'\n来源 '+t.root:''}\n${t.authorized===undefined?'':t.authorized?'执行器已授权 · ':'执行器未授权或不可用 · '}${modes[t.decision]} · ${t.cost}\n${restrictions(t)}`).join('\n\n');
   const risk='内容可能发送给模型提供方，实际费用可能高于估算。';
-  if (path.startsWith('/api/approvals/')) {
+  if(path.startsWith('/api/team-runs/')){
+    if(document.querySelector('#confirm-dialog[open]')||!await confirmAction({title:'确认自主开发范围',confirmLabel:'确认范围',message:details+'\n'+risk}))throw new Error('已取消启动');
+  } else if (path.startsWith('/api/approvals/')) {
     const current=()=>!stillCurrent || stillCurrent();
     if (!current() || document.querySelector('#confirm-dialog[open]')) throw new Error('审批状态已变化，请重新查看');
     const confirmed=await confirmAction({

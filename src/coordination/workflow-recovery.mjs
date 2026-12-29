@@ -85,7 +85,7 @@ export function createWorkflowRecovery({db,row,rows,now,workflow,permissions,sch
    */
   async function tick() {
     if(busy)return;busy=true;
-    try {for(const task of rows("SELECT * FROM tasks WHERE status='failed' AND plan_id NOT IN (SELECT plan_id FROM autonomy_plans) ORDER BY rowid")) {
+    try {for(const task of rows("SELECT * FROM tasks WHERE status='failed' AND plan_id IS NOT NULL AND plan_id NOT IN (SELECT plan_id FROM autonomy_plans) ORDER BY rowid")) {
       if(!authorized(task))continue;
       const saved=row('SELECT * FROM workflow_recoveries WHERE task_id=?',task.id);
       // 已标记为需人工介入的任务跳过

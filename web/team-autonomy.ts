@@ -1,0 +1,74 @@
+import {confirmAction} from './ui.js';
+import {wizard} from './team-autonomy-wizard.js';
+import {consoleView} from './team-autonomy-console.js';
+import {escapeText as e,labels,type Api,type Capabilities} from './team-autonomy-model.js';
+import type {TeamSnapshot,DeliveryReport} from '../src/coordination/team/contracts.js';
+type Open={projectId?:string;teamRunId?:string;tab?:'create'|'runs'|'run'};
+export function mountTeamAutonomy(api:Api,selected:()=>string,select:(id:string)=>Promise<boolean>,dismiss:()=>void){
+ const dialog=document.createElement('dialog');dialog.className='team-ui';dialog.id='team-console';dialog.setAttribute('aria-label','自主开发模式');document.body.append(dialog);
+ dialog.innerHTML='<nav><button data-tab="create">新建</button><button data-tab="runs">运行记录</button><a href="/team-sandbox.html">离线团队演练（无需模型）</a><button data-close>关闭</button></nav><p role="alert"></p><article></article>';
+ const root=dialog.querySelector('article')!,alert=dialog.querySelector('p')!;
+ let projectId='',generation=0,timer=0,run:TeamSnapshot|undefined,stamp='';
+ function error(cause:unknown){alert.textContent=cause instanceof Error?cause.message:'无法加载团队状态';}
+ function changed(id:string){window.dispatchEvent(new CustomEvent('apix:team-runs-changed',{detail:{projectId:id}}));}
+ function address(detail?:Open){const url=new URL(location.href);if(detail)url.searchParams.set('team',JSON.stringify(detail));else url.searchParams.delete('team');history.replaceState(history.state,'',url);}
+ function done(item:TeamSnapshot){changed(item.projectId);void open({projectId:item.projectId,teamRunId:item.id,tab:'run'});}
+ async function open(detail:Open={},previous?:TeamSnapshot){
+  const epoch=++generation;clearTimeout(timer);dismiss();if(!dialog.open)dialog.showModal();
+  projectId=detail.projectId||selected();alert.textContent='';root.textContent='加载中…';run=undefined;stamp='';
+  try{
+   if(detail.teamRunId){
+    const path='/api/team-runs/'+encodeURIComponent(detail.teamRunId);
+    const poll=async()=>{
+     const item=await api<TeamSnapshot>(path);if(epoch!==generation)return;
+     if(detail.projectId&&detail.projectId!==item.projectId)throw new Error('项目与运行不匹配');
+     const report=await api<DeliveryReport>(path+'/report');if(epoch!==generation)return;
+     const next=item.updatedAt+'-'+report.events.length;
+     if(next!==stamp){projectId=item.projectId;run=item;address({...detail,projectId});root.innerHTML=consoleView(item,report);if(stamp)changed(projectId);stamp=next;}
+     if(!['stopped','awaiting_delivery'].includes(item.phase))timer=window.setTimeout(()=>void poll().catch(error),2000);
+    };
+    await poll();return;
+   }
+   if(!projectId){root.textContent='请先选择项目，或打开离线演练。';return;}
+   address({...detail,projectId});const id=encodeURIComponent(projectId);
+   if(detail.tab==='runs'){
+    const list=await api<TeamSnapshot[]>('/api/projects/'+id+'/team-runs');if(epoch!==generation)return;
+    root.innerHTML=list.map(r=>`<p><button data-run="${e(r.id)}">${labels[r.phase]} · ${e(r.scope.goal)}</button></p>`).join('')||'暂无团队任务';return;
+   }
+   const caps=await api<Capabilities>('/api/team-autonomy/capabilities?projectId='+id);if(epoch!==generation)return;
+   if(!caps.available)alert.textContent='尚缺模块 '+Object.keys(caps.modules).filter(k=>!caps.modules[k]).join('、')+'。可先使用离线演练。';
+   wizard(root,api,projectId,caps,done,error,previous);
+  }catch(cause){if(epoch===generation){root.textContent='';error(cause);}}
+ }
+ dialog.onclose=()=>{generation++;clearTimeout(timer);address();};
+ dialog.onclick=async event=>{
+  const button=(event.target as HTMLElement).closest('button');if(!button)return;
+  const {tab,run:id,task,action}=button.dataset;
+  if(button.hasAttribute('data-close'))return dialog.close();
+  if(tab||id)return open({tab:tab as Open['tab'],teamRunId:id,projectId});
+  const current=run;if(!current)return;
+  if(task){dialog.close();if(selected()!==projectId&&!await select(projectId))return;const detail={projectId,taskId:task};document.dispatchEvent(new CustomEvent('apix:board-select-task',{detail,bubbles:true}));return;}
+  if(!action)return;
+  if(action==='git'){
+   dialog.close();if(selected()!==projectId&&!await select(projectId))return;
+   document.querySelector<HTMLButtonElement>('.workspace-view-switch [data-workspace-view-target="A"]')?.click();
+   document.querySelector<HTMLButtonElement>('#assistant-git-toggle')?.click();return;
+  }
+  if(action==='revise')return open({projectId,tab:'create'},current);
+  button.disabled=true;
+  try{
+   if(action==='preview-relay'){
+    const taskId=current.steps.find(s=>s.id===current.current)?.taskId;
+    if(!taskId)throw new Error('当前没有可接力任务');
+    const result=await api<{reason?:string;confirmReason?:string;draft?:string}>('/api/tasks/'+encodeURIComponent(taskId)+'/team-relay/preview',{projectId:current.projectId,employeeId:root.querySelector<HTMLSelectElement>('#team-candidate')?.value});
+    alert.textContent=[result.reason,result.confirmReason,result.draft].filter(Boolean).join(' · ');return;
+   }
+   if(['stop','accept'].includes(action)&&!await confirmAction({title:action==='stop'?'停止任务？':'确认接受剩余风险？',message:action==='stop'?'取消尚未执行的动作并请求停止当前运行。':'包含未通过或未验证的内容，确认后仅进入待交付。',confirmLabel:'确认',danger:true}))return;
+   const endpoint=['repair','review','accept'].includes(action)?'decide':action;
+   done(await api<TeamSnapshot>('/api/team-runs/'+current.id+'/'+endpoint,{action,projectId:current.projectId,revision:current.revision,fingerprint:current.fingerprint,employeeId:root.querySelector<HTMLSelectElement>('#team-candidate')?.value,direction:root.querySelector<HTMLInputElement>('#team-direction')?.value,acknowledgeRisk:action==='accept'}));
+  }catch(cause){error(cause);}finally{button.disabled=false;}
+ };
+ window.addEventListener('apix:open-team-autonomy',event=>void open((event as CustomEvent<Open>).detail??{}));
+ for(const button of document.querySelectorAll<HTMLButtonElement>('[data-team-open]'))button.onclick=()=>void open();
+ const saved=new URL(location.href).searchParams.get('team');if(saved)try{void open(JSON.parse(saved));}catch{address();}
+}

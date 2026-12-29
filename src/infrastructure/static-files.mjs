@@ -31,6 +31,10 @@ const assets = new Map([
   ['vendor/marked/marked.esm.js', 'node_modules/marked/lib/marked.esm.js'],
   ['index.html', 'web/index.html'],
   ['sandbox.html', 'web/sandbox.html'],
+  ['team-sandbox.html','web/team-sandbox.html'],
+  ['team-autonomy.css','web/styles/team-autonomy.css'],
+  ['dist/src/coordination/team/state-machine.js','dist/src/coordination/team/state-machine.js'],
+  ...['team-sandbox','team-sandbox-executor','team-autonomy','team-autonomy-console','team-autonomy-model','team-autonomy-wizard'].map(name=>[name+'.js','dist/web/'+name+'.js']),
   ['agent-os.js', 'web/agent-os.js'],
   ['owner-login.js','web/owner-login.js'],
   ...['tokens', 'styles', 'phase4', 'director', 'coordinator', 'overview', 'desktop', 'assistant', 'design-system', 'components', 'agent-workbench', 'workflow-graph', 'flow-builder', 'knowledge', 'workspace-appearance', 'workspace-views', 'workspace-shell', 'navigation-focus', 'task-feedback', 'project-editor', 'checkpoints', 'session-handoff', 'arena', 'context-control', 'ssh-workspace', 'direct-chat', 'activity-insights', 'file-reader']

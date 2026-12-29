@@ -1,4 +1,4 @@
-export function createGlobalStop({db,row,rows,now}, {stopRun,chat,assistant,recordTask,pump}) {
+export function createGlobalStop({db,row,rows,now}, {stopRun,chat,assistant,recordTask,pump,pauseTeams}) {
   db.exec(`CREATE TABLE IF NOT EXISTS execution_brake(id INTEGER PRIMARY KEY,paused INTEGER NOT NULL,revision INTEGER NOT NULL);
     INSERT OR IGNORE INTO execution_brake VALUES(1,0,0);
     CREATE TABLE IF NOT EXISTS execution_stop_items(kind TEXT,id TEXT,PRIMARY KEY(kind,id))`);
@@ -97,6 +97,7 @@ export function createGlobalStop({db,row,rows,now}, {stopRun,chat,assistant,reco
         db.prepare("UPDATE execution_stop_items SET kind='run' WHERE kind='assistant' AND id=?").run(id);
       });
     }
+    pauseTeams?.();
     return status();
   }
   function resume(revision) {
