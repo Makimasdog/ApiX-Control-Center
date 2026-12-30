@@ -1,0 +1,723 @@
+/* shadcn-ui.css · ApiX beta 原生 DOM 设计层（借鉴 shadcn/ui + shadcn-admin + prompt-kit）
+ *
+ * 设计约束：
+ *   1. 零裸十六进制色值；全部色彩仅消费 --ws-* / --* 语义令牌与 color-mix()，
+ *      确保 13 套预设主题 × 4 视图（A/B/C/IDE）× 1366/390 视口均满足 WCAG AA（≥ 4.5:1）。
+ *   2. 保持全部既有 DOM ID、data-* 与 ARIA 契约不变，不干扰 Monaco 内部样式与 UI 自动化验收。
+ *   3. 分层结构：
+ *      §1 shadcn/ui 基础表面、边框、微阴影与交互控件
+ *      §2 shadcn-admin App Shell（顶栏、侧栏折叠按钮、TeamSwitcher 项目头、统一 Cmd+K 命令面板）
+ *      §3 prompt-kit 主对话区（消息排版、工具折叠卡、悬浮 Composer、右侧面板与终端条）
+ *      §4 IDE 第四视图（工具条、空态、分隔条、右栏对话与编辑区衔接）
+ *      §5 视图 B（任务看板）、视图 C（代码审查）与二级管理页
+ */
+
+/* =========================================================
+   §1 · shadcn/ui 基础令牌扩展与控件质感
+   ========================================================= */
+body[data-workspace-view] {
+  --sh-border-subtle: color-mix(in srgb, var(--ws-border) 78%, transparent);
+  --sh-border-strong: color-mix(in srgb, var(--ws-border-2) 86%, var(--ws-text) 14%);
+  --sh-surface-subtle: color-mix(in srgb, var(--ws-panel-2) 72%, var(--ws-panel));
+  --sh-surface-elevated: color-mix(in srgb, var(--ws-panel) 94%, var(--ws-panel-2));
+  --sh-ring-soft: color-mix(in srgb, var(--ws-accent) 20%, transparent);
+  --sh-shadow-xs: 0 1px 2px rgba(0, 0, 0, .05);
+  --sh-shadow-sm: 0 1px 3px rgba(0, 0, 0, .08), 0 1px 2px -1px rgba(0, 0, 0, .06);
+  --sh-shadow-md: 0 6px 18px -4px rgba(0, 0, 0, .14), 0 2px 6px -2px rgba(0, 0, 0, .08);
+  --sh-shadow-float: 0 18px 44px -10px rgba(0, 0, 0, .28), 0 4px 14px -4px rgba(0, 0, 0, .12);
+  --sh-ease: cubic-bezier(.22, 1, .36, 1);
+}
+
+/* 按钮体系：克制圆角、细腻边框与轻按压反馈 */
+body[data-workspace-view] .primary-button,
+body[data-workspace-view] .outline-button,
+body[data-workspace-view] .top-model-button,
+body[data-workspace-view] .text-action,
+body[data-workspace-view] .icon-button,
+body[data-workspace-view] #workspace-mode {
+  transition:
+    background-color .14s var(--sh-ease),
+    border-color .14s var(--sh-ease),
+    color .14s var(--sh-ease),
+    box-shadow .16s var(--sh-ease),
+    transform .1s var(--sh-ease);
+}
+
+body[data-workspace-view] .primary-button {
+  border: 1px solid color-mix(in srgb, var(--ws-accent) 82%, var(--ws-text) 18%);
+  border-radius: var(--ws-r-md);
+  box-shadow: var(--sh-shadow-xs);
+  font-weight: 500;
+  letter-spacing: -.005em;
+}
+body[data-workspace-view] .primary-button:hover:not(:disabled) {
+  box-shadow: var(--sh-shadow-sm);
+  filter: brightness(1.04);
+}
+body[data-workspace-view] .primary-button:active:not(:disabled),
+body[data-workspace-view] .outline-button:active:not(:disabled),
+body[data-workspace-view] .top-model-button:active:not(:disabled),
+body[data-workspace-view] #workspace-mode:active:not(:disabled) {
+  transform: scale(.985);
+}
+
+body[data-workspace-view] .outline-button,
+body[data-workspace-view] .top-model-button,
+body[data-workspace-view] #workspace-mode {
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-md);
+  background: var(--ws-panel);
+  box-shadow: var(--sh-shadow-xs);
+}
+body[data-workspace-view] .outline-button:hover:not(:disabled),
+body[data-workspace-view] .top-model-button:hover:not(:disabled),
+body[data-workspace-view] #workspace-mode:hover:not(:disabled) {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border-2);
+}
+
+/* 表单输入统一 shadcn 质感（避开 Composer 内部与 Monaco 内部隐藏输入域） */
+body[data-workspace-view] :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea):not(.assistant-composer textarea):not(.monaco-editor textarea):not(.monaco-editor input) {
+  border-radius: var(--ws-r-md);
+  border-color: var(--ws-border);
+  transition: border-color .14s var(--sh-ease), box-shadow .14s var(--sh-ease), background-color .14s var(--sh-ease);
+}
+body[data-workspace-view] :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea):not(.assistant-composer textarea):not(.monaco-editor textarea):not(.monaco-editor input):hover:not(:disabled) {
+  border-color: var(--ws-border-2);
+}
+body[data-workspace-view] :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea):not(.assistant-composer textarea):not(.monaco-editor textarea):not(.monaco-editor input):focus-visible {
+  border-color: var(--ws-accent);
+  box-shadow: 0 0 0 3px var(--sh-ring-soft);
+}
+
+/* 卡片、弹窗与浮层表面 */
+body[data-workspace-view] .surface-card {
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-xl);
+  background: var(--ws-panel);
+  box-shadow: var(--sh-shadow-xs);
+}
+
+body[data-workspace-view] dialog.editor-dialog,
+body[data-workspace-view] dialog.assistant-dialog,
+body[data-workspace-view] dialog.workspace-resume-dialog {
+  border: 1px solid var(--ws-border-2);
+  border-radius: calc(var(--ws-r-xl) + 2px);
+  background: var(--ws-panel);
+  box-shadow: var(--sh-shadow-float);
+}
+body[data-workspace-view] dialog::backdrop {
+  background: color-mix(in srgb, var(--ws-bg) 56%, rgba(0, 0, 0, .52));
+  backdrop-filter: blur(4px);
+}
+
+body[data-workspace-view] .sidebar-popover-panel {
+  border: 1px solid var(--ws-border-2);
+  border-radius: var(--ws-r-xl);
+  background: var(--ws-panel);
+  box-shadow: var(--sh-shadow-md);
+}
+
+body[data-workspace-view] .toast {
+  border: 1px solid var(--ws-border-2);
+  border-radius: var(--ws-r-lg);
+  box-shadow: var(--sh-shadow-md);
+}
+
+/* =========================================================
+   §2 · shadcn-admin App Shell（顶栏 / 侧栏 / 统一 Cmd+K 命令面板）
+   ========================================================= */
+
+body[data-workspace-view] .workspace-toolbar {
+  background: var(--ws-panel);
+  border-bottom: 1px solid var(--ws-border);
+  padding: 0 12px;
+}
+
+body[data-workspace-view] #ws-navigation-toggle {
+  border: 1px solid transparent;
+  border-radius: var(--ws-r-md);
+}
+body[data-workspace-view] #ws-navigation-toggle:hover {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border);
+}
+body[data-workspace-view][data-navigation-collapsed] #ws-navigation-toggle {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border);
+  color: var(--ws-text);
+}
+
+/* 四视图分段切换器（工作台 / 看板 / 审查 / IDE） */
+body[data-workspace-view] .workspace-view-switch {
+  padding: 3px;
+  gap: 2px;
+  border-radius: var(--ws-r-lg);
+  background: var(--ws-panel-2);
+  border: 1px solid var(--ws-border);
+}
+body[data-workspace-view] .workspace-view-switch button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: calc(var(--ws-r-lg) - 3px);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-text-2);
+  transition: background-color .14s var(--sh-ease), color .14s var(--sh-ease), box-shadow .14s var(--sh-ease);
+}
+body[data-workspace-view] .workspace-view-switch button:hover:not([aria-selected="true"]) {
+  background: color-mix(in srgb, var(--ws-panel) 55%, transparent);
+  color: var(--ws-text);
+}
+body[data-workspace-view] .workspace-view-switch button.is-active,
+body[data-workspace-view] .workspace-view-switch button[aria-selected="true"] {
+  background: var(--ws-panel);
+  color: var(--ws-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--sh-shadow-xs);
+}
+
+/* 侧边栏：shadcn-admin TeamSwitcher 风格项目头 + 干净分组列表 */
+body[data-workspace-view] .sidebar .sidebar-top-tools {
+  padding: 10px 10px 4px;
+}
+body[data-workspace-view] .sidebar .brand {
+  border-radius: var(--ws-r-md);
+  padding: 4px 6px;
+}
+body[data-workspace-view] .sidebar .brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--ws-r-sm);
+  background: var(--ws-accent-soft);
+  color: var(--ws-accent-ink);
+}
+
+body[data-workspace-view] .ws-side-head {
+  margin: 4px 8px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-lg);
+  background: var(--sh-surface-subtle);
+  box-shadow: var(--sh-shadow-xs);
+  gap: 4px;
+}
+body[data-workspace-view] .ws-side-head:hover {
+  border-color: var(--ws-border-2);
+}
+body[data-workspace-view] .ws-branch-chip {
+  background: var(--ws-panel);
+  border-color: var(--ws-border);
+  border-radius: var(--ws-r-sm);
+  padding: 1px 6px;
+}
+
+/* Cmd+K 快速导航触发条：对齐 shadcn Search Command Trigger */
+body[data-workspace-view] .sidebar #agent-navigator-open {
+  margin: 0 8px 8px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-md);
+  background: var(--ws-panel);
+  color: var(--ws-text-2);
+  box-shadow: var(--sh-shadow-xs);
+  transition: border-color .14s var(--sh-ease), background-color .14s var(--sh-ease), color .14s var(--sh-ease);
+}
+body[data-workspace-view] .sidebar #agent-navigator-open:hover {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border-2);
+  color: var(--ws-text);
+}
+body[data-workspace-view] .sidebar #agent-navigator-open kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-panel-2);
+  color: var(--ws-text-2);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+/* 自主开发模式入口与侧栏分组项 */
+body[data-workspace-view] .sidebar .team-drawer {
+  margin: 2px 8px 6px;
+  border-radius: var(--ws-r-md);
+  border: 1px solid color-mix(in srgb, var(--ws-accent) 28%, var(--ws-border));
+  background: var(--ws-accent-soft);
+  color: var(--ws-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--sh-shadow-xs);
+  transition: background-color .14s var(--sh-ease), border-color .14s var(--sh-ease), box-shadow .14s var(--sh-ease);
+}
+body[data-workspace-view] .sidebar .team-drawer:hover {
+  border-color: var(--ws-accent);
+  box-shadow: var(--sh-shadow-sm);
+}
+
+body[data-workspace-view] .sidebar .sidebar-mode-btn,
+body[data-workspace-view] .sidebar .activity-shortcuts button,
+body[data-workspace-view] .sidebar #sidebar-projects .sidebar-project,
+body[data-workspace-view] .sidebar #assistant-thread-list .assistant-thread {
+  position: relative;
+  border-radius: var(--ws-r-md);
+  transition: background-color .12s var(--sh-ease), color .12s var(--sh-ease);
+}
+body[data-workspace-view] .sidebar .sidebar-mode-btn:hover:not(.is-active),
+body[data-workspace-view] .sidebar .activity-shortcuts button:hover:not(.is-active),
+body[data-workspace-view] .sidebar #sidebar-projects .sidebar-project:hover:not(.selected),
+body[data-workspace-view] .sidebar #assistant-thread-list .assistant-thread:hover:not(.selected) {
+  background: var(--ws-panel-2);
+  color: var(--ws-text);
+}
+body[data-workspace-view] .sidebar .sidebar-mode-btn.is-active,
+body[data-workspace-view] .sidebar #sidebar-projects .sidebar-project.selected,
+body[data-workspace-view] .sidebar #assistant-thread-list .assistant-thread.selected {
+  background: var(--ws-accent-soft);
+  color: var(--ws-accent-ink);
+  font-weight: 600;
+}
+
+body[data-workspace-view] .sidebar .sidebar-group-title {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: .06em;
+  color: var(--ws-text-3);
+}
+body[data-workspace-view] .sidebar .sidebar-bottom {
+  padding: 8px 8px 6px;
+  border-top: 1px solid var(--ws-border);
+}
+body[data-workspace-view] .sidebar .module-nav button {
+  background: var(--ws-panel);
+  border-color: var(--ws-border);
+  box-shadow: var(--sh-shadow-xs);
+  font-weight: 500;
+}
+body[data-workspace-view] .sidebar .module-nav button:hover {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border-2);
+}
+
+/* Cmd+K 全局命令面板（#agent-navigator）：在 navigation-focus 布局上叠加 shadcn CommandDialog 质感 */
+dialog#agent-navigator {
+  border-radius: calc(var(--ws-r-xl) + 2px);
+  box-shadow: var(--sh-shadow-float);
+}
+dialog#agent-navigator .navigator-controls input,
+dialog#agent-navigator .navigator-controls select {
+  background: var(--ws-panel-2);
+}
+dialog#agent-navigator .navigator-scope-btn {
+  transition: background-color .14s var(--sh-ease), border-color .14s var(--sh-ease), color .14s var(--sh-ease);
+}
+dialog#agent-navigator #navigator-list [role="option"] {
+  border: 1px solid transparent;
+  transition: background-color .12s var(--sh-ease), border-color .12s var(--sh-ease);
+}
+dialog#agent-navigator #navigator-list [role="option"]:hover {
+  background: var(--ws-panel-2);
+}
+dialog#agent-navigator #navigator-list [role="option"][aria-selected="true"] {
+  background: var(--ws-accent-soft);
+  border-color: color-mix(in srgb, var(--ws-accent) 32%, var(--ws-border));
+}
+dialog#agent-navigator #navigator-list [role="option"][aria-selected="true"] strong {
+  color: var(--ws-accent-ink);
+}
+
+/* =========================================================
+   §3 · prompt-kit 主对话区（消息排版 / 工具折叠卡 / Composer）
+   ========================================================= */
+
+body[data-workspace-view] #page-assistant .assistant-header {
+  background: var(--ws-panel);
+  border-bottom: 1px solid var(--ws-border);
+}
+body[data-workspace-view] #page-assistant .workspace-tab {
+  border: 1px solid transparent;
+  transition: background-color .14s var(--sh-ease), border-color .14s var(--sh-ease), color .14s var(--sh-ease);
+}
+body[data-workspace-view] #page-assistant .workspace-tab:hover:not([aria-selected="true"]) {
+  background: var(--ws-panel-2);
+  color: var(--ws-text);
+}
+body[data-workspace-view] #page-assistant .workspace-tab[aria-selected="true"],
+body[data-workspace-view] #page-assistant .workspace-tab:has([aria-selected="true"]) {
+  background: var(--ws-accent-soft);
+  border-color: color-mix(in srgb, var(--ws-accent) 26%, var(--ws-border));
+  color: var(--ws-accent-ink);
+  font-weight: 600;
+}
+
+/* 消息流排版：对齐 prompt-kit 阅读节奏 */
+body[data-workspace-view] #page-assistant .assistant-message {
+  font-size: var(--ws-fs);
+  line-height: 1.72;
+  margin: 18px 0;
+}
+body[data-workspace-view] #page-assistant .assistant-message > small {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: .01em;
+  color: var(--ws-text-2);
+}
+body[data-workspace-view] #page-assistant .assistant-message.from-user {
+  margin-left: auto;
+  max-width: min(86%, 640px);
+  padding: 11px 15px;
+  border: 1px solid var(--ws-border);
+  border-radius: calc(var(--ws-r-xl) + 4px) calc(var(--ws-r-xl) + 4px) var(--ws-r-sm) calc(var(--ws-r-xl) + 4px);
+  background: var(--ws-panel-2);
+  color: var(--ws-text);
+  box-shadow: var(--sh-shadow-xs);
+}
+body[data-workspace-view] #page-assistant .assistant-message code.inline-code {
+  padding: 1px 5px;
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-sm);
+  background: var(--ws-panel-2);
+  font-family: var(--ws-mono);
+  font-size: .9em;
+}
+body[data-workspace-view] #page-assistant .assistant-message pre {
+  padding: 12px 14px;
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-lg);
+  background: var(--ws-panel);
+  font-family: var(--ws-mono);
+  font-size: var(--ws-code-fs);
+  line-height: 1.6;
+  box-shadow: var(--sh-shadow-xs);
+}
+body[data-workspace-view] #page-assistant .assistant-message blockquote {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--ws-accent);
+  border-radius: 0 var(--ws-r-md) var(--ws-r-md) 0;
+  background: var(--sh-surface-subtle);
+  color: var(--ws-text-2);
+}
+
+/* prompt-kit 风格：工具调用卡片 / 文件差异折叠块 / 任务计划面板 */
+body[data-workspace-view] #page-assistant .assistant-tool-detail,
+body[data-workspace-view] #page-assistant #assistant-todos,
+body[data-workspace-view] .run-group {
+  border: 1px solid var(--ws-border);
+  border-left: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-lg);
+  background: var(--ws-panel);
+  padding: 0;
+  margin: 10px 0;
+  box-shadow: var(--sh-shadow-xs);
+  overflow: hidden;
+  transition: border-color .14s var(--sh-ease);
+}
+body[data-workspace-view] #page-assistant .assistant-tool-detail:hover,
+body[data-workspace-view] #page-assistant #assistant-todos:hover,
+body[data-workspace-view] .run-group:hover {
+  border-color: var(--ws-border-2);
+}
+body[data-workspace-view] #page-assistant .assistant-tool-detail > summary,
+body[data-workspace-view] #page-assistant #assistant-todos > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--sh-surface-subtle);
+  color: var(--ws-text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  user-select: none;
+}
+body[data-workspace-view] #page-assistant .assistant-tool-detail[open] > summary,
+body[data-workspace-view] #page-assistant #assistant-todos[open] > summary {
+  border-bottom: 1px solid var(--ws-border);
+}
+body[data-workspace-view] #page-assistant .assistant-tool-detail > p {
+  padding: 6px 12px 0;
+  font-size: 11.5px;
+  color: var(--ws-text-2);
+}
+body[data-workspace-view] #page-assistant .assistant-tool-detail > pre {
+  margin: 8px 12px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-border);
+  border-radius: var(--ws-r-md);
+  background: var(--ws-bg);
+  font-family: var(--ws-mono);
+  font-size: var(--ws-code-fs);
+  line-height: 1.55;
+}
+body[data-workspace-view] #page-assistant .assistant-tool-detail .assistant-evidence-actions,
+body[data-workspace-view] #page-assistant .assistant-tool-detail > .text-action {
+  margin: 0 12px 10px;
+}
+
+/* prompt-kit 风格：底部悬浮大圆角 Composer */
+body[data-workspace-view] #page-assistant:not(.assistant-external-session) .assistant-composer {
+  padding: 10px 12px 9px;
+  border: 1px solid var(--ws-border-2);
+  border-radius: calc(var(--ws-r-xl) + 2px);
+  background: var(--ws-panel);
+  box-shadow: var(--sh-shadow-sm);
+  transition: border-color .16s var(--sh-ease), box-shadow .16s var(--sh-ease);
+}
+body[data-workspace-view] #page-assistant:not(.assistant-external-session) .assistant-composer:hover {
+  border-color: var(--sh-border-strong);
+}
+body[data-workspace-view] #page-assistant:not(.assistant-external-session) .assistant-composer:focus-within {
+  border-color: var(--ws-accent);
+  box-shadow: 0 0 0 3px var(--sh-ring-soft), var(--sh-shadow-md);
+}
+body[data-workspace-view] #page-assistant .assistant-compose-toolbar {
+  padding-top: 8px;
+  border-top: 1px solid var(--sh-border-subtle);
+}
+body[data-workspace-view] #page-assistant .ws-agent-pick,
+body[data-workspace-view] #page-assistant .assistant-mode,
+body[data-workspace-view] #page-assistant .assistant-work-mode button[popovertarget] {
+  height: 27px;
+  min-height: 27px;
+  padding: 0 8px;
+  border-radius: var(--ws-r-md);
+  border: 1px solid var(--ws-border);
+  background: var(--sh-surface-subtle);
+  color: var(--ws-text-2);
+  transition: border-color .14s var(--sh-ease), background-color .14s var(--sh-ease), color .14s var(--sh-ease);
+}
+body[data-workspace-view] #page-assistant .ws-agent-pick:hover,
+body[data-workspace-view] #page-assistant .assistant-mode:hover,
+body[data-workspace-view] #page-assistant .assistant-work-mode button[popovertarget]:hover {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border-2);
+  color: var(--ws-text);
+}
+body[data-workspace-view] #page-assistant .assistant-attachment-chip {
+  border-radius: var(--ws-r-md);
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border);
+}
+body[data-workspace-view] #page-assistant .assistant-compose-actions .send-button {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--ws-r-md);
+  box-shadow: var(--sh-shadow-xs);
+  transition: transform .1s var(--sh-ease), filter .14s var(--sh-ease), box-shadow .14s var(--sh-ease);
+}
+body[data-workspace-view] #page-assistant .assistant-compose-actions .send-button:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: var(--sh-shadow-sm);
+}
+body[data-workspace-view] #page-assistant .assistant-compose-actions .send-button:active:not(:disabled) {
+  transform: scale(.96);
+}
+/* 保持 #assistant-mode-hint 在全部 13 套主题下满足 WCAG AA >= 4.5:1 对比度 */
+body[data-workspace-view] #page-assistant #assistant-mode-hint {
+  color: var(--ws-text-2);
+}
+
+/* 右侧面板与底部终端条 */
+body[data-workspace-view] .ws-right-tab {
+  border: 1px solid transparent;
+  transition: background-color .14s var(--sh-ease), border-color .14s var(--sh-ease), color .14s var(--sh-ease);
+}
+body[data-workspace-view] .ws-right-tab.is-active,
+body[data-workspace-view] .ws-right-tab[aria-selected="true"] {
+  background: var(--ws-accent-soft);
+  border-color: color-mix(in srgb, var(--ws-accent) 26%, var(--ws-border));
+  color: var(--ws-accent-ink);
+}
+body[data-workspace-view] .ws-terminal-dock {
+  background: var(--ws-panel);
+  border-top: 1px solid var(--ws-border);
+}
+
+/* =========================================================
+   §4 · IDE 第四视图（工具条 / 分隔条 / 右栏对话 / 空态）
+   ========================================================= */
+body[data-workspace-view="IDE"] #page-assistant .ide-bar {
+  padding: 5px 10px;
+  gap: 6px;
+  background: var(--ws-panel);
+  border-bottom: 1px solid var(--ws-border);
+}
+body[data-workspace-view="IDE"] #page-assistant .ide-bar button {
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ws-r-md);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-text-2);
+  transition: background-color .14s var(--sh-ease), border-color .14s var(--sh-ease), color .14s var(--sh-ease);
+}
+body[data-workspace-view="IDE"] #page-assistant .ide-bar button:hover {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border);
+  color: var(--ws-text);
+}
+body[data-workspace-view="IDE"] #page-assistant .ide-bar button[aria-pressed="true"] {
+  background: var(--ws-accent-soft);
+  border-color: color-mix(in srgb, var(--ws-accent) 28%, var(--ws-border));
+  color: var(--ws-accent-ink);
+  font-weight: 600;
+}
+body[data-workspace-view="IDE"] #page-assistant #ide-review {
+  border: 1px solid var(--ws-border);
+  background: var(--ws-panel);
+  box-shadow: var(--sh-shadow-xs);
+}
+body[data-workspace-view="IDE"] #page-assistant #ide-review:hover {
+  background: var(--ws-panel-2);
+  border-color: var(--ws-border-2);
+}
+body[data-workspace-view="IDE"] #page-assistant .ide-split {
+  background: var(--sh-border-subtle);
+  transition: background-color .14s var(--sh-ease);
+}
+body[data-workspace-view="IDE"] #page-assistant .ide-split:is(:hover, :focus-visible, :active) {
+  background: var(--ws-accent);
+}
+body[data-workspace-view="IDE"] #page-assistant #ide-chat {
+  background: var(--ws-bg);
+}
+body[data-workspace-view="IDE"] #page-assistant #ide-chat .assistant-compose-wrap {
+  padding: 8px 10px 10px;
+}
+body[data-workspace-view="IDE"] #page-assistant #ide-chat .assistant-composer {
+  border-radius: var(--ws-r-xl);
+}
+body[data-workspace-view="IDE"] #page-assistant .ide-empty {
+  color: var(--ws-text-2);
+  font-size: 13px;
+}
+
+/* =========================================================
+   §5 · 视图 B（任务看板）/ 视图 C（代码审查）/ 二级管理页
+   ========================================================= */
+
+body[data-workspace-view] .wv-board-head {
+  background: var(--ws-panel);
+  border-bottom: 1px solid var(--ws-border);
+  padding: 10px 16px;
+}
+body[data-workspace-view] .wv-seg {
+  padding: 3px;
+  border-radius: var(--ws-r-lg);
+  background: var(--ws-panel-2);
+  border: 1px solid var(--ws-border);
+}
+body[data-workspace-view] .wv-seg button {
+  border-radius: calc(var(--ws-r-lg) - 3px);
+  transition: background-color .14s var(--sh-ease), color .14s var(--sh-ease), box-shadow .14s var(--sh-ease);
+}
+body[data-workspace-view] .wv-seg button.is-active {
+  background: var(--ws-panel);
+  color: var(--ws-text);
+  box-shadow: var(--sh-shadow-xs);
+}
+
+body[data-workspace-view] .wv-col {
+  padding: 10px;
+  gap: 8px;
+  border-radius: var(--ws-r-xl);
+  background: var(--sh-surface-subtle);
+  border: 1px solid var(--ws-border);
+  border-top: 2.5px solid var(--wv-mark, var(--ws-border-2));
+}
+body[data-workspace-view] .wv-col-head {
+  padding: 0 2px 4px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .01em;
+}
+body[data-workspace-view] .wv-card {
+  padding: 10px 11px;
+  gap: 6px;
+  border-radius: var(--ws-r-lg);
+  border: 1px solid var(--ws-border);
+  background: var(--ws-panel);
+  color: var(--ws-text);
+  box-shadow: var(--sh-shadow-xs);
+  transition: border-color .14s var(--sh-ease), box-shadow .16s var(--sh-ease), transform .14s var(--sh-ease);
+}
+body[data-workspace-view] .wv-card:hover {
+  border-color: var(--ws-border-2);
+  box-shadow: var(--sh-shadow-sm);
+  transform: translateY(-1px);
+}
+body[data-workspace-view] .wv-card.is-active {
+  background: var(--ws-panel);
+  color: var(--ws-text);
+  border-color: var(--ws-accent);
+  box-shadow: 0 0 0 2px var(--sh-ring-soft), var(--sh-shadow-sm);
+}
+body[data-workspace-view] .wv-chip,
+body[data-workspace-view] .wv-tag {
+  border-radius: var(--ws-r-sm);
+  font-variant-numeric: tabular-nums;
+}
+body[data-workspace-view] .wv-count {
+  font-variant-numeric: tabular-nums;
+  background: var(--ws-panel);
+}
+body[data-workspace-view] .wv-dock {
+  background: var(--ws-panel);
+  border-top: 1px solid var(--ws-border);
+}
+
+/* 二级管理页：shadcn-admin 页头、Tabs 与卡片网格统一 */
+body[data-workspace-view] .main-shell > .page.settings-page .page-intro {
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--ws-border);
+}
+body[data-workspace-view] .main-shell > .page.settings-page .page-intro h1 {
+  letter-spacing: -.02em;
+}
+body[data-workspace-view] .resource-tabs {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--ws-r-lg);
+  border: 1px solid var(--ws-border);
+  background: var(--ws-panel-2);
+}
+body[data-workspace-view] .resource-tab {
+  border: 0;
+  border-radius: calc(var(--ws-r-lg) - 3px);
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ws-text-2);
+  background: transparent;
+  transition: background-color .14s var(--sh-ease), color .14s var(--sh-ease), box-shadow .14s var(--sh-ease);
+}
+body[data-workspace-view] .resource-tab:hover:not(.active) {
+  color: var(--ws-text);
+}
+body[data-workspace-view] .resource-tab.active {
+  background: var(--ws-panel);
+  color: var(--ws-text);
+  font-weight: 600;
+  box-shadow: var(--sh-shadow-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-workspace-view] .primary-button,
+  body[data-workspace-view] .outline-button,
+  body[data-workspace-view] .top-model-button,
+  body[data-workspace-view] #workspace-mode,
+  body[data-workspace-view] .workspace-view-switch button,
+  body[data-workspace-view] .wv-card,
+  body[data-workspace-view] #page-assistant .assistant-composer,
+  body[data-workspace-view="IDE"] #page-assistant .ide-bar button {
+    transition: none !important;
+  }
+}
