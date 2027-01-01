@@ -339,11 +339,14 @@ export function mountProjectFiles(
     const id = projectId;
     const gen = ++previewGeneration;
     try {
+
       const response = await fetch(`/api/projects/${encodeURIComponent(id)}/files/content?path=${encodeURIComponent(relPath)}`);
       const data = await response.json();
+
       if (!response.ok) throw new Error(data.error ?? '读取文件失败');
       if (id !== projectId || gen !== previewGeneration) return;
       await editor.openFile(id, data as EditorFilePayload, jump);
+
     } catch (error) {
       if (id !== projectId || gen !== previewGeneration) return;
       const msg = error instanceof Error ? error.message : String(error);
@@ -742,6 +745,7 @@ export function mountProjectFiles(
     setIde(enabled) {
       ide = enabled;
       syncVisibility();
+      void editor.setIde(enabled);
       if (ide && projectId && !dirCache.has('')) refresh();
     },
     isOpen() {

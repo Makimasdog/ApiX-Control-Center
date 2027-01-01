@@ -19,9 +19,10 @@ try {
   browser = await chromium.launch({headless:true,channel:process.env.APIX_BROWSER_CHANNEL}).catch(()=>chromium.launch({headless:true,channel:'msedge'}));
   const page = await browser.newPage({viewport:{width:1366,height:900},reducedMotion:'reduce'});
   page.setDefaultTimeout(30000);
-  const errors=[], sockets=[];
+  const errors=[], sockets=[], monacoRequests=[];
   page.on('pageerror',error=>{errors.push(error.message);console.error(error.message);});
   page.on('websocket',socket=>{if(socket.url().endsWith('/terminal'))sockets.push(socket);});
+  page.on('request',request=>{if(request.url().includes('/vendor/monaco/'))monacoRequests.push(request.url());});
   await fixture.authorize(page);
   await page.goto(fixture.origin);
   await useProfessionalMode(page);
@@ -42,12 +43,22 @@ try {
   await input.fill('保留这段草稿');
   await page.keyboard.press('Alt+4');
   await loc('body[data-workspace-view="IDE"]').waitFor();
+  const monacoAtIdeEntry = monacoRequests.length;
   await click('[data-tree-file="one.ts"]');
-  const editor = loc('[data-editor-primary] .monaco-editor').first();
+  const editor = loc('[data-editor-primary] [data-winc-input]').first();
+  await editor.waitFor();
+  assert.equal(await loc('.monaco-editor').count(),0,'IDE 模式不应加载 Monaco');
   await editor.click();
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText('// unsaved');
   await loc('[data-tab="file:one.ts"] .workspace-tab-dirty').waitFor();
+  await page.keyboard.press('Control+f');
+  await loc('[data-winc-query]').waitFor();
+  await loc('[data-winc-query]').fill('unsaved');
+  assert.match(await loc('[data-winc-count]').textContent(),/1\/1/);
+  await page.keyboard.press('Escape');
+  assert(await loc('[data-winc-find]').isHidden());
+  await editor.click();
   await page.keyboard.press('Control+a');
   await click('[data-editor-sel-action="draft"]');
   const draft = await input.inputValue();
@@ -64,7 +75,7 @@ try {
   await click('[data-tree-file="two.txt"]');
   await loc('[data-editor-path]').filter({hasText:'two.txt'}).waitFor();
   await click('[data-tab="file:one.ts"]');
-  await loc('.view-lines').filter({hasText:'unsaved'}).first().waitFor();
+  await loc('[data-winc-highlight]').filter({hasText:'unsaved'}).first().waitFor();
   const bounds = async selector=>{
     const box = await loc(selector).boundingBox();
     assert(box && box.width>0 && box.height>0,selector);
@@ -89,6 +100,7 @@ try {
   await click('#ws-terminal-dock-toggle');
   assert(await terminal.isHidden());
   await click('#ws-terminal-dock-toggle');
+  assert.equal(monacoRequests.length,monacoAtIdeEntry,'IDE 模式期间不应请求 Monaco 资源');
   await view('A');
   await view('B');
   await view('C');
@@ -97,7 +109,7 @@ try {
   assert.equal(await input.inputValue(),draft);
   assert(await original.evaluate(el=>el===document.querySelector('[data-files-preview]')));
   assert(await terminal.isVisible());
-  await loc('.view-lines').filter({hasText:'unsaved'}).first().waitFor();
+  await loc('[data-winc-highlight]').filter({hasText:'unsaved'}).first().waitFor();
   await click('[data-editor-save]:enabled');
   await loc('#ide-git-count').filter({hasText:'1'}).waitFor();
   await click('#ide-review');
@@ -145,8 +157,9 @@ try {
   assert(await input.isHidden());
   assert.equal(await loc('.ide-files').getAttribute('aria-valuenow'),'284');
   assert.equal(sockets.length,1,'重新加载页面不应自动启动终端');
+  assert(monacoRequests.length>monacoAtIdeEntry,'A 视图仍应保留 Monaco 内联编辑');
   assert.deepEqual(errors,[]);
-  console.log('IDE browser passed: Monaco, draft, review, terminal, layout, 13 themes, 390px');
+  console.log('IDE browser passed: Winc lightweight editor, draft, review, terminal, layout, 13 themes, 390px');
 } finally {
   await browser?.close();
   await fixture.close();
