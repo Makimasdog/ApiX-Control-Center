@@ -1443,7 +1443,7 @@ function renderReview(): void {
     clearReviewReader();
     const reason = status.reason === 'parent_repo'
       ? emptyState('项目位于上级 Git 仓库内', `当前目录没有独立的 .git${status.error ? `（${status.error}）` : ''}。请直接选择仓库根目录，或在终端中初始化后再试。`, '<button type="button" class="outline-button" data-wv-action="back-workbench" data-wv-focus="back-a">返回工作台</button>')
-      : errorState('当前项目不是 Git 仓库', status.error || '初始化 Git 仓库后，变更、差异与提交会显示在这里。', '<button type="button" class="outline-button" data-wv-action="refresh-git" data-wv-focus="retry-git">重试</button>');
+      : errorState('当前项目不是 Git 仓库', status.error || '如需审查 Git 变更，请在终端中初始化仓库或切换到仓库根目录；ApiX 不会自动初始化仓库。', '<div class="wv-btn-row"><button type="button" class="outline-button" data-wv-action="back-workbench" data-wv-focus="back-a">返回主对话</button><button type="button" class="outline-button" data-wv-action="switch-project">切换项目</button><button type="button" class="outline-button" data-wv-action="refresh-git" data-wv-focus="retry-git">重试</button></div>');
     renderPreserving(reviewEl, `<div class="wv-review-empty"><div class="wv-review-empty-head"><span class="wv-c-side-title">${icon('shield')}代码审查</span><span class="wv-grow"></span><button type="button" class="outline-button wv-btn-sm" data-wv-action="back-workbench" data-wv-focus="back-a">返回工作台</button></div>${reason}</div>`);
     return;
   }
@@ -1779,6 +1779,10 @@ async function handleReviewClick(action: string, target: HTMLElement): Promise<v
   switch (action) {
     case 'back-workbench': {
       navigate('A');
+      return;
+    }
+    case 'switch-project': {
+      document.querySelector<HTMLButtonElement>('#ws-side-project-switch')?.click();
       return;
     }
     case 'retry-git':
