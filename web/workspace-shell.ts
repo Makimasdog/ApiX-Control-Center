@@ -64,7 +64,8 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
 
   // 旧页面保持挂载。切换视图时不重新创建会话、编辑器或终端。
   function navigate(next:ShellView,keepPage=false){
-    if(next==='IDE'&&!assistant.classList.contains('active-page'))go('assistant');
+    // 四视图都归属主对话工作区；项目管理等独立页面先回到对话，避免视图与页面状态错位。
+    if(!assistant.classList.contains('active-page'))go('assistant');
     view=next;
     document.body.dataset.workspaceView=view;
     for(const button of buttons){
@@ -75,7 +76,7 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
         button.tabIndex=active?0:-1;
       }else button.setAttribute('aria-pressed',String(active));
     }
-    if(view==='A'&&!keepPage&&!assistant.classList.contains('active-page'))go('assistant');
+    if(view==='A'&&!keepPage)go('assistant');
     views.show(view==='IDE'?'A':view,projectId);
     if(view!=='A'){
       const label=view==='IDE'?'IDE':view==='B'?'任务看板':'代码审查';
@@ -110,7 +111,19 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
     const next=viewNames[Number(event.key)-1];
     if(next){event.preventDefault();navigate(next);}
   });
-  document.addEventListener('apix:page',()=>{if(view!=='A')navigate('A',true);});
+  document.addEventListener('apix:page',event=>{
+    const page=(event as CustomEvent<string>).detail;
+    if(!assistant.classList.contains('active-page')){
+      for(const button of buttons){
+        button.classList.remove('is-active');
+        if(button.getAttribute('role')==='tab')button.setAttribute('aria-selected','false');
+        else button.setAttribute('aria-pressed','false');
+      }
+      if(page==='projects')element('breadcrumb-page').textContent='项目管理';
+      return;
+    }
+    if(view!=='A')navigate('A',true);
+  });
   document.addEventListener('apix:snapshot',((event:CustomEvent<Snapshot>)=>{
     const {data,projectId:id}=event.detail;
     const project=data.projects.find(p=>p.id===id);
