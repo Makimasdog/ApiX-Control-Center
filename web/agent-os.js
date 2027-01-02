@@ -179,6 +179,7 @@ function go(page) {
   const popover = $("#sidebar-more-popover");
   if (popover && popover.open) popover.open = false;
   document.dispatchEvent(new CustomEvent("apix:page", { detail: page }));
+  document.dispatchEvent(new Event("apix:model-default-changed"));
 }
 let refreshing=false;let snapshotETag='';let refreshPending=Promise.resolve();
 function refresh() {

@@ -515,7 +515,12 @@ body:is([data-workspace-view="B"],[data-workspace-view="C"]) .main-shell > .page
 #page-assistant .assistant-transcript { background: var(--ws-panel); }
 #page-assistant .assistant-header,
 #page-assistant .ws-right-tabs { background: var(--ws-panel-2); }
-.main-shell .team-entry { border: 0; padding: 0 6px 6px; color: var(--ws-text-2); }
+.main-shell .team-entry { border: 0; padding: 0 6px 6px; color: var(--ws-text-2); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.main-shell .team-entry a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 767px) {
+  .main-shell .team-entry { padding: 0 10px 6px; gap: 6px 10px; }
+  .main-shell .team-entry a { font-size: 11px; }
+}
 .main-shell .team-entry button {
   background: var(--ws-accent-soft);
   color: var(--ws-accent-ink);
@@ -1172,4 +1177,28 @@ body[data-workspace-view="IDE"] {
 @media (max-width: 480px) {
   .workspace-toolbar .breadcrumb { display: none; }
   .workspace-view-switch button { padding-inline: 4px; }
+}
+
+/* 窄屏空闲欢迎态：折叠次要高级控件并让消息列表保持可读高度。 */
+.assistant-advanced-toggle-row { display: none; }
+#assistant-advanced-toggle-row[hidden], #assistant-advanced-fields[hidden], #assistant-telemetry[hidden] { display: none !important; }
+@media (max-width: 767px) {
+  .assistant-advanced-toggle-row { display: flex; justify-content: flex-start; padding: 0 2px 4px; }
+  #assistant-advanced-toggle {
+    padding: 3px 9px;
+    border: 1px solid var(--ws-border);
+    border-radius: var(--ws-r-sm, 6px);
+    background: var(--ws-panel-2);
+    color: var(--ws-text-2);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  #assistant-advanced-toggle[aria-expanded="true"] { color: var(--ws-accent-ink); border-color: var(--ws-accent); }
+  #page-assistant .assistant-main:has(.assistant-welcome) .assistant-transcript-stage { min-height: 84px; flex: 1 1 auto; }
+  #page-assistant .assistant-main:has(.assistant-welcome) .assistant-compose-wrap { flex: 0 0 auto; }
+  #page-assistant .assistant-main:has(.assistant-welcome) .assistant-composer textarea { min-height: 36px; }
+  #page-assistant .assistant-transcript-stage { padding-bottom: 44px; }
+  #page-assistant .assistant-scroll-bottom { right: 8px; bottom: 6px; padding: 4px 9px; font-size: 11px; }
+  #page-assistant .workspace-context { flex-wrap: wrap; gap: 4px 10px; }
+  #page-assistant #assistant-mode-hint { padding-bottom: 4px; line-height: 1.4; }
 }
