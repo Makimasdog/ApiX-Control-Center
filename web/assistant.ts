@@ -59,7 +59,7 @@ root.innerHTML=html`<div class="assistant-workspace"><section class="assistant-m
   <button id="assistant-checkpoints-toggle" class="text-action" aria-expanded="false" aria-controls="assistant-checkpoints-pane" aria-label="检查点" title="检查点与恢复"><svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg><span class="action-label">检查点</span></button>
   <button id="assistant-advanced" class="text-action" hidden aria-label="协作进度" title="协作进度"><svg class="icon" aria-hidden="true"><use href="#icon-activity"/></svg><span class="action-label">协作进度</span></button>
   <button id="assistant-config" class="text-action" hidden aria-label="协作设置" title="协作设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="action-label">协作设置</span></button>
-  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button></div><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><div id="assistant-resume-status"></div><button id="assistant-resume" type="button" class="outline-button">检查并继续</button></div><p id="assistant-recovery-hint" role="status" hidden></p><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><div id="assistant-advanced-toggle-row" class="assistant-advanced-toggle-row"><button type="button" id="assistant-advanced-toggle" aria-expanded="false" aria-controls="assistant-advanced-fields">高级选项</button></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div id="assistant-advanced-fields" class="assistant-advanced-fields"><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label title="只决定你发出的消息按 Markdown 还是纯文本发送；ApiX 的回复始终按 Markdown 安全渲染"><input id="assistant-markdown" type="checkbox">我的消息按 Markdown 发送</label></div><div class="assistant-compose-toolbar">
+  </div></header><section class="assistant-team" aria-label="协作工作台"><details id="assistant-team-details" class="assistant-team-details"><summary><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong>协作工作台</strong><small id="assistant-team-summary">尚未委派角色任务</small></summary><div class="assistant-team-body"><p class="assistant-team-note">主会话统筹目标，角色过程与成果在此汇合。</p><div id="assistant-workers"><p class="assistant-team-empty">尚无角色执行。向 ApiX 描述目标后，可在这里跟进委派。</p></div><div class="assistant-team-foot"><button class="text-action" id="assistant-employees">角色与任务</button></div></div></details></section><div class="assistant-transcript-stage"><div id="assistant-transcript" class="assistant-transcript" aria-live="polite"></div><nav id="assistant-minimap" class="assistant-minimap" aria-label="对话消息刻度" hidden></nav></div><button id="assistant-scroll-bottom" class="assistant-scroll-bottom" type="button" hidden aria-label="回到底部" title="回到底部">↓ 回到底部</button><p id="assistant-error" role="alert"></p><div class="assistant-compose-wrap"><details id="assistant-todos" hidden></details><div id="assistant-pending"></div><section id="assistant-worker-interactions" aria-label="角色等待你的决定" hidden></section><div class="assistant-resume-bar" id="assistant-resume-bar" hidden><div id="assistant-resume-status"></div><button id="assistant-resume" type="button" class="outline-button">检查并继续</button></div><p id="assistant-recovery-hint" role="status" hidden></p><form id="assistant-form" class="assistant-composer"><div id="assistant-attachment-chips" class="assistant-attachment-chips" hidden></div><div id="assistant-advanced-toggle-row" class="assistant-advanced-toggle-row"><button type="button" id="assistant-advanced-toggle" aria-expanded="false" aria-controls="assistant-advanced-fields">高级选项</button></div><textarea id="assistant-input" rows="2" maxlength="10000" placeholder="向 ApiX 描述任务，也可以在执行中补充要求…" aria-label="给 ApiX 的消息"></textarea><div id="assistant-advanced-fields" class="assistant-advanced-fields"><div class="assistant-media-controls"><label class="attach-control"><svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span id="attachment-label">添加附件</span><input id="assistant-attachments" type="file" multiple aria-label="添加附件"></label><label title="只决定你发出的消息按 Markdown 还是纯文本发送；ApiX 的回复始终按 Markdown 安全渲染"><input id="assistant-markdown" type="checkbox">我的消息按 Markdown 发送</label></div><div class="assistant-compose-toolbar">
   <div class="assistant-compose-mode">
     <label class="ws-agent-pick" title="选择本条消息的接收方"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg><select id="assistant-agent-select" aria-label="消息接收方"><option value="builtin">内置助手 ApiX</option></select></label><label class="ws-agent-pick ws-agent-target" id="assistant-agent-target-wrap" hidden title="选择新建或续接本项目已有的外部直聊"><select id="assistant-agent-target" aria-label="外部直聊目标"><option value="">新建外部直聊</option></select></label><span id="assistant-agent-hint" class="ws-agent-hint" role="status"></span>
     <div class="assistant-work-mode">
@@ -454,13 +454,15 @@ function showExecutionRisk(){
   const pendingNote=pending?`（待应用：下次发送时写入当前项目；当前服务端仍为「${permissionShortLabel(serverMode)}」）`:'';
   shell.title=`${detail}${pendingNote}${projectScopeNote}`;
   const hint=$('#assistant-mode-hint');
-  const model=document.querySelector<HTMLElement>('#assistant-model')?.textContent?.trim()??'';
+  const model=document.querySelector<HTMLElement>('#assistant-model input')?.getAttribute('title')?.trim()
+    ??document.querySelector<HTMLElement>('#assistant-model')?.textContent?.trim()??'';
   const offline=Boolean(model)&&/delivery-local-protocol|local|mock|offline|fixture/i.test(model);
+  const permission=permissionShortLabel(executionMode.value as keyof typeof permissionShortLabels);
   hint.textContent=offline
-    ? `离线 / 本地模拟：不调用外部收费模型，不产生外部模型费用${pendingNote}`
+    ? `离线 / 本地模拟（${permission}：可修改文件、运行命令）· 不调用外部收费模型，不产生外部模型费用${pendingNote}`
     : `${shortText}${pendingNote}`;
   hint.title=offline
-    ? `当前模型通道 ${model} 为本地模拟；发送任务不会调用外部收费模型。切换真实外部模型后恢复费用警示。`
+    ? `当前模型通道 ${model} 为本地模拟；发送任务不会调用外部收费模型，但 ${permission} 仍可修改文件、运行命令和测试。切换真实外部模型后恢复费用警示。`
     : `${detail}${pendingNote}${projectScopeNote}`;
 }
 // 载入会话前先按服务端默认值显示；拿到会话后由 policy.mode 覆盖。
@@ -515,7 +517,7 @@ function syncBlankModel(){
   if(model&&$('#assistant-error').textContent===modelRequired)$('#assistant-error').textContent='';
 }
 document.addEventListener('apix:model-default-changed',()=>{syncBlankModel();showExecutionRisk();});
-new MutationObserver(showExecutionRisk).observe($('#assistant-model'),{childList:true,subtree:true,characterData:true});
+new MutationObserver(showExecutionRisk).observe($('#assistant-model'),{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['title']});
 function showWelcome(){
   const box=$('#assistant-transcript');
   if(box.childElementCount || current?.message_channel)return;
@@ -963,7 +965,7 @@ const transcript = mountTranscript(root);
 const transcriptBox = $('#assistant-transcript');
 const scrollBottomBtn = $<HTMLButtonElement>('#assistant-scroll-bottom');
 const syncScrollBottom = () => {
-  scrollBottomBtn.hidden = !shouldShowScrollBottom(transcriptBox, scrollBottomBtn);
+  scrollBottomBtn.hidden = !shouldShowScrollBottom(transcriptBox);
 };
 transcriptBox.addEventListener('scroll', () => {
   syncScrollBottom();
@@ -1947,8 +1949,8 @@ const advancedToggleRow=$<HTMLElement>('#assistant-advanced-toggle-row');
 function syncAdvancedFields(){
   const idle=Boolean(root.querySelector('.assistant-welcome'));
   const narrow=window.innerWidth<768;
-  advancedToggleRow.hidden=!(idle&&narrow);
-  const collapsed=idle&&narrow&&advancedToggle.getAttribute('aria-expanded')!=='true';
+  const collapsed=narrow&&advancedToggle.getAttribute('aria-expanded')!=='true';
+  advancedToggleRow.hidden=!narrow;
   advancedFields.hidden=collapsed;
   const telemetryEl=document.getElementById('assistant-telemetry');
   if(telemetryEl)telemetryEl.toggleAttribute('hidden',idle&&window.innerWidth>=768||collapsed);
@@ -1957,7 +1959,7 @@ advancedToggle.onclick=()=>{
   advancedToggle.setAttribute('aria-expanded',String(advancedToggle.getAttribute('aria-expanded')!=='true'));
   syncAdvancedFields();
 };
-window.addEventListener('resize',()=>{syncAdvancedFields();syncScrollBottom();});
+window.addEventListener('resize',()=>{syncAdvancedFields();requestAnimationFrame(syncScrollBottom);});
 new MutationObserver(()=>{syncAdvancedFields();syncScrollBottom();}).observe($('#assistant-transcript'),{childList:true});
 document.addEventListener('apix:snapshot',()=>syncAdvancedFields());
 
