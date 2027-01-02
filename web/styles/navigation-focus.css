@@ -85,7 +85,6 @@ body[data-workspace-mode="simple"] #workspace-mode { margin-left: auto; }
     color: var(--ws-text); box-shadow: var(--shadow-2, none); inset: 100px 8px auto auto;
   }
   #topbar-overflow[popover]:not(:popover-open) { display: none; }
-  #topbar-overflow[popover] #workspace-overflow-toggle { display: none; }
   #topbar-overflow[popover] [data-task-path] { display: block; width: 100%; text-align: left; }
   .wv-board .wv-seg { flex-wrap: wrap; }
 }

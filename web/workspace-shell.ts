@@ -169,7 +169,6 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   const topbarTaskPath=topbar.querySelector<HTMLElement>('.task-path')!;
   overflowToggle.onclick=()=>{
     if(overflow.matches(':popover-open')){overflow.hidePopover();return;}
-    overflow.replaceChildren(overflowToggle);
     moveTaskPath(overflow);
     overflow.showPopover();
     overflowToggle.setAttribute('aria-expanded','true');
@@ -177,7 +176,12 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   overflow.addEventListener('beforetoggle',event=>{
     const toggle=event as ToggleEvent;
     overflowToggle.setAttribute('aria-expanded',String(toggle.newState==='open'));
-    if(toggle.newState==='closed'&&overflow.querySelector('[data-task-path]'))topbar.insertBefore(topbarTaskPath,element('workspace-mode'));
+    if(toggle.newState==='closed'&&overflow.querySelector('[data-task-path]')){
+      const active=document.activeElement;
+      const shouldRestoreFocus=overflow.contains(active)||active===document.body;
+      topbar.insertBefore(topbarTaskPath,element('workspace-mode'));
+      if(shouldRestoreFocus)overflowToggle.focus({preventScroll:true});
+    }
   });
   element('ws-ssh-open').onclick=()=>sshWorkspace.open();
   rail.onclick=event=>{
