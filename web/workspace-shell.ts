@@ -20,6 +20,16 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   const switcher=document.querySelector<HTMLElement>('.workspace-view-switch')!;
 
   const modeButton=element('workspace-mode');
+  const overflow=document.getElementById('topbar-overflow')!;
+  const overflowToggle=document.createElement('button');
+  overflowToggle.type='button';
+  overflowToggle.id='workspace-overflow-toggle';
+  overflowToggle.className='top-model-button';
+  overflowToggle.setAttribute('aria-label','更多顶栏操作');
+  overflowToggle.setAttribute('aria-haspopup','true');
+  overflowToggle.setAttribute('aria-expanded','false');
+  overflowToggle.textContent='更多 ▾';
+  overflow.append(overflowToggle);
   const path=document.querySelector<HTMLElement>('.task-path')!;
   element('agent-navigator-open').after(path.cloneNode(true));
   const modeKey='apix.workspaceMode';
@@ -134,6 +144,28 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
     if(projectId!==next){projectId=next;sshWorkspace.setProjectId(next);views.show(view==='IDE'?'A':view,projectId);}
   }) as EventListener, {capture:true}); // 先更新视图的项目 ID，让看板能接收切换后的首份快照。
   element('ws-side-project-switch').onclick=()=>go('projects');
+  // 窄屏把任务导航收进「更多」弹层，保证「验收」等入口不被裁切。
+  const topbar=document.querySelector<HTMLElement>('.workspace-toolbar')!;
+  const moveTaskPath=(into:HTMLElement)=>{
+    for(const button of document.querySelectorAll<HTMLButtonElement>('[data-task-path]')){
+      if(button.closest('.task-path')?.parentElement!==topbar)continue;
+      button.dataset.taskPathMoved=button.dataset.taskPath;
+      into.append(button);
+    }
+  };
+  const topbarTaskPath=topbar.querySelector<HTMLElement>('.task-path')!;
+  overflowToggle.onclick=()=>{
+    if(overflow.matches(':popover-open')){overflow.hidePopover();return;}
+    overflow.replaceChildren(overflowToggle);
+    moveTaskPath(overflow);
+    overflow.showPopover();
+    overflowToggle.setAttribute('aria-expanded','true');
+  };
+  overflow.addEventListener('beforetoggle',event=>{
+    const toggle=event as ToggleEvent;
+    overflowToggle.setAttribute('aria-expanded',String(toggle.newState==='open'));
+    if(toggle.newState==='closed'&&overflow.querySelector('[data-task-path]'))topbar.insertBefore(topbarTaskPath,element('workspace-mode'));
+  });
   element('ws-ssh-open').onclick=()=>sshWorkspace.open();
   rail.onclick=event=>{
     const button=(event.target as Element).closest('button');

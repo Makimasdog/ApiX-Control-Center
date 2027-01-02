@@ -58,6 +58,7 @@ body[data-workspace-mode="simple"] .workspace-toolbar .topbar-actions { display:
   .workspace-toolbar:has(#global-emergency-stop) > .topbar { flex: none; }
   .workspace-toolbar:has(#global-emergency-stop) .breadcrumb { display: none; }
   .workspace-toolbar #global-emergency-stop { min-height: 44px; padding-inline: 8px; }
+.workspace-toolbar #global-emergency-stop[data-idle="true"] { color: var(--ws-text-2, var(--text-secondary)); border-color: var(--ws-border-2, var(--border-control)); font-weight: 600; }
   .workspace-toolbar:has(#global-emergency-stop) :is(.task-path, .workspace-view-switch) { order: 1; }
 }
 body[data-workspace-mode="simple"] :is(.workspace-view-switch, .workspace-toolbar .topbar-actions > :not(#global-emergency-stop),
@@ -67,10 +68,17 @@ body[data-workspace-mode="simple"] :is(.workspace-view-switch, .workspace-toolba
 }
 body[data-workspace-mode="simple"] #workspace-mode { margin-left: auto; }
 @media (max-width: 767px) {
-  .task-path button, #workspace-mode { min-height: 44px; padding-inline: 6px; }
-  .workspace-toolbar { overflow-x: auto; }
+  .task-path button, #workspace-mode, #workspace-overflow-toggle { min-height: 44px; padding-inline: 6px; }
+  .workspace-toolbar { overflow: visible; flex-wrap: wrap; height: auto; min-height: 44px; padding-block: 4px; row-gap: 4px; }
   body[data-workspace-mode="simple"] .workspace-toolbar .breadcrumb { display: none; }
-  .workspace-toolbar :is(.workspace-view-switch, .topbar-actions, #workspace-mode) { flex: none; }
+  .workspace-toolbar :is(.workspace-view-switch, .topbar-actions, #workspace-mode, #workspace-overflow-toggle) { flex: none; }
+  #workspace-overflow-toggle { display: none; }
+  body[data-workspace-mode="simple"] .workspace-toolbar .task-path { order: 2; width: 100%; justify-content: flex-start; }
+  body[data-workspace-mode="pro"] .workspace-toolbar > .task-path,
+  body[data-workspace-mode="pro"] .workspace-toolbar:has(#global-emergency-stop) > .task-path { display: none; }
+  body[data-workspace-mode="pro"] #workspace-overflow-toggle { display: inline-flex; align-items: center; }
+  #topbar-overflow[popover] { margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--ws-border); border-radius: var(--ws-r-md); background: var(--ws-panel); color: var(--ws-text); box-shadow: var(--shadow-2, none); }
+  #topbar-overflow[popover] [data-task-path] { display: block; width: 100%; text-align: left; }
   .wv-board .wv-seg { flex-wrap: wrap; }
 }
 
