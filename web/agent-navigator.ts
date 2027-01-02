@@ -87,7 +87,7 @@ export function mountAgentNavigator(
   dialog.setAttribute('aria-labelledby','navigator-title');
   dialog.innerHTML=`<header><strong id="navigator-title">快速导航与命令</strong><button type="button" class="text-action" data-navigator-close>关闭</button></header>
     <div class="navigator-controls">
-      <input autofocus type="text" role="combobox" aria-label="搜索项目、会话、视图或操作" placeholder="搜索项目或会话，也可以问「任务做到哪了」" aria-controls="navigator-list" aria-expanded="true" autocomplete="off">
+      <input autofocus type="text" role="combobox" aria-label="搜索页面、功能命令、项目或会话" placeholder="搜索页面、功能命令、项目或会话…" aria-controls="navigator-list" aria-expanded="true" autocomplete="off">
       <select aria-label="会话状态"></select>
     </div>
     <div class="navigator-scopes" role="tablist" aria-label="筛选范围"></div>

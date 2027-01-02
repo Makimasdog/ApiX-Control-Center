@@ -251,7 +251,8 @@ h1, h2, h3 { font-weight: 600; }
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .page-intro .card-actions, .overview-header-actions { flex: none; }
-.page-intro > label { align-self: flex-end; }
+.page-intro > label, .page-intro > .settings-theme-palette-open { align-self: flex-end; }
+.page-intro > .settings-theme-palette-open { margin-bottom: 1px; }
 .page-intro .card-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .page-intro #settings-notice:empty { display: none; }
 .section-block { margin-top: var(--s-5); }
