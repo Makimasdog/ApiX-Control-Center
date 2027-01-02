@@ -1208,7 +1208,7 @@ body[data-workspace-view="IDE"] {
   /* 窄屏折叠高级选项时只收起次要控件，发送按钮必须留在输入区内可点。 */
   #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] { display: flex; flex-direction: column; align-items: stretch; }
   #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] > :not(.assistant-compose-toolbar),
-  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] :is(#assistant-model, #assistant-handoff-btn, #assistant-context-pill) { display: none !important; }
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] :is(.assistant-compose-mode, #assistant-model, #assistant-handoff-btn, #assistant-context-pill) { display: none !important; }
   #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] .assistant-compose-toolbar,
   #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] .assistant-compose-actions {
     display: flex !important; width: 100%; min-width: 0; justify-content: flex-end; padding-top: 0; border-top: 0;
