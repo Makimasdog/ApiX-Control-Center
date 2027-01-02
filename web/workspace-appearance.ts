@@ -82,8 +82,8 @@ const HEX_RX = /^#[0-9a-fA-F]{6}$/;
 const MAX_IMPORT_LENGTH = 20000;
 
 export const THEMES: Record<AppearanceTheme, ThemePalette> = {
-  light: {name: '极简白', dark: false, bg: '#f6f7f9', panel: '#ffffff', panel2: '#f1f3f7', panel3: '#e8ecf3', border: '#e4e8ef', border2: '#d5dbe5', text: '#151a21', text2: '#59636f', text3: '#67707e', accent: '#3b62f0', ok: '#0f8a57', warn: '#986111', danger: '#c93a3a', info: '#2f7ede'},
-  graphite: {name: '石墨黑', dark: true, bg: '#0f1115', panel: '#16191f', panel2: '#1c2027', panel3: '#232830', border: '#262c35', border2: '#343c47', text: '#e8ecf2', text2: '#9aa5b5', text3: '#7f8b9b', accent: '#655cf0', ok: '#42c08d', warn: '#e0a44f', danger: '#ef6b6b', info: '#5b9bff'},
+  light: {name: '极简白', dark: false, bg: '#e9ebef', panel: '#fbfbfc', panel2: '#f1f3f7', panel3: '#e3e8f0', border: '#d9dde5', border2: '#c6cdd8', text: '#24272e', text2: '#5c6370', text3: '#646c79', accent: '#2b66d2', ok: '#14785b', warn: '#9a6200', danger: '#c2373a', info: '#2b66d2'},
+  graphite: {name: '石墨黑', dark: true, bg: '#15171c', panel: '#1b1e24', panel2: '#23272e', panel3: '#2b3039', border: '#2b3039', border2: '#404854', text: '#d4d8df', text2: '#a5adb9', text3: '#959ca8', accent: '#78aef2', ok: '#5fbfa0', warn: '#e2ba6a', danger: '#f07f7f', info: '#72a7ec'},
   midnight: {name: '午夜蓝', dark: true, bg: '#0a1220', panel: '#101a2c', panel2: '#152036', panel3: '#1b2842', border: '#22304a', border2: '#2e3f5d', text: '#e6eefb', text2: '#9fb0c9', text3: '#8294ae', accent: '#3163e0', ok: '#3fbd92', warn: '#dda94f', danger: '#e8697a', info: '#4f9cf0'},
   matcha: {name: '抹茶绿', dark: false, bg: '#f4f7f1', panel: '#ffffff', panel2: '#eef3e9', panel3: '#e4ecdd', border: '#e0e8d8', border2: '#cdd8c3', text: '#1b251a', text2: '#4f5c49', text3: '#66725e', accent: '#2c7a4e', ok: '#26774a', warn: '#8f6413', danger: '#bf4040', info: '#2f74b3'},
   mocha: {name: '暖咖', dark: false, bg: '#f8f3ec', panel: '#fffdfa', panel2: '#f3ebdf', panel3: '#ece1d2', border: '#e7dbca', border2: '#d8c8b2', text: '#2a2018', text2: '#6a5a4b', text3: '#786856', accent: '#a2561f', ok: '#4a7740', warn: '#855e12', danger: '#b8412f', info: '#2f6f97'},

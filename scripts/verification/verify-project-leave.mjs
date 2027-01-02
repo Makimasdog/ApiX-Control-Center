@@ -31,7 +31,7 @@ try {
   await input.fill('项目一草稿 ');
   await page.keyboard.press('Alt+4');
   await page.locator('[data-tree-file="one.txt"]').click();
-  await page.locator('[data-editor-primary] .monaco-editor').first().click();
+  await page.locator('[data-editor-primary] [data-winc-input]').first().click();
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText(' unsaved');
   const dirty = page.locator('[data-tab="file:one.txt"] .workspace-tab-dirty');

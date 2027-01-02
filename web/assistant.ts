@@ -515,7 +515,11 @@ function showWelcome(){
   const options=starters.map(([icon,title],i)=>html`<button type="button" data-starter="${i}"><svg class="icon" aria-hidden="true"><use href="#icon-${icon}"/></svg>${title}</button>`).join('');
   box.innerHTML=projectId
     ? '<div class="assistant-welcome"><h1>从哪里开始？</h1><p>描述任务，或选择一个起点填入草稿。确认后再发送。</p><div class="starter-actions">'+options+'</div><p role="status"></p></div>'
-    : '<div class="assistant-welcome"><h1>添加第一个项目</h1><p>选择本地目录或创建新目录，让智能体在指定位置工作。也可以直接开始通用对话。</p><button class="primary-button" type="button" data-create-project>添加项目</button></div>';
+    : `<div class="assistant-welcome project-welcome">
+        <h1><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>添加第一个项目</h1>
+        <p>选择本地目录或新建目录。只想聊天？直接在下方输入。</p>
+        <button class="primary-button" type="button" data-create-project><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加项目</button>
+      </div>`;
   const hint=document.createElement('p');
   hint.dataset.modelSetup='';
   hint.innerHTML='首次提问前，请先为 ApiX 选择供应商并应用模型。只读限制项目写入，模型调用仍可能收费。 <button type="button" class="outline-button">配置模型</button>';

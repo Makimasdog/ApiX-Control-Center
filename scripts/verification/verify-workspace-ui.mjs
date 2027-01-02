@@ -157,6 +157,8 @@ try {
     await loc('#confirm-dialog').waitFor();
     assert((await loc('#confirm-message').innerText()).includes(prompt));
     await loc('#confirm-cancel').click();
+    // 下一轮检查外观提示前，让本轮取消审批的反馈自然结束。
+    await loc('#toast.show').filter({hasText:'已取消审批，未提交'}).waitFor({state:'detached'});
     await switchProject(other.id);
     await loc('#ws-side-project-name').filter({hasText:'只读验收'}).waitFor();
     await card.waitFor({state:'detached'});
@@ -227,6 +229,9 @@ try {
   await loc('#assistant-agent-hint').filter({hasText:'审批'}).waitFor();
   const secondPrompt = '仅创建待审任务，不执行';
   await input.fill(secondPrompt);
+  // 两个发送入口都有启动前确认，后续审批仍由隔离项目的权限决定。
+  page.on('dialog', dialog => dialog.type()==='confirm' && dialog.message().startsWith('启动前确认')
+    ? dialog.accept() : dialog.dismiss());
   await input.press('Enter');
   await loc('#page-workspace.active-page').waitFor();
   // 主输入框选外部 Agent 的默认新消息与外部直聊页共用独立消息链：不派单、不进看板，审批仍生效。

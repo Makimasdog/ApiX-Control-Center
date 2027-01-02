@@ -1,15 +1,10 @@
 import { html } from './html.js';
 import { sceneStore } from './workspace-continuity.js';
 import { mountFileReader, readerKindFromPath } from './file-reader.js';
-import {
-  languageFromPath,
-  loadMonaco,
-  readEditorFontOptions,
-  type MonacoApi,
-  type MonacoDecorationsCollection,
-  type MonacoEditorInstance,
-  type MonacoModel,
-} from './monaco-loader.js';
+import { languageFromPath, readEditorFontOptions } from './monaco-loader.js';
+import { createMonacoSurface } from './monaco-surface.js';
+import { createWincSurface } from './winc-surface.js';
+import type { EditorGitMarkers, EditorSurface, EditorRange, SurfaceKind } from './editor-surface.js';
 
 export type EditorFilePayload = {
   path: string;
@@ -50,7 +45,6 @@ type EditorBuffer = {
   binary: boolean;
   size: number;
   mtimeMs?: number;
-  model: MonacoModel | null;
   pendingContent: string;
   viewState: unknown;
   conflict: { message: string; currentVersion: string; currentContent: string } | null;
@@ -104,6 +98,7 @@ export type ProjectEditorController = {
   clearProject(projectId: string): void;
   getActivePath(): string;
   refreshGitMarkers(): Promise<void>;
+  setIde(enabled: boolean): Promise<void>;
   dispose(): void;
 };
 
@@ -165,7 +160,7 @@ export function mountProjectEditor(
     <div class="editor-history-panel" data-editor-history-panel hidden role="region" aria-label="选区 Git 历史"></div>
     <div class="editor-panes" data-editor-panes>
       <div class="editor-pane is-primary" data-editor-primary>
-        <div class="editor-monaco-host" data-monaco-primary></div>
+        <div class="editor-surface-host" data-editor-surface-primary></div>
         <div class="editor-reader-mount" data-editor-reader-mount hidden></div>
         <div class="editor-overlay" data-editor-overlay hidden></div>
       </div>
@@ -176,7 +171,7 @@ export function mountProjectEditor(
             <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
           </button>
         </div>
-        <div class="editor-monaco-host" data-monaco-secondary></div>
+        <div class="editor-surface-host" data-editor-surface-secondary></div>
       </div>
     </div>
   `;
@@ -197,17 +192,24 @@ export function mountProjectEditor(
   const selLabelEl = host.querySelector<HTMLElement>('[data-editor-selection-label]')!;
   const historyPanelEl = host.querySelector<HTMLElement>('[data-editor-history-panel]')!;
   const panesEl = host.querySelector<HTMLElement>('[data-editor-panes]')!;
-  const primaryMount = host.querySelector<HTMLElement>('[data-monaco-primary]')!;
+  const primaryMount = host.querySelector<HTMLElement>('[data-editor-surface-primary]')!;
   const overlayEl = host.querySelector<HTMLElement>('[data-editor-overlay]')!;
   const secondaryPane = host.querySelector<HTMLElement>('[data-editor-secondary]')!;
   const splitPathEl = host.querySelector<HTMLElement>('[data-split-path]')!;
-  const secondaryMount = host.querySelector<HTMLElement>('[data-monaco-secondary]')!;
+  const secondaryMount = host.querySelector<HTMLElement>('[data-editor-surface-secondary]')!;
 
-  let monaco: MonacoApi | null = null;
-  let primaryEditor: MonacoEditorInstance | null = null;
-  let secondaryEditor: MonacoEditorInstance | null = null;
-  let primaryDecorations: MonacoDecorationsCollection | null = null;
+  type Pane = {
+    surface: EditorSurface;
+    key: string;
+    applying: boolean;
+  };
+  type PaneBinding = { surfaceKind: SurfaceKind; pane: Pane };
+  let surfaceKind: SurfaceKind = 'monaco';
+  let surfaceGen = 0;
+  let primary: PaneBinding | null = null;
+  let secondary: PaneBinding | null = null;
   let wordWrap = false;
+  let applyingBuffer = false;
   const reader = mountFileReader(readerMount, {
     onStatus: message => options.onStatus?.(message),
   });
@@ -225,7 +227,6 @@ export function mountProjectEditor(
   let historyGen = 0;
 
   const buffers = new Map<string, EditorBuffer>();
-  const modelListeners = new Map<string, { dispose(): void }>();
 
   const beforeUnload = (event: BeforeUnloadEvent) => {
     if (getDirtyPaths().length > 0) {
@@ -236,8 +237,8 @@ export function mountProjectEditor(
   window.addEventListener('beforeunload', beforeUnload);
 
   const resizeObserver = new ResizeObserver(() => {
-    primaryEditor?.layout();
-    if (splitOpen) secondaryEditor?.layout();
+    primary?.pane.surface.layout();
+    if (splitOpen) secondary?.pane.surface.layout();
   });
   resizeObserver.observe(panesEl);
 
@@ -306,11 +307,10 @@ export function mountProjectEditor(
     bannerEl.textContent = '';
   }
 
-  function formatSelectionSnippet(actionId: SelectionActionKind, editor: MonacoEditorInstance, buf: EditorBuffer): string | null {
-    const sel = editor.getSelection();
-    const model = editor.getModel();
-    if (!sel || !model || sel.isEmpty()) return null;
-    const code = model.getValueInRange(sel);
+  function formatSelectionSnippet(actionId: SelectionActionKind, surface: EditorSurface, buf: EditorBuffer): string | null {
+    const sel = surface.getSelection();
+    if (!sel || sel.isEmpty()) return null;
+    const code = sel.getText();
     if (!code.trim()) return null;
     const action = SELECTION_ACTIONS.find(item => item.id === actionId) ?? SELECTION_ACTIONS[4]!;
     const rangeLabel = sel.startLineNumber === sel.endLineNumber
@@ -362,10 +362,10 @@ export function mountProjectEditor(
     historyPanelEl.innerHTML = header + `<div class="editor-history-list" data-editor-history-list>${items}</div>`;
   }
 
-  async function viewSelectionGitHistory(sourceEditor?: MonacoEditorInstance): Promise<void> {
-    const editor = sourceEditor ?? primaryEditor;
+  async function viewSelectionGitHistory(sourceSurface?: EditorSurface): Promise<void> {
+    const surface = sourceSurface ?? primary?.pane.surface;
     const buf = getActiveBuffer();
-    if (!editor || !buf) return;
+    if (!surface || !buf) return;
     if (buf.sensitive) {
       historyPanelEl.hidden = false;
       historyPanelEl.innerHTML =
@@ -373,7 +373,7 @@ export function mountProjectEditor(
         `<p class="editor-history-empty" data-editor-history-empty>敏感文件受保护，禁止查看 Git 历史</p>`;
       return;
     }
-    const sel = editor.getSelection();
+    const sel = surface.getSelection();
     const startLine = sel ? sel.startLineNumber : 1;
     const endLine = sel ? sel.endLineNumber : startLine;
     const gen = ++historyGen;
@@ -394,15 +394,15 @@ export function mountProjectEditor(
     }
   }
 
-  function sendSelectionAction(actionId: SelectionActionKind, sourceEditor?: MonacoEditorInstance): void {
+  function sendSelectionAction(actionId: SelectionActionKind, sourceSurface?: EditorSurface): void {
     if (actionId === 'history') {
-      void viewSelectionGitHistory(sourceEditor);
+      void viewSelectionGitHistory(sourceSurface);
       return;
     }
-    const editor = sourceEditor ?? primaryEditor;
+    const surface = sourceSurface ?? primary?.pane.surface;
     const buf = getActiveBuffer();
-    if (!editor || !buf || buf.sensitive) return;
-    const snippet = formatSelectionSnippet(actionId, editor, buf);
+    if (!surface || !buf || buf.sensitive) return;
+    const snippet = formatSelectionSnippet(actionId, surface, buf);
     if (!snippet) return;
     const label = SELECTION_ACTIONS.find(item => item.id === actionId)?.label ?? '加入对话草稿';
     options.onInsertDraft?.(snippet, label);
@@ -411,7 +411,7 @@ export function mountProjectEditor(
 
   function syncSelectionBar(): void {
     const buf = getActiveBuffer();
-    const sel = primaryEditor?.getSelection();
+    const sel = primary?.pane.surface.getSelection();
     if (!buf || buf.sensitive || !sel || sel.isEmpty()) {
       selBarEl.hidden = true;
       return;
@@ -421,88 +421,102 @@ export function mountProjectEditor(
     selBarEl.hidden = false;
   }
 
-  function bindEditorActions(editor: MonacoEditorInstance, api: MonacoApi): void {
-    SELECTION_ACTIONS.forEach((action, index) => {
-      editor.addAction({
-        id: `apix.selection.${action.id}`,
-        label: `ApiX：${action.label}`,
-        contextMenuGroupId: 'apix',
-        contextMenuOrder: index + 1,
-        precondition: 'editorHasSelection',
-        run(ed) {
-          sendSelectionAction(action.id, ed);
-        },
-      });
-    });
-    editor.addAction({
-      id: 'apix.file.save',
-      label: 'ApiX：保存文件',
-      keybindings: [api.KeyMod.CtrlCmd | api.KeyCode.KeyS],
-      run() {
-        void saveActive();
-      },
-    });
-  }
-
-  async function ensureMonaco(): Promise<{ api: MonacoApi; editor: MonacoEditorInstance }> {
-    if (monaco && primaryEditor) return { api: monaco, editor: primaryEditor };
-    const api = await loadMonaco();
-    if (disposed) throw new Error('编辑器已销毁');
-    monaco = api;
+  async function createPane(mount: HTMLElement, secondary = false): Promise<Pane> {
     const font = readEditorFontOptions();
-    primaryEditor = api.editor.create(primaryMount, {
-      theme: 'apix-dynamic',
-      fontFamily: font.fontFamily,
-      fontSize: font.fontSize,
-      automaticLayout: false,
-      folding: true,
-      showFoldingControls: 'mouseover',
-      lineNumbers: 'on',
-      minimap: { enabled: window.innerWidth >= 1024 },
-      wordWrap: wordWrap ? 'on' : 'off',
-      scrollBeyondLastLine: false,
-      renderLineHighlight: 'line',
-      bracketPairColorization: { enabled: true },
-      tabSize: 2,
-    });
-    primaryDecorations = primaryEditor.createDecorationsCollection([]);
-    const editor = primaryEditor;
-    const remember = () => {
-      const buf = getActiveBuffer();
-      const pos = editor.getPosition();
-      if (pos && buf && buf.model === editor.getModel()) {
-        sceneStore.saveCursor(buf.projectId, buf.path, pos.lineNumber, pos.column, editor.getScrollTop());
-      }
+    const hooks = {
+      selectionActions: SELECTION_ACTIONS.map(action => ({ id: action.id, label: action.label })),
+      onSelectionAction: (id: string) => sendSelectionAction(id as SelectionActionKind),
+      onSave: () => {
+        const buf = secondary ? buffers.get(secondaryKey) : getActiveBuffer();
+        void saveBuffer(buf, false);
+      },
     };
-    editor.onDidChangeCursorSelection(() => { syncSelectionBar(); remember(); });
-    editor.onDidScrollChange(remember);
-    bindEditorActions(primaryEditor, api);
-    return { api, editor: primaryEditor };
-  }
-
-  function createBufferModel(api: MonacoApi, buf: EditorBuffer): MonacoModel {
-    const uri = api.Uri.parse(`apix://${encodeURIComponent(buf.projectId)}/${buf.path.split('/').map(encodeURIComponent).join('/')}`);
-    const model = api.editor.createModel(buf.pendingContent, buf.language, uri);
-    const key = bufferKey(buf.projectId, buf.path);
-    modelListeners.get(key)?.dispose();
-    const sub = model.onDidChangeContent(() => {
-      const value = model.getValue();
-      const nextDirty = !buf.readOnly && value !== buf.savedContent;
+    const surface = surfaceKind === 'winc'
+      ? createWincSurface(mount, { ...font, onSave: hooks.onSave })
+      : await createMonacoSurface(mount, font, hooks);
+    const pane: Pane = { surface, key: '', applying: false };
+    const rememberCursor = () => {
+      const buf = getActiveBuffer();
+      const sel = surface.getSelection();
+      if (buf && sel) sceneStore.saveCursor(buf.projectId, buf.path, sel.startLineNumber, sel.startColumn, surface.getScrollTop());
+    };
+    surface.onDidChangeContent(() => {
+      if (applyingBuffer || pane.applying) return;
+      const buf = buffers.get(pane.key);
+      if (!buf) return;
+      buf.pendingContent = surface.getValue();
+      const nextDirty = !buf.readOnly && buf.pendingContent !== buf.savedContent;
       if (buf.dirty !== nextDirty) {
         buf.dirty = nextDirty;
         options.onDirtyChange?.(buf.path, nextDirty);
       }
-      if (key === activeKey) updateHeader();
+      if (pane === primary?.pane) updateHeader();
     });
-    modelListeners.set(key, sub);
-    buf.model = model;
-    return model;
+    surface.onDidChangeCursorSelection(() => {
+      if (pane === primary?.pane) {
+        syncSelectionBar();
+        rememberCursor();
+      }
+    });
+    surface.onDidScrollChange(() => {
+      if (pane === primary?.pane) rememberCursor();
+    });
+    return pane;
+  }
+
+  async function ensurePane(mount: HTMLElement, isSecondary = false): Promise<Pane | null> {
+    const wanted = surfaceKind;
+    if (isSecondary) {
+      if (secondary?.surfaceKind === wanted) return secondary.pane;
+      secondary?.pane.surface.dispose();
+      secondary = null;
+      const pane = await createPane(mount, true);
+      if (disposed || wanted !== surfaceKind) { pane.surface.dispose(); return null; }
+      secondary = { surfaceKind, pane };
+      return pane;
+    }
+    if (primary?.surfaceKind === wanted) return primary.pane;
+    primary?.pane.surface.dispose();
+    primary = null;
+    const pane = await createPane(mount, false);
+    if (disposed || wanted !== surfaceKind) { pane.surface.dispose(); return null; }
+    primary = { surfaceKind, pane };
+    return pane;
+  }
+
+  function bindBuffer(pane: Pane, buf: EditorBuffer, jump?: { line?: number; column?: number; endColumn?: number }): void {
+    pane.applying = true;
+    applyingBuffer = true;
+    const surface = pane.surface;
+    surface.setValue(buf.pendingContent);
+    surface.setLanguage(buf.language);
+    surface.setReadOnly(buf.readOnly);
+    surface.setWrap(wordWrap);
+    surface.setGitMarkers(null);
+    pane.key = bufferKey(buf.projectId, buf.path);
+    if (!jump?.line) surface.restoreViewState(buf.viewState);
+    if (jump?.line && jump.line > 0) {
+      const col = jump.column ?? 1;
+      const endCol = jump.endColumn ?? col;
+      surface.setSelection({
+        startLineNumber: jump.line,
+        startColumn: col,
+        endLineNumber: jump.line,
+        endColumn: endCol,
+      });
+      surface.revealLine(jump.line);
+    }
+    pane.applying = false;
+    applyingBuffer = false;
+    syncSelectionBar();
+    void refreshGitMarkers();
   }
 
   async function refreshGitMarkers(): Promise<void> {
     const buf = getActiveBuffer();
-    if (!buf || !primaryEditor || !monaco || !primaryDecorations || buf.sensitive || buf.binary) {
-      primaryDecorations?.clear();
+    const surface = primary?.pane.surface;
+    if (!buf || !surface || buf.sensitive || buf.binary) {
+      surface?.setGitMarkers(null);
       return;
     }
     const gen = ++markerGen;
@@ -512,28 +526,8 @@ export function mountProjectEditor(
       );
       if (!res.ok) return;
       const markers = (await res.json()) as GitMarkersPayload;
-      if (gen !== markerGen || bufferKey(buf.projectId, buf.path) !== activeKey || !monaco) return;
-      const RangeCtor = monaco.Range;
-      const decorations: Array<{ range: unknown; options: Record<string, unknown> }> = [];
-      for (const item of markers.added ?? []) {
-        decorations.push({
-          range: new RangeCtor(item.startLine, 1, item.endLine, 1),
-          options: { isWholeLine: true, linesDecorationsClassName: 'apix-git-added' },
-        });
-      }
-      for (const item of markers.modified ?? []) {
-        decorations.push({
-          range: new RangeCtor(item.startLine, 1, item.endLine, 1),
-          options: { isWholeLine: true, linesDecorationsClassName: 'apix-git-modified' },
-        });
-      }
-      for (const item of markers.deleted ?? []) {
-        decorations.push({
-          range: new RangeCtor(item.line, 1, item.line, 1),
-          options: { isWholeLine: true, linesDecorationsClassName: 'apix-git-deleted' },
-        });
-      }
-      primaryDecorations.set(decorations);
+      if (gen !== markerGen || bufferKey(buf.projectId, buf.path) !== activeKey || primary?.pane.surface !== surface) return;
+      surface.setGitMarkers(markers as EditorGitMarkers);
     } catch {
       /* ignore marker failures in offline/non-git repos */
     }
@@ -556,8 +550,11 @@ export function mountProjectEditor(
         existing.sensitive = Boolean(payload.sensitive);
         existing.binary = payload.binary;
         existing.conflict = null;
-        if (existing.model && existing.model.getValue() !== payload.content) {
-          existing.model.setValue(payload.content);
+        if (primary?.pane.key === key && primary.pane.surface.getValue() !== payload.content) {
+          primary.pane.surface.setValue(payload.content);
+        }
+        if (secondary?.pane.key === key && secondary.pane.surface.getValue() !== payload.content) {
+          secondary.pane.surface.setValue(payload.content);
         }
       }
       return existing;
@@ -575,7 +572,6 @@ export function mountProjectEditor(
       binary: payload.binary,
       size: payload.size,
       mtimeMs: payload.mtimeMs,
-      model: null,
       pendingContent: payload.content,
       viewState: null,
       conflict: null,
@@ -594,9 +590,9 @@ export function mountProjectEditor(
     payload: EditorFilePayload,
     jump?: { line?: number; column?: number; endColumn?: number },
   ): Promise<void> {
-    if (activeKey && primaryEditor) {
+    if (activeKey && primary) {
       const prev = buffers.get(activeKey);
-      if (prev) prev.viewState = primaryEditor.saveViewState();
+      if (prev) prev.viewState = primary.pane.surface.saveViewState();
     }
     const buf = upsertBuffer(projectId, payload);
     const nextKey = bufferKey(projectId, payload.path);
@@ -626,14 +622,13 @@ export function mountProjectEditor(
       overlayEl.hidden = true;
       overlayEl.textContent = '';
       readerMount.hidden = false;
-      const liveText = buf.model?.getValue() ?? buf.pendingContent;
       reader.setTarget({
         source: { type: 'workspace', projectId: buf.projectId, path: buf.path, version: buf.version },
         cacheKey: `${buf.version}:${buf.size}:${buf.mtimeMs ?? 0}`,
         showDiff: false,
         defaultMode: 'preview',
-        inlineText: kind === 'markdown' ? liveText : undefined,
-        inlineSvg: kind === 'svg' ? liveText : undefined,
+        inlineText: kind === 'markdown' ? buf.pendingContent : undefined,
+        inlineSvg: kind === 'svg' ? buf.pendingContent : undefined,
       });
       selBarEl.hidden = true;
       return;
@@ -652,55 +647,16 @@ export function mountProjectEditor(
     overlayEl.hidden = true;
     overlayEl.textContent = '';
 
-    const { api, editor } = await ensureMonaco();
-    if (bufferKey(buf.projectId, buf.path) !== activeKey) return;
-    const saved = !buf.model && !jump?.line ? sceneStore.cursor(buf.projectId, buf.path) : undefined;
-    const model = buf.model ?? createBufferModel(api, buf);
-    editor.setModel(model);
-    editor.updateOptions({ readOnly: buf.readOnly });
-    if (buf.viewState) editor.restoreViewState(buf.viewState);
-    if (jump?.line && jump.line > 0) {
-      const col = jump.column ?? 1;
-      const endCol = jump.endColumn ?? col;
-      editor.setSelection({
-        startLineNumber: jump.line,
-        startColumn: col,
-        endLineNumber: jump.line,
-        endColumn: endCol,
-      });
-      editor.revealLineInCenter(jump.line);
-    }
-    editor.layout();
+    const pane = primary?.surfaceKind === surfaceKind ? primary.pane : await ensurePane(primaryMount);
+    if (!pane || bufferKey(buf.projectId, buf.path) !== activeKey) return;
+    const saved = !buf.viewState && !jump?.line ? sceneStore.cursor(buf.projectId, buf.path) : undefined;
+    bindBuffer(pane, buf, jump);
     if (saved) {
-      const line = Math.min(saved.line, model.getLineCount());
-      editor.setSelection({startLineNumber:line, endLineNumber:line, startColumn:saved.column, endColumn:saved.column});
-      editor.setScrollTop(saved.top);
+      const line = Math.min(saved.line, buf.pendingContent.split('\n').length);
+      pane.surface.setSelection({ startLineNumber: line, endLineNumber: line, startColumn: saved.column, endColumn: saved.column });
+      pane.surface.setScrollTop(saved.top);
     }
-    syncSelectionBar();
-    void refreshGitMarkers();
-  }
-
-  async function ensureSecondaryEditor(): Promise<MonacoEditorInstance> {
-    const { api } = await ensureMonaco();
-    if (!secondaryEditor) {
-      const font = readEditorFontOptions();
-      secondaryEditor = api.editor.create(secondaryMount, {
-        theme: 'apix-dynamic',
-        fontFamily: font.fontFamily,
-        fontSize: font.fontSize,
-        automaticLayout: false,
-        folding: true,
-        showFoldingControls: 'mouseover',
-        lineNumbers: 'on',
-        minimap: { enabled: false },
-        wordWrap: wordWrap ? 'on' : 'off',
-        scrollBeyondLastLine: false,
-        bracketPairColorization: { enabled: true },
-        tabSize: 2,
-      });
-      bindEditorActions(secondaryEditor, api);
-    }
-    return secondaryEditor;
+    pane.surface.layout();
   }
 
   async function openSplit(projectId: string, payload: EditorFilePayload): Promise<void> {
@@ -717,13 +673,11 @@ export function mountProjectEditor(
     splitPathEl.textContent = payload.path;
     splitPathEl.title = payload.path;
 
-    const { api } = await ensureMonaco();
-    const editor = await ensureSecondaryEditor();
-    const model = buf.model ?? createBufferModel(api, buf);
-    editor.setModel(model);
-    editor.updateOptions({ readOnly: buf.readOnly });
-    primaryEditor?.layout();
-    editor.layout();
+    const pane = await ensurePane(secondaryMount, true);
+    if (!pane || !splitOpen || secondaryKey !== bufferKey(projectId, payload.path)) return;
+    bindBuffer(pane, buf);
+    primary?.pane.surface.layout();
+    pane.surface.layout();
   }
 
   function closeSplit(): void {
@@ -732,7 +686,7 @@ export function mountProjectEditor(
     panesEl.classList.remove('is-split');
     secondaryPane.hidden = true;
     splitBtn.setAttribute('aria-pressed', 'false');
-    primaryEditor?.layout();
+    primary?.pane.surface.layout();
   }
 
   function toggleSplit(): boolean {
@@ -747,16 +701,30 @@ export function mountProjectEditor(
       name: buf.path.split('/').pop() ?? buf.path,
       ext: '',
       size: buf.size,
-      lines: buf.model?.getLineCount() ?? 0,
+      lines: buf.pendingContent.split('\n').length,
       binary: buf.binary,
       truncated: false,
       sensitive: buf.sensitive,
       readOnly: buf.readOnly,
       readonlyReason: buf.readonlyReason,
       version: buf.version,
-      content: buf.model?.getValue() ?? buf.pendingContent,
+      content: buf.pendingContent,
     });
     return true;
+  }
+
+  function bufferContent(buf: EditorBuffer): string {
+    const key = bufferKey(buf.projectId, buf.path);
+    if (primary?.pane.key === key) return primary.pane.surface.getValue();
+    if (secondary?.pane.key === key) return secondary.pane.surface.getValue();
+    return buf.pendingContent;
+  }
+
+  function setBufferContent(buf: EditorBuffer, content: string): void {
+    buf.pendingContent = content;
+    const key = bufferKey(buf.projectId, buf.path);
+    if (primary?.pane.key === key) primary.pane.surface.setValue(content);
+    if (secondary?.pane.key === key) secondary.pane.surface.setValue(content);
   }
 
   function saveActive(force = false): Promise<boolean> {
@@ -765,7 +733,7 @@ export function mountProjectEditor(
 
   async function saveDirty(projectId: string): Promise<boolean> {
     const pending = [...buffers.values()].filter(buf => buf.projectId === projectId && buf.dirty);
-    if (pending.some(buf => buf.readOnly || buf.sensitive || buf.binary || !buf.model || buf.conflict)) return false;
+    if (pending.some(buf => buf.readOnly || buf.sensitive || buf.binary || buf.conflict)) return false;
     for (const buf of pending) {
       if (buf.dirty && !await saveBuffer(buf, false)) return false;
     }
@@ -773,10 +741,10 @@ export function mountProjectEditor(
   }
 
   async function saveBuffer(buf: EditorBuffer | undefined, force: boolean): Promise<boolean> {
-    if (!buf || buf.readOnly || buf.sensitive || buf.binary || !buf.model) return false;
+    if (!buf || buf.readOnly || buf.sensitive || buf.binary) return false;
     if (buf.saveState === 'saving') return false;
     const key = bufferKey(buf.projectId, buf.path);
-    const content = buf.model.getValue();
+    const content = bufferContent(buf);
     buf.saveState = 'saving';
     updateHeader();
     try {
@@ -805,7 +773,7 @@ export function mountProjectEditor(
       buf.savedContent = content;
       buf.version = data.version;
       buf.size = data.size ?? content.length;
-      buf.dirty = buf.model.getValue() !== content;
+      buf.dirty = bufferContent(buf) !== content;
       buf.conflict = null;
       options.onDirtyChange?.(buf.path, buf.dirty);
       buf.saveState = 'saved';
@@ -830,14 +798,14 @@ export function mountProjectEditor(
       return;
     }
     const version = buf.version;
-    const content = buf.model?.getValue();
+    const content = bufferContent(buf);
     try {
       const res = await fetch(
         `/api/projects/${encodeURIComponent(buf.projectId)}/files/content?path=${encodeURIComponent(buf.path)}`,
       );
       const data = (await res.json()) as EditorFilePayload & { error?: string };
       const active = getActiveBuffer();
-      if (active !== buf || active.saveState === 'saving' || buf.version !== version || buf.model?.getValue() !== content) return;
+      if (active !== buf || active.saveState === 'saving' || buf.version !== version || bufferContent(buf) !== content) return;
       if (!res.ok) throw new Error(data.error ?? '重新加载失败');
       buf.saveState = undefined;
       buf.savedContent = data.content;
@@ -846,7 +814,7 @@ export function mountProjectEditor(
       buf.size = data.size;
       buf.dirty = false;
       buf.conflict = null;
-      if (buf.model) buf.model.setValue(data.content);
+      setBufferContent(buf, data.content);
       options.onDirtyChange?.(buf.path, false);
       if (!buf.sensitive && (buf.binary || isTextPreviewActive(readerKindFromPath(buf.path)))) {
         await openFile(buf.projectId, data);
@@ -885,13 +853,19 @@ export function mountProjectEditor(
 
   function discardBuffer(projectId: string, path: string): void {
     const key = bufferKey(projectId, path);
-    const buf = buffers.get(key);
-    if (!buf) return;
-    modelListeners.get(key)?.dispose();
-    modelListeners.delete(key);
-    if (primaryEditor?.getModel() === buf.model) primaryEditor?.setModel(null);
-    if (secondaryEditor?.getModel() === buf.model) secondaryEditor?.setModel(null);
-    buf.model?.dispose();
+    if (!buffers.has(key)) return;
+    if (primary?.pane.key === key) {
+      primary.pane.key = '';
+      primary.pane.applying = true;
+      primary.pane.surface.clear();
+      primary.pane.applying = false;
+    }
+    if (secondary?.pane.key === key) {
+      secondary.pane.key = '';
+      secondary.pane.applying = true;
+      secondary.pane.surface.clear();
+      secondary.pane.applying = false;
+    }
     buffers.delete(key);
     options.onDirtyChange?.(path, false);
     if (activeKey === key) {
@@ -914,13 +888,12 @@ export function mountProjectEditor(
     for (const [oldKey, buf] of updates) {
       const nextPath = buf.path === oldPath ? newPath : `${newPath}${buf.path.slice(oldPath.length)}`;
       buffers.delete(oldKey);
-      const sub = modelListeners.get(oldKey);
-      modelListeners.delete(oldKey);
       buf.path = nextPath;
       buf.language = languageFromPath(nextPath);
       const nextKey = bufferKey(projectId, nextPath);
       buffers.set(nextKey, buf);
-      if (sub) modelListeners.set(nextKey, sub);
+      if (primary?.pane.key === oldKey) primary.pane.key = nextKey;
+      if (secondary?.pane.key === oldKey) secondary.pane.key = nextKey;
       if (activeKey === oldKey) activeKey = nextKey;
       if (secondaryKey === oldKey) {
         secondaryKey = nextKey;
@@ -977,14 +950,14 @@ export function mountProjectEditor(
     if (target.closest('[data-editor-wrap]')) {
       wordWrap = !wordWrap;
       wrapBtn.setAttribute('aria-pressed', String(wordWrap));
-      primaryEditor?.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' });
-      secondaryEditor?.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' });
+      primary?.pane.surface.setWrap(wordWrap);
+      secondary?.pane.surface.setWrap(wordWrap);
       return;
     }
     if (target.closest('[data-editor-copy]')) {
       const buf = getActiveBuffer();
       if (!buf || buf.sensitive || buf.binary) return;
-      const text = buf.model?.getValue() ?? buf.pendingContent;
+      const text = bufferContent(buf);
       void navigator.clipboard?.writeText(text).then(() => {
         copyBtn.textContent = '已复制';
         setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
@@ -1001,6 +974,34 @@ export function mountProjectEditor(
     }
   });
 
+  async function setIde(enabled: boolean): Promise<void> {
+    const next: SurfaceKind = enabled ? 'winc' : 'monaco';
+    if (next === surfaceKind) return;
+    surfaceKind = next;
+    const gen = ++surfaceGen;
+    primary?.pane.surface.dispose();
+    primary = null;
+    primaryMount.innerHTML = '';
+    if (splitOpen) {
+      secondary?.pane.surface.dispose();
+      secondary = null;
+      secondaryMount.innerHTML = '';
+      const secBuf = buffers.get(secondaryKey);
+      if (secBuf && !secBuf.sensitive && !secBuf.binary) {
+        const pane = await ensurePane(secondaryMount, true);
+        if (!pane || gen !== surfaceGen || disposed) return;
+        bindBuffer(pane, secBuf);
+      }
+    }
+    const buf = getActiveBuffer();
+    if (!buf || buf.sensitive || buf.binary || primaryMount.hidden) return;
+    if (isTextPreviewActive(readerKindFromPath(buf.path))) return;
+    const pane = await ensurePane(primaryMount);
+    if (!pane || gen !== surfaceGen || disposed) return;
+    bindBuffer(pane, buf);
+    pane.surface.layout();
+  }
+
   return {
     openFile,
     openSplit,
@@ -1016,17 +1017,18 @@ export function mountProjectEditor(
     clearProject,
     getActivePath: () => getActiveBuffer()?.path ?? '',
     refreshGitMarkers,
+    setIde,
     dispose() {
       disposed = true;
+      surfaceGen++;
       reader.dispose();
       window.removeEventListener('beforeunload', beforeUnload);
       resizeObserver.disconnect();
-      for (const sub of modelListeners.values()) sub.dispose();
-      modelListeners.clear();
-      for (const buf of buffers.values()) buf.model?.dispose();
       buffers.clear();
-      primaryEditor?.dispose();
-      secondaryEditor?.dispose();
+      primary?.pane.surface.dispose();
+      secondary?.pane.surface.dispose();
+      primary = null;
+      secondary = null;
     },
   };
 }

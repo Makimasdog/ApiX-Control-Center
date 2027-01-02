@@ -48,6 +48,7 @@
     <script type="module" src="./dist/web/arena.js"></script>
     <script type="module" src="./agent-os.js"></script>
     <link rel="stylesheet" href="/team-autonomy.css">
+    <link rel="stylesheet" href="./shadcn-ui.css" />
   </head>
   <body data-workspace-view="A">
     <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -88,7 +89,7 @@
     <div class="app-shell">
       <button class="navigation-backdrop" id="navigation-backdrop" aria-label="点击遮罩关闭导航" hidden tabindex="-1"></button>
     <header class="workspace-toolbar">
-      <button type="button" class="icon-button" id="ws-navigation-toggle" aria-controls="main-navigation" aria-expanded="true" aria-label="收起左侧导航"><svg class="icon" aria-hidden="true"><use href="#icon-panel-left"/></svg></button>
+      <button type="button" class="icon-button" id="ws-navigation-toggle" aria-controls="main-navigation" aria-expanded="true" aria-keyshortcuts="Control+B Meta+B" aria-label="收起左侧导航"><svg class="icon" aria-hidden="true"><use href="#icon-panel-left"/></svg></button>
       <div class="topbar">
       <button class="icon-button navigation-toggle" id="navigation-toggle" aria-label="打开导航" aria-controls="main-navigation" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg></button>
       <div class="breadcrumb"><button type="button" class="sidebar-footer-pill is-project" id="sidebar-project-pill" title="进入项目管理"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="sidebar-project-pill-name">项目管理</span></button><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg><strong id="breadcrumb-page">对话</strong></div>
