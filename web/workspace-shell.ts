@@ -159,14 +159,13 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   element('ws-side-project-switch').onclick=()=>go('projects');
   // 窄屏把任务导航收进「更多」弹层，保证「验收」等入口不被裁切。
   const topbar=document.querySelector<HTMLElement>('.workspace-toolbar')!;
+  const topbarTaskPath=topbar.querySelector<HTMLElement>('.task-path')!;
   const moveTaskPath=(into:HTMLElement)=>{
-    for(const button of document.querySelectorAll<HTMLButtonElement>('[data-task-path]')){
-      if(button.closest('.task-path')?.parentElement!==topbar)continue;
+    for(const button of topbarTaskPath.querySelectorAll<HTMLButtonElement>(':scope > [data-task-path]')){
       button.dataset.taskPathMoved=button.dataset.taskPath;
       into.append(button);
     }
   };
-  const topbarTaskPath=topbar.querySelector<HTMLElement>('.task-path')!;
   overflowToggle.onclick=()=>{
     if(overflow.matches(':popover-open')){overflow.hidePopover();return;}
     moveTaskPath(overflow);
@@ -176,10 +175,11 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   overflow.addEventListener('beforetoggle',event=>{
     const toggle=event as ToggleEvent;
     overflowToggle.setAttribute('aria-expanded',String(toggle.newState==='open'));
-    if(toggle.newState==='closed'&&overflow.querySelector('[data-task-path]')){
+    if(toggle.newState==='closed'&&overflow.querySelector(':scope > [data-task-path]')){
       const active=document.activeElement;
       const shouldRestoreFocus=overflow.contains(active)||active===document.body;
-      topbar.insertBefore(topbarTaskPath,element('workspace-mode'));
+      if(topbarTaskPath.parentElement!==topbar)topbar.insertBefore(topbarTaskPath,element('workspace-mode'));
+      topbarTaskPath.append(...overflow.querySelectorAll<HTMLButtonElement>(':scope > [data-task-path]'));
       if(shouldRestoreFocus)overflowToggle.focus({preventScroll:true});
     }
   });
