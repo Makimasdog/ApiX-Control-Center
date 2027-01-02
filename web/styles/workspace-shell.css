@@ -1205,6 +1205,14 @@ body[data-workspace-view="IDE"] {
   #page-assistant .assistant-main:has(.assistant-welcome) .assistant-transcript-stage { min-height: 84px; flex: 1 1 auto; }
   #page-assistant .assistant-main:has(.assistant-welcome) .assistant-compose-wrap { flex: 0 0 auto; }
   #page-assistant .assistant-main:has(.assistant-welcome) .assistant-composer textarea { min-height: 36px; }
+  /* 窄屏折叠高级选项时只收起次要控件，发送按钮必须留在输入区内可点。 */
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] { display: flex; flex-direction: column; align-items: stretch; }
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] > :not(.assistant-compose-toolbar),
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] :is(#assistant-model, #assistant-handoff-btn, #assistant-context-pill) { display: none !important; }
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] .assistant-compose-toolbar,
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] .assistant-compose-actions {
+    display: flex !important; width: 100%; min-width: 0; justify-content: flex-end; padding-top: 0; border-top: 0;
+  }
   #page-assistant .assistant-main > .assistant-transcript-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   #page-assistant .assistant-main > .assistant-transcript-stage > .assistant-transcript { flex: 1 1 auto; min-height: 0; }
   #page-assistant .assistant-transcript-stage { padding-bottom: 12px; }

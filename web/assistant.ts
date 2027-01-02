@@ -1951,7 +1951,8 @@ function syncAdvancedFields(){
   const narrow=window.innerWidth<768;
   const collapsed=narrow&&advancedToggle.getAttribute('aria-expanded')!=='true';
   advancedToggleRow.hidden=!narrow;
-  advancedFields.hidden=collapsed;
+  advancedFields.hidden=false;
+  advancedFields.toggleAttribute('data-collapsed',collapsed);
   const telemetryEl=document.getElementById('assistant-telemetry');
   if(telemetryEl)telemetryEl.toggleAttribute('hidden',idle&&window.innerWidth>=768||collapsed);
 }
