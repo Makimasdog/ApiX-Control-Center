@@ -1216,9 +1216,9 @@ body[data-workspace-view="IDE"] {
   #page-assistant .assistant-main > .assistant-transcript-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   #page-assistant .assistant-main > .assistant-transcript-stage > .assistant-transcript { flex: 1 1 auto; min-height: 0; }
   #page-assistant .assistant-transcript-stage { padding-bottom: 12px; }
-  #page-assistant .assistant-main:has(> #assistant-scroll-bottom:not([hidden])) > .assistant-transcript-stage { padding-bottom: 40px; }
   #page-assistant .assistant-scroll-bottom {
-    position: absolute; right: 50%; transform: translateX(50%); bottom: 6px;
+    position: static; right: auto; bottom: auto; transform: none;
+    flex: none; align-self: center; margin: 2px auto 4px;
     display: block; width: fit-content; padding: 3px 10px; font-size: 11px; box-shadow: none;
   }
   #page-assistant .workspace-context { flex-wrap: wrap; gap: 4px 10px; }
