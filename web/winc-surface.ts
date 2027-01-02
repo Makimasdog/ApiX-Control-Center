@@ -277,6 +277,7 @@ export function createWincSurface(mount: HTMLElement, options: SurfaceOptions): 
     if (mod && event.key.toLowerCase() === 's') {
       event.preventDefault();
       for (const listener of saveListeners) listener();
+      options.onSave?.();
       return;
     }
     if (mod && event.key.toLowerCase() === 'f') {
@@ -288,6 +289,8 @@ export function createWincSurface(mount: HTMLElement, options: SurfaceOptions): 
     if (mod && event.key.toLowerCase() === 'g') {
       event.preventDefault();
       toggleFind(true, false);
+      queryInput.value = '';
+      countEl.textContent = '';
       queryInput.placeholder = '输入行号后回车跳转';
       queryInput.focus();
       return;

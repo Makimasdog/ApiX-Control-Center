@@ -59,6 +59,10 @@ try {
   await page.keyboard.press('Escape');
   assert(await loc('[data-winc-find]').isHidden());
   await editor.click();
+  await page.keyboard.press('Control+g');
+  assert.equal(await loc('[data-winc-query]').inputValue(),'','Ctrl+G 跳行不应残留上次查找词');
+  await page.keyboard.press('Escape');
+  await editor.click();
   await page.keyboard.press('Control+a');
   await click('[data-editor-sel-action="draft"]');
   const draft = await input.inputValue();
@@ -110,7 +114,9 @@ try {
   assert(await original.evaluate(el=>el===document.querySelector('[data-files-preview]')));
   assert(await terminal.isVisible());
   await loc('[data-winc-highlight]').filter({hasText:'unsaved'}).first().waitFor();
-  await click('[data-editor-save]:enabled');
+  await editor.click();
+  await page.keyboard.press('Control+s');
+  await loc('[data-tab="file:one.ts"] .workspace-tab-dirty').waitFor({state:'detached'});
   await loc('#ide-git-count').filter({hasText:'1'}).waitFor();
   await click('#ide-review');
   await loc('[data-wv-view="C"]').filter({hasText:'one.ts'}).waitFor();

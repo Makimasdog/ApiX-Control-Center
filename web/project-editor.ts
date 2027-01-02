@@ -432,7 +432,7 @@ export function mountProjectEditor(
       },
     };
     const surface = surfaceKind === 'winc'
-      ? createWincSurface(mount, font)
+      ? createWincSurface(mount, { ...font, onSave: hooks.onSave })
       : await createMonacoSurface(mount, font, hooks);
     const pane: Pane = { surface, key: '', applying: false };
     const rememberCursor = () => {

@@ -46,6 +46,7 @@ export type SurfaceKind = 'monaco' | 'winc';
 export type SurfaceOptions = {
   fontFamily: string;
   fontSize: number;
+  onSave?: () => void;
 };
 
 export const EMPTY_GIT_MARKERS: EditorGitMarkers = { added: [], modified: [], deleted: [] };
