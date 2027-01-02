@@ -267,7 +267,8 @@ export function mountProjectEditor(
     pathEl.title = buf.path;
     dirtyEl.hidden = !buf.dirty;
     readonlyEl.hidden = !buf.readOnly;
-    const parts = [buf.language, formatSize(buf.size)];
+    const shownSize=buf.dirty?new TextEncoder().encode(buf.pendingContent).length:buf.size;
+    const parts = [buf.language, formatSize(shownSize)];
     if (buf.saveState === 'saving') parts.push('保存中…');
     else if (buf.dirty) parts.push('未保存');
     else if (buf.saveState === 'saved') parts.push('已保存');

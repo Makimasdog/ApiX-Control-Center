@@ -209,6 +209,7 @@ export function createWincSurface(mount: HTMLElement, options: SurfaceOptions): 
     const matches = findMatches(queryInput.value);
     const current = matches.filter(index => index <= input.selectionStart).length;
     countEl.textContent = queryInput.value ? `${current}/${matches.length}` : '';
+    countEl.dataset.empty = String(Boolean(queryInput.value) && matches.length === 0);
   }
 
   function findNext(backward: boolean): void {
@@ -266,7 +267,7 @@ export function createWincSurface(mount: HTMLElement, options: SurfaceOptions): 
   }
 
   const onInput = () => emitContent();
-  const onSelect = () => emitSelection();
+  const onSelect = () => { updateFindCount(); emitSelection(); };
   const onScroll = () => {
     gutter.scrollTop = scroll.scrollTop;
     for (const listener of scrollListeners) listener();
