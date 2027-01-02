@@ -24,6 +24,13 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   const offlineDrill=document.getElementById('offline-drill-entry')!;
   const sidebarTeamDrawer=document.getElementById('sidebar-team-drawer')!;
   const overflow=document.getElementById('topbar-overflow')!;
+  const reportMode=()=>{
+    const narrow=window.innerWidth<768;
+    const simple=document.body.dataset.workspaceMode==='simple';
+    teamEntry.hidden=simple||narrow;
+    sidebarTeamDrawer.hidden=!simple&&narrow;
+    offlineDrill.hidden=narrow;
+  };
   const overflowToggle=document.createElement('button');
   overflowToggle.type='button';
   overflowToggle.id='workspace-overflow-toggle';
@@ -41,7 +48,7 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
     document.body.dataset.workspaceMode=mode;
     modeButton.textContent=simple?'专业模式':'简洁模式';
     modeButton.title=simple?'当前为简洁模式，切换到专业模式以显示全部工具':'当前为专业模式，切换到简洁模式';
-    if(typeof reportMode==='function')reportMode();
+    reportMode();
     try{localStorage.setItem(modeKey,mode);}catch{ /* 仅本页生效 */ }
   }
   const preference=localStorage.getItem(modeKey);
@@ -75,15 +82,7 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
     setCollapsed(collapsed);
     try{localStorage.setItem(navigationKey,String(collapsed));}catch{ /* 仅本页生效 */ }
   };
-  const reportMode=()=>{
-    const narrow=window.innerWidth<768;
-    const simple=document.body.dataset.workspaceMode==='simple';
-    teamEntry.hidden=simple||narrow;
-    sidebarTeamDrawer.hidden=!simple&&narrow;
-    offlineDrill.hidden=narrow;
-  };
   window.addEventListener('resize',reportMode);
-  reportMode();
 
   // 旧页面保持挂载。切换视图时不重新创建会话、编辑器或终端。
   function navigate(next:ShellView,keepPage=false){
@@ -137,6 +136,7 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   document.addEventListener('apix:page',event=>{
     const page=(event as CustomEvent<string>).detail;
     if(!assistant.classList.contains('active-page')){
+      if(view!=='A')navigate('A',true);
       for(const button of buttons){
         button.classList.remove('is-active');
         if(button.getAttribute('role')==='tab')button.setAttribute('aria-selected','false');

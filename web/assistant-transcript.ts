@@ -7,6 +7,20 @@ type Events = Parameters<typeof assistantTimeline>[0];
 type Transcript = { id: string; status: string; busy: boolean; events: Events; previousEventId: number | null };
 export type TranscriptExtra = { live?: LiveTurnPreview | null; optimistic?: LocalSend[]; forceBottom?: boolean };
 
+export function shouldShowScrollBottom(box: HTMLElement, button: HTMLElement): boolean {
+  if (box.scrollHeight - box.scrollTop - box.clientHeight <= 120) return false;
+  // 窄屏气泡与浮层共用右下角：先让按钮参与布局再测重叠，避免隐藏时 rect 为零漏判。
+  if (window.innerWidth >= 768) return true;
+  const bubble = box.querySelector<HTMLElement>('.assistant-message.from-user .chat-bubble');
+  const rect = bubble?.getBoundingClientRect();
+  if (!rect) return true;
+  const wasHidden = button.hidden;
+  if (wasHidden) button.hidden = false;
+  const btn = button.getBoundingClientRect();
+  if (wasHidden) button.hidden = true;
+  return !btn.width || btn.top >= rect.bottom || btn.bottom <= rect.top || btn.left >= rect.right || btn.right <= rect.left;
+}
+
 export function mountTranscript(root: HTMLElement) {
   const $ = (selector: string) => root.querySelector<HTMLElement>(selector)!;
   const renderedEventIds = new Set<number>();
@@ -110,7 +124,7 @@ export function mountTranscript(root: HTMLElement) {
 
   function syncScrollButton(box: HTMLElement) {
     const scrollBtn = root.querySelector<HTMLButtonElement>('#assistant-scroll-bottom');
-    if (scrollBtn) scrollBtn.hidden = box.scrollHeight - box.scrollTop - box.clientHeight <= 120;
+    if (scrollBtn) scrollBtn.hidden = !shouldShowScrollBottom(box, scrollBtn);
   }
 
   function syncChrome(_events: Events, box: HTMLElement) {

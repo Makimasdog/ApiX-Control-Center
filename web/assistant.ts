@@ -19,7 +19,7 @@ import {extractClipboardImages,formatAttachmentSize,readAttachments} from './ass
 import {html} from './html.js';
 import {deliveryView} from './delivery-view.js';
 import {conversationModelPicker} from './conversation-model.js';
-import {mountTranscript} from './assistant-transcript.js';
+import {mountTranscript, shouldShowScrollBottom} from './assistant-transcript.js';
 import {ConversationParser} from './conversation-stream.js';
 import {applyTurnFrame,visibleLocalSends,recoverDraftWithoutClobber,type TurnPreview,type LocalSend} from './assistant-stream.js';
 import {approvalLabel,toolResultSucceeded,todoMarkup,toolSummary,type SessionTodo} from './assistant-view.js';
@@ -456,11 +456,10 @@ function showExecutionRisk(){
   const hint=$('#assistant-mode-hint');
   const model=document.querySelector<HTMLElement>('#assistant-model')?.textContent?.trim()??'';
   const offline=Boolean(model)&&/delivery-local-protocol|local|mock|offline|fixture/i.test(model);
-  const teamOffline=Boolean(document.querySelector('.main-shell .team-entry a')?.checkVisibility());
-  hint.textContent=offline&&teamOffline
+  hint.textContent=offline
     ? `离线 / 本地模拟：不调用外部收费模型，不产生外部模型费用${pendingNote}`
     : `${shortText}${pendingNote}`;
-  hint.title=offline&&teamOffline
+  hint.title=offline
     ? `当前模型通道 ${model} 为本地模拟；发送任务不会调用外部收费模型。切换真实外部模型后恢复费用警示。`
     : `${detail}${pendingNote}${projectScopeNote}`;
 }
@@ -516,6 +515,7 @@ function syncBlankModel(){
   if(model&&$('#assistant-error').textContent===modelRequired)$('#assistant-error').textContent='';
 }
 document.addEventListener('apix:model-default-changed',()=>{syncBlankModel();showExecutionRisk();});
+new MutationObserver(showExecutionRisk).observe($('#assistant-model'),{childList:true,subtree:true,characterData:true});
 function showWelcome(){
   const box=$('#assistant-transcript');
   if(box.childElementCount || current?.message_channel)return;
@@ -963,7 +963,7 @@ const transcript = mountTranscript(root);
 const transcriptBox = $('#assistant-transcript');
 const scrollBottomBtn = $<HTMLButtonElement>('#assistant-scroll-bottom');
 const syncScrollBottom = () => {
-  scrollBottomBtn.hidden = transcriptBox.scrollHeight - transcriptBox.scrollTop - transcriptBox.clientHeight <= 120;
+  scrollBottomBtn.hidden = !shouldShowScrollBottom(transcriptBox, scrollBottomBtn);
 };
 transcriptBox.addEventListener('scroll', () => {
   syncScrollBottom();
@@ -1897,7 +1897,6 @@ document.addEventListener('apix:snapshot',((event:CustomEvent<{projectId:string;
   const name=event.detail.data.projects.find(p=>p.id===id)?.name??'通用对话';
   if(name!==projectName)setProjectName(name);
   $('#assistant-compose-project').hidden=!id;
-  syncAdvancedFields();
   if(id!==projectId){
     modeProject=id;modeDirty=false;
     const savedState=workspaceStateStore.get(id);
@@ -1951,17 +1950,19 @@ function syncAdvancedFields(){
   advancedToggleRow.hidden=!(idle&&narrow);
   const collapsed=idle&&narrow&&advancedToggle.getAttribute('aria-expanded')!=='true';
   advancedFields.hidden=collapsed;
-  $('#assistant-telemetry').hidden=collapsed;
+  const telemetryEl=document.getElementById('assistant-telemetry');
+  if(telemetryEl)telemetryEl.toggleAttribute('hidden',idle&&window.innerWidth>=768||collapsed);
 }
 advancedToggle.onclick=()=>{
   advancedToggle.setAttribute('aria-expanded',String(advancedToggle.getAttribute('aria-expanded')!=='true'));
   syncAdvancedFields();
 };
-window.addEventListener('resize',syncAdvancedFields);
-new MutationObserver(syncAdvancedFields).observe($('#assistant-transcript'),{childList:true});
-syncAdvancedFields();
+window.addEventListener('resize',()=>{syncAdvancedFields();syncScrollBottom();});
+new MutationObserver(()=>{syncAdvancedFields();syncScrollBottom();}).observe($('#assistant-transcript'),{childList:true});
+document.addEventListener('apix:snapshot',()=>syncAdvancedFields());
 
 const telemetry=mountTaskTelemetry(root.querySelector<HTMLElement>('.assistant-compose-wrap')!,()=>openContextDetails());
+syncAdvancedFields();
 function updateContextPill(value:{usedTokens?:unknown;windowTokens?:unknown;usage?:unknown}){
   telemetry.updateContext(value as any);
   const pill=$('#assistant-context-pill');

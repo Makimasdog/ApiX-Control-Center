@@ -167,6 +167,7 @@ try {
   await page.locator('[data-preview-close]').waitFor();
   await click('#assistant-menu');
   await click(`#sidebar-projects [data-select-project="${beta.id}"]`);
+  await page.setViewportSize({width:1440,height:900});
   await page.locator('#assistant-compose-project-name').filter({hasText:'设计手册'}).waitFor();
   assert.equal(await tabs.getByRole('tab').count(),1);
   assert.equal(await input.inputValue(),'');
