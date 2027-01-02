@@ -39,7 +39,7 @@ export function mountWorkspaceShell(go:(page:string)=>void, legacyNavigation:boo
   overflowToggle.setAttribute('aria-haspopup','true');
   overflowToggle.setAttribute('aria-expanded','false');
   overflowToggle.textContent='更多 ▾';
-  overflow.append(overflowToggle);
+  overflow.before(overflowToggle);
   const path=document.querySelector<HTMLElement>('.task-path')!;
   element('agent-navigator-open').after(path.cloneNode(true));
   const modeKey='apix.workspaceMode';
