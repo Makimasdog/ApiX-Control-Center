@@ -515,7 +515,12 @@ body:is([data-workspace-view="B"],[data-workspace-view="C"]) .main-shell > .page
 #page-assistant .assistant-transcript { background: var(--ws-panel); }
 #page-assistant .assistant-header,
 #page-assistant .ws-right-tabs { background: var(--ws-panel-2); }
-.main-shell .team-entry { border: 0; padding: 0 6px 6px; color: var(--ws-text-2); }
+.main-shell .team-entry { border: 0; padding: 0 6px 6px; color: var(--ws-text-2); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.main-shell .team-entry a { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 767px) {
+  .main-shell .team-entry { padding: 0 10px 6px; gap: 6px 10px; }
+  .main-shell .team-entry a { font-size: 11px; }
+}
 .main-shell .team-entry button {
   background: var(--ws-accent-soft);
   color: var(--ws-accent-ink);
@@ -1031,6 +1036,14 @@ body[data-navigation-open] .app-shell > .workspace-toolbar { z-index: 0; }
   #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-actions { margin-left: auto; }
   #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-toolbar { flex-wrap: wrap; gap: 4px !important; }
   #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-mode { gap: 4px; }
+  #page-assistant .assistant-compose-wrap #assistant-form #assistant-advanced-fields {
+    min-width: 0; max-width: 100%; overflow-x: hidden; display: flex; flex-direction: column; gap: 4px;
+  }
+  #page-assistant .assistant-compose-wrap #assistant-form .assistant-media-controls { min-width: 0; max-width: 100%; overflow-x: hidden; }
+  #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-toolbar { min-width: 0; max-width: 100%; }
+  #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-mode { min-width: 0; max-width: 100%; overflow-x: auto; }
+  #page-assistant .assistant-compose-wrap #assistant-form .assistant-work-mode { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+  #page-assistant .assistant-compose-wrap #assistant-form .assistant-compose-actions { min-width: 0; max-width: 100%; }
   /* 待审批时让协作列表先收缩并独立滚动，保留消息、输入区和权限提示。 */
   #page-assistant .assistant-main:has(#assistant-worker-interactions:not([hidden])) .assistant-team {
     flex-shrink: 1; min-height: 44px; max-height: 9dvh;
@@ -1172,4 +1185,42 @@ body[data-workspace-view="IDE"] {
 @media (max-width: 480px) {
   .workspace-toolbar .breadcrumb { display: none; }
   .workspace-view-switch button { padding-inline: 4px; }
+}
+
+/* 窄屏空闲欢迎态：折叠次要高级控件并让消息列表保持可读高度。 */
+.assistant-advanced-toggle-row { display: none; }
+#assistant-advanced-toggle-row[hidden], #assistant-advanced-fields[hidden], #assistant-telemetry[hidden] { display: none !important; }
+@media (max-width: 767px) {
+  .assistant-advanced-toggle-row { display: flex; justify-content: flex-start; padding: 0 2px 4px; }
+  #assistant-advanced-toggle {
+    padding: 3px 9px;
+    border: 1px solid var(--ws-border);
+    border-radius: var(--ws-r-sm, 6px);
+    background: var(--ws-panel-2);
+    color: var(--ws-text-2);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  #assistant-advanced-toggle[aria-expanded="true"] { color: var(--ws-accent-ink); border-color: var(--ws-accent); }
+  #page-assistant .assistant-main:has(.assistant-welcome) .assistant-transcript-stage { min-height: 84px; flex: 1 1 auto; }
+  #page-assistant .assistant-main:has(.assistant-welcome) .assistant-compose-wrap { flex: 0 0 auto; }
+  #page-assistant .assistant-main:has(.assistant-welcome) .assistant-composer textarea { min-height: 36px; }
+  /* 窄屏折叠高级选项时只收起次要控件，发送按钮必须留在输入区内可点。 */
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] { display: flex; flex-direction: column; align-items: stretch; }
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] > :not(.assistant-compose-toolbar),
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] :is(.assistant-compose-mode, #assistant-model, #assistant-handoff-btn, #assistant-context-pill) { display: none !important; }
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] .assistant-compose-toolbar,
+  #page-assistant #assistant-form #assistant-advanced-fields[data-collapsed] .assistant-compose-actions {
+    display: flex !important; width: 100%; min-width: 0; justify-content: flex-end; padding-top: 0; border-top: 0;
+  }
+  #page-assistant .assistant-main > .assistant-transcript-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  #page-assistant .assistant-main > .assistant-transcript-stage > .assistant-transcript { flex: 1 1 auto; min-height: 0; }
+  #page-assistant .assistant-transcript-stage { padding-bottom: 12px; overflow: hidden; }
+  #page-assistant .assistant-scroll-bottom {
+    position: static; right: auto; bottom: auto; transform: none;
+    flex: none; align-self: center; margin: 2px auto 4px; z-index: 4;
+    display: block; width: fit-content; padding: 3px 10px; font-size: 11px; box-shadow: none;
+  }
+  #page-assistant .workspace-context { flex-wrap: wrap; gap: 4px 10px; }
+  #page-assistant #assistant-mode-hint { padding-bottom: 4px; line-height: 1.4; }
 }

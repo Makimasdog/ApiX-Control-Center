@@ -751,12 +751,19 @@ function buildAppearancePanelHtml(): string {
   const densitySeg = Object.entries(DENSITIES).map(([id, label]) => html`<button type="button" id="density-${id}" class="${state.density === id ? 'is-active' : ''}" data-wa-action="pick-density" data-value="${id}" aria-pressed="${state.density === id}">${label}</button>`).join('');
   const radiusSeg = Object.entries(RADIUS_MODES).map(([id, item]) => html`<button type="button" id="radius-${id}" class="${state.radius === id ? 'is-active' : ''}" data-wa-action="pick-radius" data-value="${id}" aria-pressed="${state.radius === id}">${item.name}</button>`).join('');
   return [
-    '<div class="wa-section">',
-    `<h3 class="wa-title">${icon('spark')}精选预设主题</h3>`,
-    '<div class="wa-preset-grid" role="group" aria-label="预设主题一键切换">', presetCards, '</div>',
+    '<nav class="wa-jump" aria-label="外观设置分组">',
+    '<a href="#wa-section-theme" data-wa-jump="theme">主题</a>',
+    '<a href="#wa-section-accent" data-wa-jump="accent">强调色</a>',
+    '<a href="#wa-section-font" data-wa-jump="font">字体</a>',
+    '<a href="#wa-section-density" data-wa-jump="density">密度</a>',
+    '<a href="#wa-section-highlight" data-wa-jump="highlight">代码高亮</a>',
+    '</nav>',
+    '<div class="wa-section" id="wa-section-theme">',
+    `<h3 class="wa-title">${icon('spark')}精选组合预设</h3>`,
+    '<div class="wa-preset-grid" role="group" aria-label="组合预设一键切换">', presetCards, '</div>',
     '<p class="wa-hint">一键同步配色、强调色、密度、圆角与代码高亮；下方各项仍可单独微调。</p>',
     '</div>',
-    '<div class="wa-section">',
+    '<div class="wa-section" id="wa-section-colors">',
     `<h3 class="wa-title">${icon('palette')}主题色板</h3>`,
     '<div class="wa-theme-grid" role="group" aria-label="主题选择">', themeCards, '</div>',
     '<div class="wa-accent-row">', followLabel,
@@ -765,7 +772,7 @@ function buildAppearancePanelHtml(): string {
     '</div>',
     html`<p class="wa-hint" id="appearance-theme-hint">${themeHint(current)}</p>`,
     '</div>',
-    '<div class="wa-section">',
+    '<div class="wa-section" id="wa-section-accent">',
     `<h3 class="wa-title">${icon('spark')}强调色</h3>`,
     '<div class="wa-accent-row">',
     html`<button type="button" class="wa-btn${state.accentMode === 'theme' ? ' wa-btn-primary' : ''}" id="accent-follow" data-wa-action="accent-follow" aria-pressed="${state.accentMode === 'theme'}">跟随主题</button>`,
@@ -775,7 +782,7 @@ function buildAppearancePanelHtml(): string {
     '</div>',
     '<p class="wa-hint">强调色独立于界面主题；按钮、选中态、焦点圈与链接共用同一个颜色，字色按对比度自动选深或浅。</p>',
     '</div>',
-    '<div class="wa-section">',
+    '<div class="wa-section" id="wa-section-font">',
     `<h3 class="wa-title">${icon('mode')}界面与代码字体字号</h3>`,
     '<div class="wa-field-grid">',
     '<label class="wa-field"><span>界面字体</span><select id="ui-font">', uiFontOptions, '</select></label>',
@@ -784,7 +791,7 @@ function buildAppearancePanelHtml(): string {
     '<label class="wa-field"><span>代码字号</span><select id="code-font-size">', sizeOptionsHtml(CODE_SIZES, state.codeFontSize), '</select></label>',
     '</div>',
     '</div>',
-    '<div class="wa-section">',
+    '<div class="wa-section" id="wa-section-density">',
     `<h3 class="wa-title">${icon('board')}密度与圆角</h3>`,
     '<div class="wa-accent-row">',
     '<div class="wa-seg" role="group" aria-label="界面密度">', densitySeg, '</div>',
@@ -792,7 +799,7 @@ function buildAppearancePanelHtml(): string {
     '</div>',
     '<p class="wa-hint">密度只改留白与行高；圆角按倍数缩放卡片、控件与弹层。</p>',
     '</div>',
-    '<div class="wa-section">',
+    '<div class="wa-section" id="wa-section-highlight">',
     `<h3 class="wa-title">${icon('diff')}代码高亮配色</h3>`,
     '<label class="wa-field"><span>配色方案（独立于界面主题）</span><select id="code-palette">', codePaletteOptions, '</select></label>',
     '<div class="wa-palette-preview" id="appearance-palette-preview" aria-label="代码高亮预览"></div>',
@@ -1240,6 +1247,13 @@ export function mountAppearance(): AppearanceController {
   document.addEventListener('click', event => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const jump = target.closest<HTMLAnchorElement>('[data-wa-jump]');
+    if (jump && dialog) {
+      event.preventDefault();
+      const sectionId = jump.dataset.waJump === 'theme' ? 'wa-section-colors' : `wa-section-${jump.dataset.waJump}`;
+      dialog.querySelector<HTMLElement>(`#${sectionId}`)?.scrollIntoView({block: 'start'});
+      return;
+    }
     const trigger = target.closest<HTMLElement>('[data-open-appearance]');
     if (!trigger || trigger.hasAttribute('disabled') || trigger.getAttribute('aria-disabled') === 'true') return;
     event.preventDefault();

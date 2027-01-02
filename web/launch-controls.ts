@@ -57,6 +57,13 @@ export function mountLaunchControls() {
   button.className='outline-button';
   button.style.cssText='flex:none;color:var(--danger,#d63346);border:1px solid currentColor;font-weight:700;white-space:nowrap;-webkit-app-region:no-drag';
   button.textContent='■ 紧急停止';
+  button.dataset.idle='true';
+  const updateIdle=()=>{
+    const busy=Boolean(document.querySelector('#assistant-status .assistant-status-dot:not([data-status="idle"])'));
+    button.dataset.idle=busy||paused?'false':'true';
+    button.title=busy||paused?'暂停所有项目的 Agent 调度，取消排队并请求停止运行中的任务和直聊':'当前无运行中的任务；点击紧急停止可暂停所有项目的 Agent 调度';
+  };
+  new MutationObserver(updateIdle).observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-status']});
   bar.prepend(button);
   const banner=document.createElement('div');
   banner.id='global-stop-status';
@@ -72,6 +79,7 @@ export function mountLaunchControls() {
     button.textContent=paused?'已急停 · 恢复':'■ 紧急停止';
     button.title=paused?summary:'暂停所有项目的 Agent 调度，取消排队并请求停止运行中的任务和直聊';
     banner.hidden=!paused;
+    updateIdle();
     const text='所有项目已暂停调度 · '+summary+'。恢复后不会重跑已取消项。';
     if (banner.textContent!==text) banner.textContent=text;
     return summary;

@@ -542,7 +542,8 @@
   cursor: pointer;
 }
 .winc-find-btn:hover { background: var(--surface-hover); color: var(--text-primary); }
-.winc-find-count { color: var(--text-muted); font-size: 11px; }
+.winc-find-count { min-width: 40px; text-align: center; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.winc-find-count[data-empty="true"] { color: var(--danger); }
 .winc-statusbar {
   display: flex;
   align-items: center;

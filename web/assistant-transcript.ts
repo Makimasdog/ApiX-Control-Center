@@ -7,6 +7,10 @@ type Events = Parameters<typeof assistantTimeline>[0];
 type Transcript = { id: string; status: string; busy: boolean; events: Events; previousEventId: number | null };
 export type TranscriptExtra = { live?: LiveTurnPreview | null; optimistic?: LocalSend[]; forceBottom?: boolean };
 
+export function shouldShowScrollBottom(box: HTMLElement): boolean {
+  return box.scrollHeight - box.scrollTop - box.clientHeight > 120;
+}
+
 export function mountTranscript(root: HTMLElement) {
   const $ = (selector: string) => root.querySelector<HTMLElement>(selector)!;
   const renderedEventIds = new Set<number>();
@@ -110,7 +114,7 @@ export function mountTranscript(root: HTMLElement) {
 
   function syncScrollButton(box: HTMLElement) {
     const scrollBtn = root.querySelector<HTMLButtonElement>('#assistant-scroll-bottom');
-    if (scrollBtn) scrollBtn.hidden = box.scrollHeight - box.scrollTop - box.clientHeight <= 120;
+    if (scrollBtn) scrollBtn.hidden = !shouldShowScrollBottom(box);
   }
 
   function syncChrome(_events: Events, box: HTMLElement) {

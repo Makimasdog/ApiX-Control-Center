@@ -92,9 +92,25 @@ html[data-appearance] body { background: var(--app-bg); color: var(--text-primar
 }
 .wa-title .wa-i { width: 14px; height: 14px; }
 .wa-hint { margin: 0; color: var(--text-secondary, var(--text-2)); font-size: var(--fs-caption, 12px); line-height: 1.65; }
+.wa-jump {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 4px 0 8px;
+  background: var(--surface, var(--panel));
+}
+.wa-jump a {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm, var(--r-5, 10px));
+  color: var(--text-secondary, var(--text-2));
+  font-size: var(--fs-caption, 12px);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.wa-jump a:hover { color: var(--accent); border-color: var(--accent); }
 
-/* ---------- 精选预设主题卡 ---------- */
-.wa-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+/* ---------- 精选组合预设卡 ---------- */
+.wa-preset-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .wa-preset-card {
   position: relative;
   display: flex;
@@ -388,7 +404,7 @@ html[data-appearance] body { background: var(--app-bg); color: var(--text-primar
   .wa-dialog-head { padding: 10px 12px; }
   .wa-dialog-body { padding: 12px; gap: 12px; }
   .wa-dialog-foot { padding: 9px 12px; flex-wrap: wrap; }
-  .wa-preset-grid { grid-template-columns: minmax(0, 1fr); }
+  .wa-preset-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .wa-theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wa-field-grid { grid-template-columns: minmax(0, 1fr); }
 }

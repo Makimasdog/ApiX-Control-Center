@@ -159,6 +159,10 @@ compactNavigation.addEventListener("change", () => setNavigation(false));
 setNavigation(false);
 function go(page) {
   if (page === "director") page = "coordinator";
+  // 离开主对话时先退出 B/C/IDE 视图，避免视图容器把独立页面隐藏。
+  if (page !== "assistant" && document.body.dataset.workspaceView && document.body.dataset.workspaceView !== "A") {
+    window.apixWorkspaceShell?.setView("A", true);
+  }
   currentPage = page;
   if(page==='memory') decisionsPanel(true,true);
   $$(".page").forEach((item) => item.classList.toggle("active-page", item.id === `page-${page}`));
@@ -179,6 +183,7 @@ function go(page) {
   const popover = $("#sidebar-more-popover");
   if (popover && popover.open) popover.open = false;
   document.dispatchEvent(new CustomEvent("apix:page", { detail: page }));
+  document.dispatchEvent(new Event("apix:model-default-changed"));
 }
 let refreshing=false;let snapshotETag='';let refreshPending=Promise.resolve();
 function refresh() {
