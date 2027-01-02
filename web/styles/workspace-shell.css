@@ -501,6 +501,7 @@ body:is([data-workspace-view="B"],[data-workspace-view="C"]) .main-shell > .page
   box-shadow: inset 0 -2px var(--ws-accent);
 }
 @media (min-width: 961px) {
+  #page-assistant.show-files { --ws-right-w: calc(var(--ws-side-w) + 2px); }
   .workspace-body .main-shell { margin: 0 6px 6px 4px; }
   #page-assistant .assistant-main,
   #page-assistant .ws-right {
