@@ -484,6 +484,76 @@ body:is([data-workspace-view="B"],[data-workspace-view="C"]) .main-shell > .page
 }
 #page-assistant #assistant-worker-interactions { max-height: 13dvh; }
 
+/* 框架与文档分层。仅在桌面端留出面板间隙，窄屏保留抽屉与分屏原有几何。 */
+.app-shell .workspace-toolbar,
+.workspace-body .workspace-rail,
+.workspace-body #main-navigation.sidebar { background: var(--ws-bg); }
+.app-shell .workspace-toolbar { border-bottom: 0; }
+.sidebar .sidebar-bottom-bar { flex-wrap: wrap; gap: 4px; }
+.sidebar .sidebar-bottom-bar .sidebar-footer-pill { background: transparent; }
+.sidebar .ws-side-title > .icon { color: var(--ws-accent-ink); }
+.sidebar #assistant-thread-list .assistant-thread.selected,
+.workspace-view-switch button[aria-selected="true"],
+#page-assistant .ws-right-tab[aria-selected="true"],
+.wv-seg button.is-active {
+  background: var(--ws-accent-soft);
+  color: var(--ws-accent-ink);
+  box-shadow: inset 0 -2px var(--ws-accent);
+}
+@media (min-width: 961px) {
+  .workspace-body .main-shell { margin: 0 6px 6px 4px; }
+  #page-assistant .assistant-main,
+  #page-assistant .ws-right {
+    border: 1px solid var(--ws-border);
+    border-radius: var(--ws-r-lg);
+  }
+  #page-assistant .ws-right-empty { max-width: 22em; text-wrap: balance; }
+}
+#page-assistant .assistant-main,
+#page-assistant .assistant-transcript-stage,
+#page-assistant .assistant-transcript { background: var(--ws-panel); }
+#page-assistant .assistant-header,
+#page-assistant .ws-right-tabs { background: var(--ws-panel-2); }
+.main-shell .team-entry { border: 0; padding: 0 6px 6px; color: var(--ws-text-2); }
+.main-shell .team-entry button {
+  background: var(--ws-accent-soft);
+  color: var(--ws-accent-ink);
+  border-radius: var(--ws-r-sm);
+}
+.main-shell .team-entry button:hover { background: var(--ws-panel-3); }
+.main-shell .team-entry a:hover { color: var(--ws-accent-ink); }
+#page-assistant .assistant-main .assistant-welcome.project-welcome {
+  max-width: 540px;
+  margin: 8px auto;
+  text-align: left;
+}
+.project-welcome :is(h1,button) { display: inline-flex; align-items: center; gap: 8px; }
+.project-welcome h1 .icon { width: 24px; height: 24px; color: var(--ws-accent-ink); }
+#page-assistant .project-welcome [data-model-setup]:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ws-border);
+  font-size: var(--fs-caption);
+  color: var(--ws-text-2);
+}
+.project-welcome [data-model-setup] button { flex: none; }
+#page-assistant .assistant-compose-wrap .task-telemetry { background: transparent; border: 0; }
+#page-assistant .task-telemetry-summary .task-telemetry-chip {
+  border: 0;
+  background: transparent;
+  color: var(--ws-text-2);
+  font-variant-numeric: tabular-nums;
+}
+#external-agents #external-guide h2 { margin: 20px 0 6px; }
+#external-agents nav button[aria-pressed="true"] {
+  color: var(--ws-accent-ink);
+  border-color: var(--ws-accent);
+  background: var(--ws-accent-soft);
+}
+
 /* ---------- 统一输入框（Agent · 模型 · 权限 · 工作模式） ---------- */
 #page-assistant .assistant-compose-wrap {
   width: 100%;
@@ -496,10 +566,10 @@ body:is([data-workspace-view="B"],[data-workspace-view="C"]) .main-shell > .page
   flex-direction: column;
   gap: 7px;
   padding: 9px 10px;
-  border: 1px solid var(--ws-border-2);
-  border-radius: var(--ws-r-xl);
-  background: var(--ws-panel);
-  box-shadow: var(--shadow, var(--shadow-1));
+  border: 1px solid var(--border-control);
+  border-radius: var(--ws-r-lg);
+  background: var(--ws-panel-2);
+  box-shadow: none;
   transition: border-color .12s, box-shadow .12s;
 }
 #page-assistant .assistant-composer:focus-within {

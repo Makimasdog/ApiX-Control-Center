@@ -15,7 +15,12 @@ body[data-workspace-mode="simple"] .task-path {
   align-items: center;
   gap: 4px;
 }
+@media (min-width: 768px) {
+  body[data-workspace-mode="simple"] .sidebar .task-path { display: none; }
+}
 .sidebar .task-path { padding: 4px 8px; }
+.task-path button { border: 0; font: inherit; cursor: pointer; }
+.workspace-toolbar .task-path { background: var(--ws-panel); border-radius: var(--ws-r-md); padding: 2px; }
 .sidebar .task-path button { flex: 1; }
 .task-path button, #workspace-mode {
   min-height: 32px;
